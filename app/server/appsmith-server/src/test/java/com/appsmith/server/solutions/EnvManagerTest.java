@@ -9,6 +9,7 @@ import com.appsmith.server.dtos.TestEmailConfigRequestDTO;
 import com.appsmith.server.exceptions.AppsmithError;
 import com.appsmith.server.exceptions.AppsmithException;
 import com.appsmith.server.helpers.BlacklistedEnvVariableHelper;
+import com.appsmith.server.helpers.EnvFileLock;
 import com.appsmith.server.helpers.FileUtils;
 import com.appsmith.server.helpers.UserUtils;
 import com.appsmith.server.notifications.EmailSender;
@@ -41,13 +42,17 @@ import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import javax.net.SocketFactory;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -1033,26 +1038,212 @@ public class EnvManagerTest {
                 .thenReturn(tempDir.resolve("docker.env").toString());
 
         StepVerifier.create(envManager.getOrCreateMcpInternalSecretOnFile())
-                .expectError()
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOf(AppsmithException.class)
+                        .hasMessage(AppsmithError.ENV_FILE_NOT_FOUND.getMessage()))
                 .verify();
     }
 
     /**
-     * When the lock cannot be used, the secret is still written without it, so MCP is not left broken. A directory in
+     * Without the lock, a new secret is never written, because another pod could write a different one. A directory in
      * place of the lock file makes opening the lock fail on every machine, even when the tests run as root.
      */
     @Test
-    public void getOrCreateMcpInternalSecretOnFile_lockUnavailable_stillWritesSecret(@TempDir Path tempDir)
+    public void getOrCreateMcpInternalSecretOnFile_lockUnavailable_doesNotWriteSecret(@TempDir Path tempDir)
             throws IOException {
         Path envFile = tempDir.resolve("docker.env");
-        Files.writeString(envFile, "APPSMITH_INSTANCE_NAME='third value'\n");
-        Files.createDirectory(tempDir.resolve(".docker.env.mcp-secret.lock"));
+        String original = "APPSMITH_INSTANCE_NAME='third value'\n";
+        Files.writeString(envFile, original);
+        Files.createDirectory(EnvFileLock.lockFileFor(envFile));
         Mockito.when(commonConfig.getEnvFilePath()).thenReturn(envFile.toString());
 
-        String secret = envManager.getOrCreateMcpInternalSecretOnFile().block();
+        StepVerifier.create(envManager.getOrCreateMcpInternalSecretOnFile())
+                .expectNext("")
+                .verifyComplete();
 
-        assertThat(secret).isNotBlank();
-        assertThat(Files.readString(envFile)).contains("APPSMITH_MCP_INTERNAL_SECRET=" + secret);
+        assertThat(Files.readString(envFile)).isEqualTo(original);
+    }
+
+    /** Without the lock, a secret already on the file is still read and returned. */
+    @Test
+    public void getOrCreateMcpInternalSecretOnFile_lockUnavailableSecretOnFile_returnsIt(@TempDir Path tempDir)
+            throws IOException {
+        Path envFile = tempDir.resolve("docker.env");
+        Files.writeString(envFile, "APPSMITH_MCP_INTERNAL_SECRET=written-by-another-pod\n");
+        Files.createDirectory(EnvFileLock.lockFileFor(envFile));
+        Mockito.when(commonConfig.getEnvFilePath()).thenReturn(envFile.toString());
+
+        StepVerifier.create(envManager.getOrCreateMcpInternalSecretOnFile())
+                .expectNext("written-by-another-pod")
+                .verifyComplete();
+    }
+
+    /**
+     * Another process (a second pod) holds the lock while it writes its secret. This caller must wait, then use that
+     * secret. Without the lock, it would read the empty file, write its own secret, and lose it to the other write.
+     */
+    @Test
+    public void getOrCreateMcpInternalSecretOnFile_otherProcessWritingSecret_usesItsSecret(@TempDir Path tempDir)
+            throws Exception {
+        Path envFile = tempDir.resolve("docker.env");
+        Files.writeString(envFile, "APPSMITH_INSTANCE_NAME='third value'\n");
+        Mockito.when(commonConfig.getEnvFilePath()).thenReturn(envFile.toString());
+
+        Process child = startLockHolder("append", envFile, 1500, "APPSMITH_MCP_INTERNAL_SECRET=from-other-process");
+        try {
+            String secret = envManager.getOrCreateMcpInternalSecretOnFile().block(Duration.ofSeconds(30));
+
+            assertThat(secret).isEqualTo("from-other-process");
+            assertThat(child.waitFor(30, TimeUnit.SECONDS)).isTrue();
+            assertThat(child.exitValue()).isZero();
+            assertThat(Files.readString(envFile))
+                    .isEqualTo(
+                            "APPSMITH_INSTANCE_NAME='third value'\nAPPSMITH_MCP_INTERNAL_SECRET=from-other-process\n");
+        } finally {
+            child.destroyForcibly();
+        }
+    }
+
+    /** Another process holds the lock for longer than the wait. The caller gives up and writes nothing. */
+    @Test
+    public void getOrCreateMcpInternalSecretOnFile_otherProcessHoldsLockTooLong_doesNotWrite(@TempDir Path tempDir)
+            throws Exception {
+        Path envFile = tempDir.resolve("docker.env");
+        String original = "APPSMITH_INSTANCE_NAME='third value'\n";
+        Files.writeString(envFile, original);
+        Mockito.when(commonConfig.getEnvFilePath()).thenReturn(envFile.toString());
+        ((EnvManagerCEImpl) envManager).setEnvFileLockWaitMillisForTesting(300);
+
+        Process child = startLockHolder("hold", envFile, 20_000, null);
+        try {
+            StepVerifier.create(envManager.getOrCreateMcpInternalSecretOnFile())
+                    .expectNext("")
+                    .verifyComplete();
+
+            assertThat(Files.readString(envFile)).isEqualTo(original);
+        } finally {
+            child.destroyForcibly();
+        }
+    }
+
+    /**
+     * An admin settings save waits for another process that is writing the env file, so neither change is lost.
+     * Without the lock, the save would read the file before the other write and then overwrite it.
+     */
+    @Test
+    public void applyChanges_otherProcessWritingEnvFile_keepsBothChanges(@TempDir Path tempDir) throws Exception {
+        Path envFile = tempDir.resolve("docker.env");
+        Files.writeString(envFile, "APPSMITH_INSTANCE_NAME=old-name\n");
+        Mockito.when(commonConfig.getEnvFilePath()).thenReturn(envFile.toString());
+        mockSuperUser();
+        mockApplyChangesCollaborators();
+
+        Process child = startLockHolder("append", envFile, 1500, "APPSMITH_MCP_INTERNAL_SECRET=from-other-process");
+        try {
+            StepVerifier.create(
+                            envManager.applyChanges(Map.of("APPSMITH_INSTANCE_NAME", "new-name"), "http://localhost"))
+                    .verifyComplete();
+
+            assertThat(child.waitFor(30, TimeUnit.SECONDS)).isTrue();
+            assertThat(Files.readString(envFile))
+                    .contains("APPSMITH_INSTANCE_NAME=new-name")
+                    .contains("APPSMITH_MCP_INTERNAL_SECRET=from-other-process")
+                    .doesNotContain("old-name");
+        } finally {
+            child.destroyForcibly();
+        }
+    }
+
+    /** An admin settings save fails and changes nothing when another process holds the lock for the whole wait. */
+    @Test
+    public void applyChanges_otherProcessHoldsLockTooLong_failsWithoutWriting(@TempDir Path tempDir) throws Exception {
+        Path envFile = tempDir.resolve("docker.env");
+        String original = "APPSMITH_INSTANCE_NAME=old-name\n";
+        Files.writeString(envFile, original);
+        Mockito.when(commonConfig.getEnvFilePath()).thenReturn(envFile.toString());
+        mockSuperUser();
+        mockApplyChangesCollaborators();
+        ((EnvManagerCEImpl) envManager).setEnvFileLockWaitMillisForTesting(300);
+
+        Process child = startLockHolder("hold", envFile, 20_000, null);
+        try {
+            StepVerifier.create(
+                            envManager.applyChanges(Map.of("APPSMITH_INSTANCE_NAME", "new-name"), "http://localhost"))
+                    .expectErrorSatisfies(error -> assertThat(error)
+                            .isInstanceOf(AppsmithException.class)
+                            .hasMessage(AppsmithError.IO_ERROR.getMessage(
+                                    "Another process is writing the env file. Try again in a moment.")))
+                    .verify();
+
+            assertThat(Files.readString(envFile)).isEqualTo(original);
+        } finally {
+            child.destroyForcibly();
+        }
+    }
+
+    /**
+     * Clearing the secret (turning MCP off) while another process holds the lock for the whole wait leaves the file
+     * unchanged. The error is logged, not returned, as for any other write failure on this path.
+     */
+    @Test
+    public void persistMcpInternalSecret_otherProcessHoldsLockTooLong_leavesFileUnchanged(@TempDir Path tempDir)
+            throws Exception {
+        Path envFile = tempDir.resolve("docker.env");
+        String original = "APPSMITH_MCP_INTERNAL_SECRET=existing-secret\n";
+        Files.writeString(envFile, original);
+        Mockito.when(commonConfig.getEnvFilePath()).thenReturn(envFile.toString());
+        ((EnvManagerCEImpl) envManager).setEnvFileLockWaitMillisForTesting(300);
+
+        Process child = startLockHolder("hold", envFile, 20_000, null);
+        try {
+            StepVerifier.create(envManager.persistMcpInternalSecret("")).verifyComplete();
+
+            assertThat(Files.readString(envFile)).isEqualTo(original);
+        } finally {
+            child.destroyForcibly();
+        }
+    }
+
+    /** On a file system without lock support, an admin settings save still writes, as it did before the lock. */
+    @Test
+    public void applyChanges_lockNotSupported_stillWrites(@TempDir Path tempDir) throws IOException {
+        Path envFile = tempDir.resolve("docker.env");
+        Files.writeString(envFile, "APPSMITH_INSTANCE_NAME=old-name\n");
+        Files.createDirectory(EnvFileLock.lockFileFor(envFile));
+        Mockito.when(commonConfig.getEnvFilePath()).thenReturn(envFile.toString());
+        mockSuperUser();
+        mockApplyChangesCollaborators();
+
+        StepVerifier.create(envManager.applyChanges(Map.of("APPSMITH_INSTANCE_NAME", "new-name"), "http://localhost"))
+                .verifyComplete();
+
+        assertThat(Files.readString(envFile)).contains("APPSMITH_INSTANCE_NAME=new-name");
+    }
+
+    /** Starts {@link EnvFileLockChildProcess} in a new JVM and returns once it holds the lock. */
+    private static Process startLockHolder(String mode, Path envFile, long millis, String line) throws IOException {
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        List<String> command = new ArrayList<>(List.of(
+                java,
+                "-cp",
+                System.getProperty("java.class.path"),
+                EnvFileLockChildProcess.class.getName(),
+                mode,
+                envFile.toString(),
+                Long.toString(millis)));
+        if (line != null) {
+            command.add(line);
+        }
+        Process child = new ProcessBuilder(command)
+                .redirectError(ProcessBuilder.Redirect.INHERIT)
+                .start();
+        BufferedReader out = new BufferedReader(new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8));
+        String first = out.readLine();
+        if (!EnvFileLockChildProcess.LOCKED.equals(first)) {
+            child.destroyForcibly();
+            throw new IllegalStateException("Child process did not take the lock. It printed: " + first);
+        }
+        return child;
     }
 
     /**
@@ -1088,7 +1279,6 @@ public class EnvManagerTest {
             String secret = secrets.iterator().next();
             assertThat(secret).isNotBlank();
             assertThat(Files.readString(envFile)).contains("APPSMITH_MCP_INTERNAL_SECRET=" + secret);
-            Mockito.verify(envManager, Mockito.times(1)).persistMcpInternalSecret(Mockito.anyString());
         } finally {
             pool.shutdownNow();
         }

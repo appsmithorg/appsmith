@@ -15,6 +15,7 @@ import com.appsmith.server.exceptions.AppsmithError;
 import com.appsmith.server.exceptions.AppsmithException;
 import com.appsmith.server.helpers.BlacklistedEnvVariableHelper;
 import com.appsmith.server.helpers.CollectionUtils;
+import com.appsmith.server.helpers.EnvFileLock;
 import com.appsmith.server.helpers.FileUtils;
 import com.appsmith.server.helpers.McpTokenUtils;
 import com.appsmith.server.helpers.TextUtils;
@@ -49,6 +50,8 @@ import org.springframework.util.StringUtils;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
+import reactor.util.context.Context;
+import reactor.util.context.ContextView;
 import reactor.util.function.Tuple2;
 import reactor.util.function.Tuples;
 
@@ -60,13 +63,10 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketAddress;
-import java.nio.channels.FileChannel;
-import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -569,21 +569,64 @@ public class EnvManagerCEImpl implements EnvManagerCE {
                 });
     }
 
+    /** How long a writer waits for another process to finish its env file write. */
+    private static final long DEFAULT_ENV_FILE_LOCK_WAIT_MILLIS = 30_000;
+
+    private long envFileLockWaitMillis = DEFAULT_ENV_FILE_LOCK_WAIT_MILLIS;
+
+    /** Lets tests wait less than the default when another process holds the env file lock. */
+    public void setEnvFileLockWaitMillisForTesting(long waitMillis) {
+        this.envFileLockWaitMillis = waitMillis;
+    }
+
     /**
      * This method applies the changes to the env file and should be called internally within the server as the ACL
      * checks are skipped. For client side calls please use {@link EnvManagerCEImpl#applyChanges(Map, String)}.
+     *
+     * <p>The read, the change and the write run under {@link EnvFileLock}, so a write by another thread or pod cannot
+     * land between them and be lost. If the lock does not work on this file system, the write goes ahead without it,
+     * as before the lock existed. A pod that cannot lock never creates the MCP secret. So when no pod can lock, this
+     * cannot overwrite a new secret. That does not hold when some pods can lock and others cannot, for example when
+     * the lock file is not writable by every pod's user. If another process holds the lock for the whole wait, this
+     * fails and changes nothing.
      *
      * @param changes       Map of changes to be applied to the env file
      * @return              Map of original variables before the changes were applied
      */
     private Mono<Map<String, String>> applyChangesToEnvFileWithoutAclCheck(Map<String, String> changes) {
         final Path envFilePath = Path.of(commonConfig.getEnvFilePath());
+        return Mono.deferContextual(context -> Mono.fromCallable(() -> EnvFileLock.withLock(
+                        envFilePath,
+                        envFileLockWaitMillis,
+                        () -> writeChangesToEnvFile(envFilePath, changes, context),
+                        (reason, cause) -> {
+                            if (reason == EnvFileLock.Unavailable.TIMED_OUT) {
+                                log.error("Timed out waiting for {}. The env file was not changed.", envFileLockFor());
+                                throw new AppsmithException(
+                                        AppsmithError.IO_ERROR,
+                                        "Another process is writing the env file. Try again in a moment.");
+                            }
+                            log.warn(
+                                    "Could not lock {}. Writing the env file without the lock.",
+                                    envFileLockFor(),
+                                    cause);
+                            return writeChangesToEnvFile(envFilePath, changes, context);
+                        })))
+                .subscribeOn(Schedulers.boundedElastic());
+    }
+
+    /**
+     * Reads the env file, applies {@code changes} and writes the result. The caller must hold {@link EnvFileLock}, or
+     * know that the lock does not work here.
+     */
+    private Map<String, String> writeChangesToEnvFile(
+            Path envFilePath, Map<String, String> changes, ContextView context) throws IOException {
         String originalContent;
         try {
             originalContent = Files.readString(envFilePath);
         } catch (IOException e) {
             log.error("Unable to read env file " + envFilePath, e);
-            return Mono.error(e);
+            throw e;
         }
         Map<String, String> originalVariables = parseToMap(originalContent);
 
@@ -594,17 +637,20 @@ public class EnvManagerCEImpl implements EnvManagerCE {
                 envFileChanges.remove(key);
             }
         }
-        return transformEnvContent(originalContent, envFileChanges)
-                .publishOn(Schedulers.boundedElastic())
-                .map(changedContent -> {
-                    try {
-                        Files.write(envFilePath, changedContent);
-                    } catch (IOException e) {
-                        log.error("Unable to write to env file " + envFilePath, e);
-                        throw new AppsmithException(AppsmithError.IO_ERROR, "Unable to write to env file");
-                    }
-                    return originalVariables;
-                });
+        List<String> changedContent = transformEnvContent(originalContent, envFileChanges)
+                .contextWrite(context)
+                .block();
+        try {
+            Files.write(envFilePath, changedContent);
+        } catch (IOException e) {
+            log.error("Unable to write to env file " + envFilePath, e);
+            throw new AppsmithException(AppsmithError.IO_ERROR, "Unable to write to env file");
+        }
+        return originalVariables;
+    }
+
+    private Path envFileLockFor() {
+        return EnvFileLock.lockFileFor(Path.of(commonConfig.getEnvFilePath()));
     }
 
     @Override
@@ -620,9 +666,6 @@ public class EnvManagerCEImpl implements EnvManagerCE {
         });
     }
 
-    /** Serializes {@link #getOrCreateMcpInternalSecretOnFile()} inside this JVM. A file lock covers other processes. */
-    private static final Object MCP_SECRET_FILE_LOCK = new Object();
-
     @Override
     public Mono<String> getOrCreateMcpInternalSecretOnFile() {
         if (!StringUtils.hasText(commonConfig.getEnvFilePath())) {
@@ -631,79 +674,54 @@ public class EnvManagerCEImpl implements EnvManagerCE {
         return Mono.fromCallable(this::getOrCreateMcpInternalSecretUnderLock).subscribeOn(Schedulers.boundedElastic());
     }
 
-    /** How long to wait for another pod to finish its check and write before continuing without the lock. */
-    private static final long MCP_SECRET_LOCK_WAIT_MILLIS = 30_000;
-
     /**
-     * Pods that share one env file can start at the same time. Each one runs this check and write under one lock, so
-     * the second pod finds the first pod's secret and uses it instead of writing its own.
+     * Pods that share one env file can start at the same time. Each one runs this check and write under
+     * {@link EnvFileLock}, so the second pod finds the first pod's secret and uses it instead of writing its own.
      *
-     * <p>The lock is a separate file next to the env file. Locking the env file itself would not work: writing it
-     * opens and closes the file again, and closing any handle releases this process's lock on that file.
-     *
-     * <p>If the lock cannot be used, this continues without it rather than leave MCP broken. That happens when the
-     * directory is not writable, the file system does not support locks (for example, an NFS mount with
-     * {@code nolock}), or another process holds the lock for {@link #MCP_SECRET_LOCK_WAIT_MILLIS}.
+     * <p>If the lock is not taken, this only reads. It returns a secret already on the file, or an empty string. It
+     * never writes a new secret without the lock, because another pod could then write a different one. That happens
+     * when the file system does not support locks, or another process holds the lock for the whole wait.
      */
-    private String getOrCreateMcpInternalSecretUnderLock() {
+    private String getOrCreateMcpInternalSecretUnderLock() throws IOException {
         Path envFile = Path.of(commonConfig.getEnvFilePath());
-        Path lockFile = envFile.resolveSibling("." + envFile.getFileName() + ".mcp-secret.lock");
-        synchronized (MCP_SECRET_FILE_LOCK) {
-            try (FileChannel channel =
-                    FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
-                FileLock lock = tryLockWithin(channel, MCP_SECRET_LOCK_WAIT_MILLIS);
-                if (lock == null) {
-                    log.warn(
-                            "Timed out waiting for {}. Reading and writing APPSMITH_MCP_INTERNAL_SECRET without the"
-                                    + " lock.",
-                            lockFile);
-                    return getOrCreateMcpInternalSecretWithoutLock();
-                }
-                try (lock) {
-                    return getOrCreateMcpInternalSecretWithoutLock();
-                }
-            } catch (IOException e) {
-                log.warn(
-                        "Could not lock {}. Reading and writing APPSMITH_MCP_INTERNAL_SECRET without the lock, so pods"
-                                + " that share this env file and start together may write different secrets.",
-                        lockFile,
-                        e);
-                return getOrCreateMcpInternalSecretWithoutLock();
-            }
-        }
-    }
-
-    /** Returns the lock, or null if it is still held by another process after {@code waitMillis}. */
-    private static FileLock tryLockWithin(FileChannel channel, long waitMillis) throws IOException {
-        long deadline = System.currentTimeMillis() + waitMillis;
-        while (true) {
-            FileLock lock = channel.tryLock();
-            if (lock != null) {
-                return lock;
-            }
-            if (System.currentTimeMillis() >= deadline) {
-                return null;
-            }
-            try {
-                Thread.sleep(200);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return null;
-            }
-        }
+        return EnvFileLock.withLock(
+                envFile,
+                envFileLockWaitMillis,
+                () -> getOrCreateMcpInternalSecretHoldingLock(envFile),
+                (reason, cause) -> {
+                    String onFile = readMcpInternalSecretFromEnvFile();
+                    if (!StringUtils.hasText(onFile)) {
+                        log.error(
+                                "Could not lock {} ({}), so APPSMITH_MCP_INTERNAL_SECRET was not created. Without the"
+                                        + " lock, pods that share this env file could write different secrets. Set"
+                                        + " APPSMITH_MCP_INTERNAL_SECRET in the env file to one random value, then"
+                                        + " restart.",
+                                envFileLockFor(),
+                                reason,
+                                cause);
+                    }
+                    return onFile;
+                });
     }
 
     /**
-     * Returns the secret on the env file, writing one first if there is none. Running it twice is safe: the second run
-     * finds the first run's secret.
+     * Returns the secret on the env file, writing one first if there is none. The caller holds {@link EnvFileLock}.
+     * Running it twice is safe: the second run finds the first run's secret.
      */
-    private String getOrCreateMcpInternalSecretWithoutLock() {
+    private String getOrCreateMcpInternalSecretHoldingLock(Path envFile) {
         String onFile = readMcpInternalSecretFromEnvFile();
         if (StringUtils.hasText(onFile)) {
             return onFile;
         }
-        // persistMcpInternalSecret logs and drops a write error, so read back to see what was written.
-        persistMcpInternalSecret(McpTokenUtils.generateSecret()).block();
+        try {
+            writeChangesToEnvFile(
+                    envFile,
+                    Map.of(APPSMITH_MCP_INTERNAL_SECRET.name(), McpTokenUtils.generateSecret()),
+                    Context.empty());
+        } catch (IOException | RuntimeException e) {
+            // Read back below: an empty value tells the caller the write failed.
+            log.error("Unable to persist APPSMITH_MCP_INTERNAL_SECRET to the env file", e);
+        }
         return readMcpInternalSecretFromEnvFile();
     }
 
