@@ -1083,30 +1083,41 @@ public class EnvManagerTest {
     }
 
     /**
-     * Another process holds the lock while it rewrites the env file, and this process cannot open the lock file. The
-     * caller must not read the file during that write, so it returns an empty secret, not the one on the file.
+     * Another process holds the lock and is part way through writing the secret: the env file holds a cut-off secret
+     * line. This process cannot open the lock file. The caller must not read the file during that write, so it returns
+     * an empty secret, not the cut-off value.
      */
     @Test
-    public void getOrCreateMcpInternalSecretOnFile_otherProcessWritingAndThisOneCannotLock_doesNotRead(
+    public void getOrCreateMcpInternalSecretOnFile_otherProcessMidWriteAndThisOneCannotLock_doesNotRead(
             @TempDir Path tempDir) throws Exception {
         Path envFile = tempDir.resolve("docker.env");
-        String original = "APPSMITH_MCP_INTERNAL_SECRET=written-by-another-pod\n";
+        String original = "APPSMITH_INSTANCE_NAME='third value'\n";
+        String cutOff = "APPSMITH_MCP_INTERNAL_SECRET=secret-cut-o";
+        String full = "APPSMITH_MCP_INTERNAL_SECRET=secret-cut-off-here-in-the-middle";
         Files.writeString(envFile, original);
         Path lockFile = EnvFileLock.lockFileFor(envFile);
         Files.createFile(lockFile);
         Mockito.when(commonConfig.getEnvFilePath()).thenReturn(envFile.toString());
 
-        Process child = startLockHolder("hold", envFile, 20_000, null);
+        Process child = startLockHolder("partial", envFile, 3_000, cutOff, full);
         try {
             // The child already holds its lock. A read-only lock file now refuses this process's open for writing.
             assertThat(lockFile.toFile().setWritable(false, false)).isTrue();
             Assumptions.assumeFalse(Files.isWritable(lockFile), "Running as root: file permissions are not enforced");
+            // The child is paused part way through its write.
+            assertThat(Files.readString(envFile)).isEqualTo(original + cutOff);
 
             StepVerifier.create(envManager.getOrCreateMcpInternalSecretOnFile())
                     .expectNext("")
                     .verifyComplete();
 
-            assertThat(Files.readString(envFile)).isEqualTo(original);
+            // The call finished before the child completed its write, so it ran during the write.
+            assertThat(child.isAlive()).isTrue();
+            assertThat(Files.readString(envFile)).isEqualTo(original + cutOff);
+
+            assertThat(child.waitFor(30, TimeUnit.SECONDS)).isTrue();
+            assertThat(child.exitValue()).isZero();
+            assertThat(Files.readString(envFile)).isEqualTo(original + full + "\n");
         } finally {
             child.destroyForcibly();
             lockFile.toFile().setWritable(true, false);
@@ -1149,7 +1160,7 @@ public class EnvManagerTest {
         Mockito.when(commonConfig.getEnvFilePath()).thenReturn(envFile.toString());
         ((EnvManagerCEImpl) envManager).setEnvFileLockWaitMillisForTesting(300);
 
-        Process child = startLockHolder("hold", envFile, 20_000, null);
+        Process child = startLockHolder("hold", envFile, 20_000);
         try {
             StepVerifier.create(envManager.getOrCreateMcpInternalSecretOnFile())
                     .expectNext("")
@@ -1200,7 +1211,7 @@ public class EnvManagerTest {
         mockApplyChangesCollaborators();
         ((EnvManagerCEImpl) envManager).setEnvFileLockWaitMillisForTesting(300);
 
-        Process child = startLockHolder("hold", envFile, 20_000, null);
+        Process child = startLockHolder("hold", envFile, 20_000);
         try {
             StepVerifier.create(
                             envManager.applyChanges(Map.of("APPSMITH_INSTANCE_NAME", "new-name"), "http://localhost"))
@@ -1229,7 +1240,7 @@ public class EnvManagerTest {
         Mockito.when(commonConfig.getEnvFilePath()).thenReturn(envFile.toString());
         ((EnvManagerCEImpl) envManager).setEnvFileLockWaitMillisForTesting(300);
 
-        Process child = startLockHolder("hold", envFile, 20_000, null);
+        Process child = startLockHolder("hold", envFile, 20_000);
         try {
             StepVerifier.create(envManager.persistMcpInternalSecret("")).verifyComplete();
 
@@ -1302,7 +1313,8 @@ public class EnvManagerTest {
     }
 
     /** Starts {@link EnvFileLockChildProcess} in a new JVM and returns once it holds the lock. */
-    private static Process startLockHolder(String mode, Path envFile, long millis, String line) throws IOException {
+    private static Process startLockHolder(String mode, Path envFile, long millis, String... extraArgs)
+            throws IOException {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         List<String> command = new ArrayList<>(List.of(
                 java,
@@ -1312,9 +1324,7 @@ public class EnvManagerTest {
                 mode,
                 envFile.toString(),
                 Long.toString(millis)));
-        if (line != null) {
-            command.add(line);
-        }
+        command.addAll(List.of(extraArgs));
         Process child = new ProcessBuilder(command)
                 .redirectError(ProcessBuilder.Redirect.INHERIT)
                 .start();

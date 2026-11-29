@@ -16,6 +16,9 @@ import java.util.concurrent.TimeUnit;
  *   <li>{@code hold <envFile> <millis>}: holds the lock for {@code millis}, then exits.
  *   <li>{@code append <envFile> <millis> <line>}: under the lock, reads the env file, waits {@code millis}, then writes
  *       what it read plus {@code line}. A writer that does not wait for the lock loses its change.
+ *   <li>{@code partial <envFile> <millis> <partialLine> <fullLine>}: under the lock, writes what it read plus
+ *       {@code partialLine} (a cut-off write), then prints {@link #LOCKED}, waits {@code millis}, and writes what it
+ *       read plus {@code fullLine}. A reader that does not wait for the lock can see the cut-off value.
  * </ul>
  */
 public final class EnvFileLockChildProcess {
@@ -33,11 +36,17 @@ public final class EnvFileLockChildProcess {
                 TimeUnit.SECONDS.toMillis(30),
                 () -> {
                     String before = Files.readString(envFile);
+                    if ("partial".equals(mode)) {
+                        // Stop part way through the write, so the env file holds a cut-off secret line.
+                        Files.writeString(envFile, before + args[3], StandardCharsets.UTF_8);
+                    }
                     System.out.println(LOCKED);
                     System.out.flush();
                     sleep(millis);
                     if ("append".equals(mode)) {
                         Files.writeString(envFile, before + args[3] + "\n", StandardCharsets.UTF_8);
+                    } else if ("partial".equals(mode)) {
+                        Files.writeString(envFile, before + args[4] + "\n", StandardCharsets.UTF_8);
                     }
                     return null;
                 },
