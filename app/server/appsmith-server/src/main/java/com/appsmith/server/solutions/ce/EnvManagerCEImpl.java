@@ -715,22 +715,49 @@ public class EnvManagerCEImpl implements EnvManagerCE {
     /**
      * Returns the secret on the env file, writing one first if there is none. The caller holds {@link EnvFileLock}.
      * Running it twice is safe: the second run finds the first run's secret.
+     *
+     * <p>After a write, this returns the secret only if the file holds the whole generated value:
+     *
+     * <ul>
+     *   <li>If the file holds no secret, the write failed. This returns an empty string.
+     *   <li>If the file holds a different value, a failed write may have left part of the secret. This clears that
+     *       value, so the next start writes a new secret instead of reusing the partial one, and returns an empty
+     *       string.
+     * </ul>
      */
     private String getOrCreateMcpInternalSecretHoldingLock(Path envFile) {
         String onFile = readMcpInternalSecretFromEnvFile();
         if (StringUtils.hasText(onFile)) {
             return onFile;
         }
+        String generated = McpTokenUtils.generateSecret();
         try {
-            writeChangesToEnvFile(
-                    envFile,
-                    Map.of(APPSMITH_MCP_INTERNAL_SECRET.name(), McpTokenUtils.generateSecret()),
-                    Context.empty());
+            writeChangesToEnvFile(envFile, Map.of(APPSMITH_MCP_INTERNAL_SECRET.name(), generated), Context.empty());
         } catch (IOException | RuntimeException e) {
-            // Read back below: an empty value tells the caller the write failed.
+            // Checked below: the read-back value shows whether the write finished.
             log.error("Unable to persist APPSMITH_MCP_INTERNAL_SECRET to the env file", e);
         }
-        return readMcpInternalSecretFromEnvFile();
+        String written = readMcpInternalSecretFromEnvFile();
+        if (generated.equals(written)) {
+            return generated;
+        }
+        if (StringUtils.hasText(written)) {
+            clearPartialMcpInternalSecret(envFile);
+        }
+        return "";
+    }
+
+    private void clearPartialMcpInternalSecret(Path envFile) {
+        log.error(
+                "APPSMITH_MCP_INTERNAL_SECRET on {} does not match the secret just written, so it may be only part"
+                        + " of it. Clearing it so the next start writes a new secret.",
+                envFile);
+        try {
+            writeChangesToEnvFile(envFile, Map.of(APPSMITH_MCP_INTERNAL_SECRET.name(), ""), Context.empty());
+        } catch (IOException | RuntimeException e) {
+            log.error(
+                    "Unable to clear APPSMITH_MCP_INTERNAL_SECRET. Remove its line from {}, then restart.", envFile, e);
+        }
     }
 
     private String readMcpInternalSecretFromEnvFile() {

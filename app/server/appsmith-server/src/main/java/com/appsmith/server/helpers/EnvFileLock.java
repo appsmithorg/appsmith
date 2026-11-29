@@ -111,11 +111,14 @@ public final class EnvFileLock {
             if (lock != null) {
                 return lock;
             }
-            if (System.nanoTime() - deadline >= 0) {
+            long remainingNanos = deadline - System.nanoTime();
+            if (remainingNanos <= 0) {
                 return null;
             }
+            // Sleep no later than the deadline, so the last try runs at the deadline and not after it.
+            long sleepMillis = Math.min(RETRY_MILLIS, Math.max(1, TimeUnit.NANOSECONDS.toMillis(remainingNanos)));
             try {
-                Thread.sleep(RETRY_MILLIS);
+                Thread.sleep(sleepMillis);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return null;

@@ -1019,6 +1019,28 @@ public class EnvManagerTest {
     }
 
     @Test
+    public void getOrCreateMcpInternalSecretOnFile_readBackDiffersFromWrittenSecret_clearsItAndReturnsEmpty(
+            @TempDir Path tempDir) throws IOException {
+        Path envFile = tempDir.resolve("docker.env");
+        Files.writeString(envFile, "APPSMITH_INSTANCE_NAME='third value'\n");
+        Mockito.when(commonConfig.getEnvFilePath()).thenReturn(envFile.toString());
+        // The first read finds no secret. The read after the write finds a different value, as if the write failed
+        // part way through the secret.
+        Mockito.doReturn(Mono.just(Map.of()))
+                .doReturn(Mono.just(Map.of("APPSMITH_MCP_INTERNAL_SECRET", "cut-off")))
+                .when(envManager)
+                .getAllWithoutAclCheck();
+
+        StepVerifier.create(envManager.getOrCreateMcpInternalSecretOnFile())
+                .expectNext("")
+                .verifyComplete();
+
+        Map<String, String> onFile = envManager.parseToMap(Files.readString(envFile));
+        assertThat(onFile.get("APPSMITH_MCP_INTERNAL_SECRET")).isNullOrEmpty();
+        assertThat(onFile.get("APPSMITH_INSTANCE_NAME")).isEqualTo("third value");
+    }
+
+    @Test
     public void getOrCreateMcpInternalSecretOnFile_secretOnFile_returnsItWithoutWriting(@TempDir Path tempDir)
             throws IOException {
         Path envFile = tempDir.resolve("docker.env");
@@ -1120,7 +1142,7 @@ public class EnvManagerTest {
             assertThat(Files.readString(envFile)).isEqualTo(original + full + "\n");
         } finally {
             child.destroyForcibly();
-            lockFile.toFile().setWritable(true, false);
+            lockFile.toFile().setWritable(true);
         }
     }
 
@@ -1308,7 +1330,7 @@ public class EnvManagerTest {
                     .isEqualTo("APPSMITH_INSTANCE_NAME=old-name\nAPPSMITH_MCP_INTERNAL_SECRET=from-other-process\n");
         } finally {
             child.destroyForcibly();
-            lockFile.toFile().setWritable(true, false);
+            lockFile.toFile().setWritable(true);
         }
     }
 
