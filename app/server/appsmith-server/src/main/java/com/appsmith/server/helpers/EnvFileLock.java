@@ -6,6 +6,7 @@ import java.nio.channels.FileLock;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Lets one writer at a time read, change and write the env file, across threads and across processes (for example,
@@ -16,14 +17,14 @@ import java.util.concurrent.TimeUnit;
  */
 public final class EnvFileLock {
 
-    /** Java file locks belong to the whole JVM, so threads in this JVM also take this monitor. */
-    private static final Object JVM_LOCK = new Object();
+    /** Java file locks belong to the whole JVM, so threads in this JVM also take this lock first. */
+    private static final ReentrantLock JVM_LOCK = new ReentrantLock();
 
     private static final long RETRY_MILLIS = 100;
 
     /** Why the lock was not taken. */
     public enum Unavailable {
-        /** Another process held the lock for the whole wait. */
+        /** Another thread or process held the lock for the whole wait. */
         TIMED_OUT,
         /**
          * The lock file could not be opened or locked. For example, the directory is not writable, or the file system
@@ -50,25 +51,34 @@ public final class EnvFileLock {
 
     /**
      * Runs {@code work} while holding the lock for {@code envFile}. If the lock is not taken within {@code waitMillis},
-     * runs {@code fallback} instead. The fallback still runs inside the in-JVM monitor, so threads in this JVM never
-     * overlap.
+     * runs {@code fallback} instead. One deadline covers both the wait for other threads in this JVM and the wait for
+     * other processes.
      *
-     * <p>The lock is not reentrant. Do not call this again from inside {@code work} or {@code fallback}: Java throws
-     * {@link java.nio.channels.OverlappingFileLockException} when one JVM locks the same file twice.
+     * <ul>
+     *   <li>{@link Unavailable#NOT_SUPPORTED}: the fallback runs while holding the in-JVM lock, so threads in this JVM
+     *       never overlap.
+     *   <li>{@link Unavailable#TIMED_OUT}: the fallback may run without any lock. It must not write the env file.
+     * </ul>
+     *
+     * <p>The file lock is not reentrant. Do not call this again from inside {@code work} or {@code fallback}: Java
+     * throws {@link java.nio.channels.OverlappingFileLockException} when one JVM locks the same file twice.
      */
     public static <T> T withLock(Path envFile, long waitMillis, Work<T> work, Fallback<T> fallback) throws IOException {
-        Path lockFile = lockFileFor(envFile);
-        synchronized (JVM_LOCK) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMillis);
+        if (!lockJvmUntil(deadline)) {
+            return fallback.run(Unavailable.TIMED_OUT, null);
+        }
+        try {
             FileChannel channel;
             try {
-                channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                channel = FileChannel.open(lockFileFor(envFile), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
             } catch (IOException | UnsupportedOperationException e) {
                 return fallback.run(Unavailable.NOT_SUPPORTED, e);
             }
             try (channel) {
                 FileLock lock;
                 try {
-                    lock = tryLockWithin(channel, waitMillis);
+                    lock = tryLockUntil(channel, deadline);
                 } catch (IOException | UnsupportedOperationException e) {
                     return fallback.run(Unavailable.NOT_SUPPORTED, e);
                 }
@@ -79,12 +89,23 @@ public final class EnvFileLock {
                     return work.run();
                 }
             }
+        } finally {
+            JVM_LOCK.unlock();
         }
     }
 
-    /** Returns the lock, or null if another process still holds it after {@code waitMillis}. */
-    private static FileLock tryLockWithin(FileChannel channel, long waitMillis) throws IOException {
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMillis);
+    /** Takes the in-JVM lock. Returns false if another thread still holds it at {@code deadline}. */
+    private static boolean lockJvmUntil(long deadline) {
+        try {
+            return JVM_LOCK.tryLock(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    /** Returns the file lock, or null if another process still holds it at {@code deadline}. */
+    private static FileLock tryLockUntil(FileChannel channel, long deadline) throws IOException {
         while (true) {
             FileLock lock = channel.tryLock();
             if (lock != null) {
