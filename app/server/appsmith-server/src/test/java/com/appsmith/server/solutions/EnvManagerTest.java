@@ -1065,9 +1065,12 @@ public class EnvManagerTest {
         assertThat(Files.readString(envFile)).isEqualTo(original);
     }
 
-    /** Without the lock, a secret already on the file is still read and returned. */
+    /**
+     * Without the lock, the file is not read either, so a secret already on it is not returned. An unlocked read could
+     * see another pod's write half done.
+     */
     @Test
-    public void getOrCreateMcpInternalSecretOnFile_lockUnavailableSecretOnFile_returnsIt(@TempDir Path tempDir)
+    public void getOrCreateMcpInternalSecretOnFile_lockUnavailableSecretOnFile_returnsEmpty(@TempDir Path tempDir)
             throws IOException {
         Path envFile = tempDir.resolve("docker.env");
         Files.writeString(envFile, "APPSMITH_MCP_INTERNAL_SECRET=written-by-another-pod\n");
@@ -1075,8 +1078,39 @@ public class EnvManagerTest {
         Mockito.when(commonConfig.getEnvFilePath()).thenReturn(envFile.toString());
 
         StepVerifier.create(envManager.getOrCreateMcpInternalSecretOnFile())
-                .expectNext("written-by-another-pod")
+                .expectNext("")
                 .verifyComplete();
+    }
+
+    /**
+     * Another process holds the lock while it rewrites the env file, and this process cannot open the lock file. The
+     * caller must not read the file during that write, so it returns an empty secret, not the one on the file.
+     */
+    @Test
+    public void getOrCreateMcpInternalSecretOnFile_otherProcessWritingAndThisOneCannotLock_doesNotRead(
+            @TempDir Path tempDir) throws Exception {
+        Path envFile = tempDir.resolve("docker.env");
+        String original = "APPSMITH_MCP_INTERNAL_SECRET=written-by-another-pod\n";
+        Files.writeString(envFile, original);
+        Path lockFile = EnvFileLock.lockFileFor(envFile);
+        Files.createFile(lockFile);
+        Mockito.when(commonConfig.getEnvFilePath()).thenReturn(envFile.toString());
+
+        Process child = startLockHolder("hold", envFile, 20_000, null);
+        try {
+            // The child already holds its lock. A read-only lock file now refuses this process's open for writing.
+            assertThat(lockFile.toFile().setWritable(false, false)).isTrue();
+            Assumptions.assumeFalse(Files.isWritable(lockFile), "Running as root: file permissions are not enforced");
+
+            StepVerifier.create(envManager.getOrCreateMcpInternalSecretOnFile())
+                    .expectNext("")
+                    .verifyComplete();
+
+            assertThat(Files.readString(envFile)).isEqualTo(original);
+        } finally {
+            child.destroyForcibly();
+            lockFile.toFile().setWritable(true, false);
+        }
     }
 
     /**

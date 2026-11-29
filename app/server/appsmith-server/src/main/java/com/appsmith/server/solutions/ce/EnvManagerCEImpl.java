@@ -683,9 +683,15 @@ public class EnvManagerCEImpl implements EnvManagerCE {
      * Pods that share one env file can start at the same time. Each one runs this check and write under
      * {@link EnvFileLock}, so the second pod finds the first pod's secret and uses it instead of writing its own.
      *
-     * <p>If the lock is not taken, this only reads. It returns a secret already on the file, or an empty string. It
-     * never writes a new secret without the lock, because another pod could then write a different one. That happens
-     * when the file system does not support locks, or another process holds the lock for the whole wait.
+     * <p>If the lock is not taken, this returns an empty string and neither reads nor writes the env file:
+     *
+     * <ul>
+     *   <li>A write without the lock could race another pod's write, so the pods could hold different secrets.
+     *   <li>A read without the lock could see another pod's write half done and return part of a secret.
+     * </ul>
+     *
+     * The lock is not taken when the file system does not support locks, the lock file cannot be opened, or another
+     * process holds the lock for the whole wait.
      */
     private String getOrCreateMcpInternalSecretUnderLock() throws IOException {
         Path envFile = Path.of(commonConfig.getEnvFilePath());
@@ -694,18 +700,15 @@ public class EnvManagerCEImpl implements EnvManagerCE {
                 envFileLockWaitMillis,
                 () -> getOrCreateMcpInternalSecretHoldingLock(envFile),
                 (reason, cause) -> {
-                    String onFile = readMcpInternalSecretFromEnvFile();
-                    if (!StringUtils.hasText(onFile)) {
-                        log.error(
-                                "Could not lock {} ({}), so APPSMITH_MCP_INTERNAL_SECRET was not created. Without the"
-                                        + " lock, pods that share this env file could write different secrets. Set"
-                                        + " APPSMITH_MCP_INTERNAL_SECRET in the env file to one random value, then"
-                                        + " restart.",
-                                envFileLockFor(),
-                                reason,
-                                cause);
-                    }
-                    return onFile;
+                    log.error(
+                            "Could not lock {} ({}), so APPSMITH_MCP_INTERNAL_SECRET was not read or created. Without"
+                                    + " the lock, pods that share this env file could write different secrets, or read"
+                                    + " part of one. Make the env file's directory writable, on a file system that"
+                                    + " supports file locks, then restart.",
+                            envFileLockFor(),
+                            reason,
+                            cause);
+                    return "";
                 });
     }
 
