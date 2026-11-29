@@ -27,6 +27,7 @@ import com.appsmith.server.solutions.ce.InstanceRestartPublisher;
 import com.appsmith.util.RestrictedHostFilter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -1204,20 +1205,66 @@ public class EnvManagerTest {
         }
     }
 
-    /** On a file system without lock support, an admin settings save still writes, as it did before the lock. */
+    private static final String LOCK_UNAVAILABLE_MESSAGE =
+            "Could not lock the env file, so it was not changed. Check the server logs.";
+
+    /** When the lock cannot be opened, an admin settings save fails and changes nothing. */
     @Test
-    public void applyChanges_lockNotSupported_stillWrites(@TempDir Path tempDir) throws IOException {
+    public void applyChanges_lockUnavailable_failsWithoutWriting(@TempDir Path tempDir) throws IOException {
         Path envFile = tempDir.resolve("docker.env");
-        Files.writeString(envFile, "APPSMITH_INSTANCE_NAME=old-name\n");
+        String original = "APPSMITH_INSTANCE_NAME=old-name\n";
+        Files.writeString(envFile, original);
         Files.createDirectory(EnvFileLock.lockFileFor(envFile));
         Mockito.when(commonConfig.getEnvFilePath()).thenReturn(envFile.toString());
         mockSuperUser();
         mockApplyChangesCollaborators();
 
         StepVerifier.create(envManager.applyChanges(Map.of("APPSMITH_INSTANCE_NAME", "new-name"), "http://localhost"))
-                .verifyComplete();
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOf(AppsmithException.class)
+                        .hasMessage(AppsmithError.IO_ERROR.getMessage(LOCK_UNAVAILABLE_MESSAGE)))
+                .verify();
 
-        assertThat(Files.readString(envFile)).contains("APPSMITH_INSTANCE_NAME=new-name");
+        assertThat(Files.readString(envFile)).isEqualTo(original);
+    }
+
+    /**
+     * Pods can differ in lock access. Here another process holds the lock and writes the MCP secret, while this
+     * process cannot open the lock file. The admin save must fail, not write without the lock, or it could overwrite
+     * the other process's secret with a stale copy of the file.
+     */
+    @Test
+    public void applyChanges_otherProcessHoldsLockAndThisOneCannotOpenIt_failsWithoutWriting(@TempDir Path tempDir)
+            throws Exception {
+        Path envFile = tempDir.resolve("docker.env");
+        Files.writeString(envFile, "APPSMITH_INSTANCE_NAME=old-name\n");
+        Path lockFile = EnvFileLock.lockFileFor(envFile);
+        Files.createFile(lockFile);
+        Mockito.when(commonConfig.getEnvFilePath()).thenReturn(envFile.toString());
+        mockSuperUser();
+        mockApplyChangesCollaborators();
+
+        Process child = startLockHolder("append", envFile, 1500, "APPSMITH_MCP_INTERNAL_SECRET=from-other-process");
+        try {
+            // The child already holds its lock. A read-only lock file now refuses this process's open for writing.
+            assertThat(lockFile.toFile().setWritable(false, false)).isTrue();
+            Assumptions.assumeFalse(Files.isWritable(lockFile), "Running as root: file permissions are not enforced");
+
+            StepVerifier.create(
+                            envManager.applyChanges(Map.of("APPSMITH_INSTANCE_NAME", "new-name"), "http://localhost"))
+                    .expectErrorSatisfies(error -> assertThat(error)
+                            .isInstanceOf(AppsmithException.class)
+                            .hasMessage(AppsmithError.IO_ERROR.getMessage(LOCK_UNAVAILABLE_MESSAGE)))
+                    .verify();
+
+            assertThat(child.waitFor(30, TimeUnit.SECONDS)).isTrue();
+            assertThat(child.exitValue()).isZero();
+            assertThat(Files.readString(envFile))
+                    .isEqualTo("APPSMITH_INSTANCE_NAME=old-name\nAPPSMITH_MCP_INTERNAL_SECRET=from-other-process\n");
+        } finally {
+            child.destroyForcibly();
+            lockFile.toFile().setWritable(true, false);
+        }
     }
 
     /** Starts {@link EnvFileLockChildProcess} in a new JVM and returns once it holds the lock. */

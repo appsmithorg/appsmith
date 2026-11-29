@@ -584,11 +584,14 @@ public class EnvManagerCEImpl implements EnvManagerCE {
      * checks are skipped. For client side calls please use {@link EnvManagerCEImpl#applyChanges(Map, String)}.
      *
      * <p>The read, the change and the write run under {@link EnvFileLock}, so a write by another thread or pod cannot
-     * land between them and be lost. If the lock does not work on this file system, the write goes ahead without it,
-     * as before the lock existed. A pod that cannot lock never creates the MCP secret. So when no pod can lock, this
-     * cannot overwrite a new secret. That does not hold when some pods can lock and others cannot, for example when
-     * the lock file is not writable by every pod's user. If another process holds the lock for the whole wait, this
-     * fails and changes nothing.
+     * land between them and be lost. If the lock is not taken, this fails and changes nothing:
+     *
+     * <ul>
+     *   <li>Another process holds the lock for the whole wait.
+     *   <li>The lock file cannot be opened or locked. For example, the directory is not writable, or the file system
+     *       does not support locks. An unlocked write here could still overwrite a secret that another pod wrote
+     *       under the lock, because pods that share the env file can differ in lock access.
+     * </ul>
      *
      * @param changes       Map of changes to be applied to the env file
      * @return              Map of original variables before the changes were applied
@@ -606,18 +609,20 @@ public class EnvManagerCEImpl implements EnvManagerCE {
                                         AppsmithError.IO_ERROR,
                                         "Another process is writing the env file. Try again in a moment.");
                             }
-                            log.warn(
-                                    "Could not lock {}. Writing the env file without the lock.",
+                            log.error(
+                                    "Could not lock {}. The env file was not changed. Make the env file's directory"
+                                            + " writable, on a file system that supports file locks.",
                                     envFileLockFor(),
                                     cause);
-                            return writeChangesToEnvFile(envFilePath, changes, context);
+                            throw new AppsmithException(
+                                    AppsmithError.IO_ERROR,
+                                    "Could not lock the env file, so it was not changed. Check the server logs.");
                         })))
                 .subscribeOn(Schedulers.boundedElastic());
     }
 
     /**
-     * Reads the env file, applies {@code changes} and writes the result. The caller must hold {@link EnvFileLock}, or
-     * know that the lock does not work here.
+     * Reads the env file, applies {@code changes} and writes the result. The caller must hold {@link EnvFileLock}.
      */
     private Map<String, String> writeChangesToEnvFile(
             Path envFilePath, Map<String, String> changes, ContextView context) throws IOException {
