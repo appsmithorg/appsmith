@@ -20,11 +20,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
-import java.util.Map;
-import java.util.concurrent.atomic.AtomicReference;
-
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -33,21 +29,16 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * Covers {@link OrganizationServiceCEImpl#repairMcpInternalSecretOnStartup()}. The repair must create the secret only
- * when MCP is on, and the backend must use only a value that is on the env file, so the backend and the MCP process
- * never hold different values.
+ * Covers {@link OrganizationServiceCEImpl#repairMcpInternalSecretOnStartup()}. The repair must touch the env file only
+ * when MCP is on, and the backend must use only the value that is on the env file, so the backend and the MCP process
+ * never hold different values. The locked get-or-create on the env file itself is tested in {@code EnvManagerTest}.
  */
 class OrganizationServiceCEImplMcpSecretRepairTest {
-
-    private static final String SECRET_KEY = "APPSMITH_MCP_INTERNAL_SECRET";
 
     private OrganizationRepository repository;
     private EnvManager envManager;
     private CommonConfig commonConfig;
     private OrganizationServiceCEImpl service;
-
-    /** The secret on the fake env file. Starts empty. */
-    private AtomicReference<String> onFile;
 
     @BeforeEach
     void setUp() {
@@ -57,14 +48,8 @@ class OrganizationServiceCEImplMcpSecretRepairTest {
         commonConfig.setMcpInternalSecret("");
         commonConfig.setEnvFilePath("/appsmith-stacks/configuration/docker.env");
         when(envManager.restartMcpWithoutAclCheck()).thenReturn(Mono.empty());
-
-        // A working env file by default, so a test that expects no write fails if the code writes anyway.
-        onFile = new AtomicReference<>("");
-        // Match production timing. The read happens when getAllWithoutAclCheck() is called, and the write
-        // happens only when the returned Mono is subscribed. So a read-back built before the write sees the old value.
-        when(envManager.getAllWithoutAclCheck()).thenAnswer(invocation -> Mono.just(Map.of(SECRET_KEY, onFile.get())));
-        when(envManager.persistMcpInternalSecret(anyString()))
-                .thenAnswer(invocation -> Mono.fromRunnable(() -> onFile.set(invocation.getArgument(0))));
+        // A working env file by default, so a test that expects no env-file access fails if the code reaches it.
+        when(envManager.getOrCreateMcpInternalSecretOnFile()).thenReturn(Mono.just("secret-on-file"));
 
         service = new OrganizationServiceCEImpl(
                 mock(Validator.class),
@@ -101,16 +86,15 @@ class OrganizationServiceCEImplMcpSecretRepairTest {
     }
 
     @Test
-    void mcpOffEverywhere_doesNotCreateSecret() {
+    void mcpOffEverywhere_doesNotTouchEnvFile() {
         when(repository.retrieveAll())
                 .thenReturn(Flux.just(organizationWithMcp(false), organizationWithMcp(null), new Organization()));
 
         StepVerifier.create(service.repairMcpInternalSecretOnStartup()).verifyComplete();
 
-        verify(envManager, never()).persistMcpInternalSecret(anyString());
+        verify(envManager, never()).getOrCreateMcpInternalSecretOnFile();
         verify(envManager, never()).restartMcpWithoutAclCheck();
         assertThat(commonConfig.getMcpInternalSecret()).isEmpty();
-        assertThat(onFile.get()).isEmpty();
     }
 
     @Test
@@ -120,40 +104,26 @@ class OrganizationServiceCEImplMcpSecretRepairTest {
 
         StepVerifier.create(service.repairMcpInternalSecretOnStartup()).verifyComplete();
 
-        verify(envManager, never()).persistMcpInternalSecret(anyString());
+        verify(envManager, never()).getOrCreateMcpInternalSecretOnFile();
         verify(envManager, never()).restartMcpWithoutAclCheck();
         assertThat(commonConfig.getMcpInternalSecret()).isEmpty();
     }
 
     @Test
-    void mcpOnInOneOrganization_emptyEnvFile_writesSecretAndRestartsMcp() {
+    void mcpOnInOneOrganization_usesSecretOnFileAndRestartsMcp() {
         when(repository.retrieveAll()).thenReturn(Flux.just(organizationWithMcp(false), organizationWithMcp(true)));
 
         StepVerifier.create(service.repairMcpInternalSecretOnStartup()).verifyComplete();
 
-        assertThat(onFile.get()).isNotBlank();
-        assertThat(commonConfig.getMcpInternalSecret()).isEqualTo(onFile.get());
-        verify(envManager, times(1)).restartMcpWithoutAclCheck();
-    }
-
-    @Test
-    void mcpOn_envFileAlreadyHasSecret_usesItWithoutWriting() {
-        when(repository.retrieveAll()).thenReturn(Flux.just(organizationWithMcp(true)));
-        when(envManager.getAllWithoutAclCheck()).thenReturn(Mono.just(Map.of(SECRET_KEY, "written-by-another-pod")));
-
-        StepVerifier.create(service.repairMcpInternalSecretOnStartup()).verifyComplete();
-
-        verify(envManager, never()).persistMcpInternalSecret(anyString());
-        assertThat(commonConfig.getMcpInternalSecret()).isEqualTo("written-by-another-pod");
+        assertThat(commonConfig.getMcpInternalSecret()).isEqualTo("secret-on-file");
         verify(envManager, times(1)).restartMcpWithoutAclCheck();
     }
 
     @Test
     void mcpOn_writeFails_leavesBothProcessesWithoutSecret() {
         when(repository.retrieveAll()).thenReturn(Flux.just(organizationWithMcp(true)));
-        // persistMcpInternalSecret swallows write errors, so a failed write shows up as an empty read-back.
-        when(envManager.getAllWithoutAclCheck()).thenReturn(Mono.just(Map.of()));
-        when(envManager.persistMcpInternalSecret(anyString())).thenReturn(Mono.empty());
+        // getOrCreateMcpInternalSecretOnFile returns an empty string when the write failed.
+        when(envManager.getOrCreateMcpInternalSecretOnFile()).thenReturn(Mono.just(""));
 
         StepVerifier.create(service.repairMcpInternalSecretOnStartup()).verifyComplete();
 
@@ -164,7 +134,8 @@ class OrganizationServiceCEImplMcpSecretRepairTest {
     @Test
     void mcpOn_envFileUnreadable_completesWithoutRestart() {
         when(repository.retrieveAll()).thenReturn(Flux.just(organizationWithMcp(true)));
-        when(envManager.getAllWithoutAclCheck()).thenReturn(Mono.error(new IllegalStateException("no env file")));
+        when(envManager.getOrCreateMcpInternalSecretOnFile())
+                .thenReturn(Mono.error(new IllegalStateException("no env file")));
 
         StepVerifier.create(service.repairMcpInternalSecretOnStartup()).verifyComplete();
 

@@ -52,6 +52,14 @@ public interface EnvManagerCE {
     Mono<Void> persistMcpInternalSecret(String secret);
 
     /**
+     * Returns {@code APPSMITH_MCP_INTERNAL_SECRET} from the env file. If the file has none, writes a new secret and
+     * returns the value read back. The check and the write run under a lock, so pods that share one env file end up
+     * with the same secret. Returns an empty string when there is no env file or the write failed. Does not update
+     * {@code CommonConfig}; the caller does.
+     */
+    Mono<String> getOrCreateMcpInternalSecretOnFile();
+
+    /**
      * Restarts only the {@code mcp} supervisor program on this pod, so it reads {@code docker.env} again. Skips ACL
      * checks, so call it only from server startup, never from a request path. Never fails: an error or a non-zero
      * supervisorctl exit is logged instead.

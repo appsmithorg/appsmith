@@ -48,11 +48,18 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -977,5 +984,113 @@ public class EnvManagerTest {
 
         assertThat(Files.readString(envFile)).doesNotContain("existing-secret");
         Mockito.verify(envManager, Mockito.never()).restartWithoutAclCheck();
+    }
+
+    @Test
+    public void getOrCreateMcpInternalSecretOnFile_noEnvFilePath_returnsEmpty() {
+        Mockito.when(commonConfig.getEnvFilePath()).thenReturn("");
+
+        StepVerifier.create(envManager.getOrCreateMcpInternalSecretOnFile())
+                .expectNext("")
+                .verifyComplete();
+
+        Mockito.verify(envManager, Mockito.never()).persistMcpInternalSecret(Mockito.anyString());
+    }
+
+    @Test
+    public void getOrCreateMcpInternalSecretOnFile_noSecretOnFile_writesAndReturnsIt(@TempDir Path tempDir)
+            throws IOException {
+        Path envFile = tempDir.resolve("docker.env");
+        Files.writeString(envFile, "APPSMITH_INSTANCE_NAME='third value'\n");
+        Mockito.when(commonConfig.getEnvFilePath()).thenReturn(envFile.toString());
+
+        String secret = envManager.getOrCreateMcpInternalSecretOnFile().block();
+
+        assertThat(secret).isNotBlank();
+        assertThat(Files.readString(envFile))
+                .contains("APPSMITH_MCP_INTERNAL_SECRET=" + secret)
+                .contains("APPSMITH_INSTANCE_NAME='third value'");
+    }
+
+    @Test
+    public void getOrCreateMcpInternalSecretOnFile_secretOnFile_returnsItWithoutWriting(@TempDir Path tempDir)
+            throws IOException {
+        Path envFile = tempDir.resolve("docker.env");
+        Files.writeString(envFile, "APPSMITH_MCP_INTERNAL_SECRET=written-by-another-pod\n");
+        Mockito.when(commonConfig.getEnvFilePath()).thenReturn(envFile.toString());
+
+        StepVerifier.create(envManager.getOrCreateMcpInternalSecretOnFile())
+                .expectNext("written-by-another-pod")
+                .verifyComplete();
+
+        Mockito.verify(envManager, Mockito.never()).persistMcpInternalSecret(Mockito.anyString());
+        assertThat(Files.readString(envFile)).isEqualTo("APPSMITH_MCP_INTERNAL_SECRET=written-by-another-pod\n");
+    }
+
+    @Test
+    public void getOrCreateMcpInternalSecretOnFile_missingEnvFile_fails(@TempDir Path tempDir) {
+        Mockito.when(commonConfig.getEnvFilePath())
+                .thenReturn(tempDir.resolve("docker.env").toString());
+
+        StepVerifier.create(envManager.getOrCreateMcpInternalSecretOnFile())
+                .expectError()
+                .verify();
+    }
+
+    /**
+     * When the lock cannot be used, the secret is still written without it, so MCP is not left broken. A directory in
+     * place of the lock file makes opening the lock fail on every machine, even when the tests run as root.
+     */
+    @Test
+    public void getOrCreateMcpInternalSecretOnFile_lockUnavailable_stillWritesSecret(@TempDir Path tempDir)
+            throws IOException {
+        Path envFile = tempDir.resolve("docker.env");
+        Files.writeString(envFile, "APPSMITH_INSTANCE_NAME='third value'\n");
+        Files.createDirectory(tempDir.resolve(".docker.env.mcp-secret.lock"));
+        Mockito.when(commonConfig.getEnvFilePath()).thenReturn(envFile.toString());
+
+        String secret = envManager.getOrCreateMcpInternalSecretOnFile().block();
+
+        assertThat(secret).isNotBlank();
+        assertThat(Files.readString(envFile)).contains("APPSMITH_MCP_INTERNAL_SECRET=" + secret);
+    }
+
+    /**
+     * Several callers that start together with no secret on file must all get the same secret. Without the lock, each
+     * would write its own value and the last write would win.
+     */
+    @Test
+    public void getOrCreateMcpInternalSecretOnFile_concurrentCallers_allGetOneSecret(@TempDir Path tempDir)
+            throws Exception {
+        Path envFile = tempDir.resolve("docker.env");
+        Files.writeString(envFile, "APPSMITH_INSTANCE_NAME='third value'\n");
+        Mockito.when(commonConfig.getEnvFilePath()).thenReturn(envFile.toString());
+
+        int callers = 8;
+        ExecutorService pool = Executors.newFixedThreadPool(callers);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<String>> results = new ArrayList<>();
+            for (int i = 0; i < callers; i++) {
+                results.add(pool.submit(() -> {
+                    start.await();
+                    return envManager.getOrCreateMcpInternalSecretOnFile().block();
+                }));
+            }
+            start.countDown();
+
+            Set<String> secrets = new HashSet<>();
+            for (Future<String> result : results) {
+                secrets.add(result.get(30, TimeUnit.SECONDS));
+            }
+
+            assertThat(secrets).hasSize(1);
+            String secret = secrets.iterator().next();
+            assertThat(secret).isNotBlank();
+            assertThat(Files.readString(envFile)).contains("APPSMITH_MCP_INTERNAL_SECRET=" + secret);
+            Mockito.verify(envManager, Mockito.times(1)).persistMcpInternalSecret(Mockito.anyString());
+        } finally {
+            pool.shutdownNow();
+        }
     }
 }

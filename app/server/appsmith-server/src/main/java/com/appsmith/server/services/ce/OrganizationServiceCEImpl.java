@@ -45,7 +45,6 @@ import java.util.Map;
 import static com.appsmith.external.constants.spans.OrganizationSpan.FETCH_DEFAULT_ORGANIZATION_SPAN;
 import static com.appsmith.external.constants.spans.OrganizationSpan.FETCH_ORGANIZATION_CACHE_POST_DESERIALIZATION_ERROR_SPAN;
 import static com.appsmith.server.acl.AclPermission.MANAGE_ORGANIZATION;
-import static com.appsmith.server.constants.EnvVariables.APPSMITH_MCP_INTERNAL_SECRET;
 import static java.lang.Boolean.TRUE;
 
 @Slf4j
@@ -220,13 +219,26 @@ public class OrganizationServiceCEImpl extends BaseService<OrganizationRepositor
         return Mono.empty();
     }
 
+    /**
+     * Uses the same locked get-or-create as the startup repair, so a pod that starts at the same time ends up with the
+     * same secret. The backend takes only the value on the env file. If the write fails, both processes stay without a
+     * secret instead of holding different values. Turning MCP off clears the file, so turning it on again creates a
+     * new secret.
+     */
     private Mono<Void> addMcpInternalSecretIfUnset() {
         if (StringUtils.hasText(commonConfig.getMcpInternalSecret())) {
             return Mono.empty();
         }
-        String secret = McpTokenUtils.generateSecret();
-        commonConfig.setMcpInternalSecret(secret);
-        return envManager.persistMcpInternalSecret(secret);
+        return Mono.defer(envManager::getOrCreateMcpInternalSecretOnFile)
+                .doOnNext(secret -> {
+                    if (StringUtils.hasText(secret)) {
+                        commonConfig.setMcpInternalSecret(secret);
+                    } else {
+                        log.error("Turned MCP on, but could not write APPSMITH_MCP_INTERNAL_SECRET to the env file."
+                                + " Every MCP call is refused. Make the env file writable, then turn MCP off and on.");
+                    }
+                })
+                .then();
     }
 
     private Mono<Void> removeMcpInternalSecretIfSet() {
@@ -245,9 +257,10 @@ public class OrganizationServiceCEImpl extends BaseService<OrganizationRepositor
      * <ul>
      *   <li>MCP off in every organization: does nothing. Turning MCP off still clears the secret.
      *   <li>No env file: logs an error. A secret held only in memory would differ from the MCP process.
-     *   <li>The env file already has a secret, for example written by another pod: uses that value.
-     *   <li>Otherwise: writes a new secret and reads it back. The backend uses only the value read back, so a failed
-     *       write leaves both processes without a secret instead of holding different values.
+     *   <li>Otherwise: {@link com.appsmith.server.solutions.ce.EnvManagerCE#getOrCreateMcpInternalSecretOnFile()}
+     *       returns the secret on the env file, writing one first if there is none. It does this under a lock, so
+     *       pods that share the file get the same secret. The backend uses only that value, so a failed write leaves
+     *       both processes without a secret instead of holding different values.
      * </ul>
      *
      * After the repair, only the mcp supervisor program restarts, because it read the env file before the secret
@@ -281,40 +294,18 @@ public class OrganizationServiceCEImpl extends BaseService<OrganizationRepositor
                     + " the backend and the MCP process, then restart.");
             return Mono.empty();
         }
-        return readMcpInternalSecretFromEnvFile()
-                .flatMap(secretOnFile -> {
-                    if (StringUtils.hasText(secretOnFile)) {
-                        return Mono.just(secretOnFile);
-                    }
-                    return envManager
-                            .persistMcpInternalSecret(McpTokenUtils.generateSecret())
-                            .then(readMcpInternalSecretFromEnvFile());
-                })
-                .flatMap(secret -> {
-                    if (!StringUtils.hasText(secret)) {
-                        log.error(
-                                "MCP is on but APPSMITH_MCP_INTERNAL_SECRET is empty, and writing a new one to the env"
-                                        + " file failed. Every MCP call is refused. Make the env file writable, then"
-                                        + " restart the container. Startup tries again.");
-                        return Mono.empty();
-                    }
-                    commonConfig.setMcpInternalSecret(secret);
-                    // Pods that share one env file and start together can each write a secret. The last write wins,
-                    // so a pod can end up with a different value from its MCP process. Its next restart fixes it.
-                    log.warn("MCP is on but APPSMITH_MCP_INTERNAL_SECRET was empty. Wrote a secret to the env file"
-                            + " and restarting the MCP process so it loads the same value. If MCP calls on this pod"
-                            + " still fail with MARKER_MISMATCH, restart the pod.");
-                    return envManager.restartMcpWithoutAclCheck();
-                });
-    }
-
-    /**
-     * Reads the secret from the env file when subscribed. {@code getAllWithoutAclCheck} reads the file as soon as it is
-     * called, so without {@code Mono.defer} the read-back after a write would see the file from before the write.
-     */
-    private Mono<String> readMcpInternalSecretFromEnvFile() {
-        return Mono.defer(() -> envManager.getAllWithoutAclCheck())
-                .map(env -> env.getOrDefault(APPSMITH_MCP_INTERNAL_SECRET.name(), ""));
+        return Mono.defer(envManager::getOrCreateMcpInternalSecretOnFile).flatMap(secret -> {
+            if (!StringUtils.hasText(secret)) {
+                log.error("MCP is on but APPSMITH_MCP_INTERNAL_SECRET is empty, and writing a new one to the env"
+                        + " file failed. Every MCP call is refused. Make the env file writable, then restart the"
+                        + " container. Startup tries again.");
+                return Mono.empty();
+            }
+            commonConfig.setMcpInternalSecret(secret);
+            log.warn("MCP is on but APPSMITH_MCP_INTERNAL_SECRET was empty. Loaded the secret from the env file,"
+                    + " creating it if needed, and restarting the MCP process so it loads the same value.");
+            return envManager.restartMcpWithoutAclCheck();
+        });
     }
 
     @Override

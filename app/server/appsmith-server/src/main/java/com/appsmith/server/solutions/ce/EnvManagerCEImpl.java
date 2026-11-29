@@ -16,6 +16,7 @@ import com.appsmith.server.exceptions.AppsmithException;
 import com.appsmith.server.helpers.BlacklistedEnvVariableHelper;
 import com.appsmith.server.helpers.CollectionUtils;
 import com.appsmith.server.helpers.FileUtils;
+import com.appsmith.server.helpers.McpTokenUtils;
 import com.appsmith.server.helpers.TextUtils;
 import com.appsmith.server.helpers.UserUtils;
 import com.appsmith.server.helpers.ValidationUtils;
@@ -59,10 +60,13 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketAddress;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -616,6 +620,98 @@ public class EnvManagerCEImpl implements EnvManagerCE {
         });
     }
 
+    /** Serializes {@link #getOrCreateMcpInternalSecretOnFile()} inside this JVM. A file lock covers other processes. */
+    private static final Object MCP_SECRET_FILE_LOCK = new Object();
+
+    @Override
+    public Mono<String> getOrCreateMcpInternalSecretOnFile() {
+        if (!StringUtils.hasText(commonConfig.getEnvFilePath())) {
+            return Mono.just("");
+        }
+        return Mono.fromCallable(this::getOrCreateMcpInternalSecretUnderLock).subscribeOn(Schedulers.boundedElastic());
+    }
+
+    /** How long to wait for another pod to finish its check and write before continuing without the lock. */
+    private static final long MCP_SECRET_LOCK_WAIT_MILLIS = 30_000;
+
+    /**
+     * Pods that share one env file can start at the same time. Each one runs this check and write under one lock, so
+     * the second pod finds the first pod's secret and uses it instead of writing its own.
+     *
+     * <p>The lock is a separate file next to the env file. Locking the env file itself would not work: writing it
+     * opens and closes the file again, and closing any handle releases this process's lock on that file.
+     *
+     * <p>If the lock cannot be used, this continues without it rather than leave MCP broken. That happens when the
+     * directory is not writable, the file system does not support locks (for example, an NFS mount with
+     * {@code nolock}), or another process holds the lock for {@link #MCP_SECRET_LOCK_WAIT_MILLIS}.
+     */
+    private String getOrCreateMcpInternalSecretUnderLock() {
+        Path envFile = Path.of(commonConfig.getEnvFilePath());
+        Path lockFile = envFile.resolveSibling("." + envFile.getFileName() + ".mcp-secret.lock");
+        synchronized (MCP_SECRET_FILE_LOCK) {
+            try (FileChannel channel =
+                    FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
+                FileLock lock = tryLockWithin(channel, MCP_SECRET_LOCK_WAIT_MILLIS);
+                if (lock == null) {
+                    log.warn(
+                            "Timed out waiting for {}. Reading and writing APPSMITH_MCP_INTERNAL_SECRET without the"
+                                    + " lock.",
+                            lockFile);
+                    return getOrCreateMcpInternalSecretWithoutLock();
+                }
+                try (lock) {
+                    return getOrCreateMcpInternalSecretWithoutLock();
+                }
+            } catch (IOException e) {
+                log.warn(
+                        "Could not lock {}. Reading and writing APPSMITH_MCP_INTERNAL_SECRET without the lock, so pods"
+                                + " that share this env file and start together may write different secrets.",
+                        lockFile,
+                        e);
+                return getOrCreateMcpInternalSecretWithoutLock();
+            }
+        }
+    }
+
+    /** Returns the lock, or null if it is still held by another process after {@code waitMillis}. */
+    private static FileLock tryLockWithin(FileChannel channel, long waitMillis) throws IOException {
+        long deadline = System.currentTimeMillis() + waitMillis;
+        while (true) {
+            FileLock lock = channel.tryLock();
+            if (lock != null) {
+                return lock;
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                return null;
+            }
+            try {
+                Thread.sleep(200);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+    }
+
+    /**
+     * Returns the secret on the env file, writing one first if there is none. Running it twice is safe: the second run
+     * finds the first run's secret.
+     */
+    private String getOrCreateMcpInternalSecretWithoutLock() {
+        String onFile = readMcpInternalSecretFromEnvFile();
+        if (StringUtils.hasText(onFile)) {
+            return onFile;
+        }
+        // persistMcpInternalSecret logs and drops a write error, so read back to see what was written.
+        persistMcpInternalSecret(McpTokenUtils.generateSecret()).block();
+        return readMcpInternalSecretFromEnvFile();
+    }
+
+    private String readMcpInternalSecretFromEnvFile() {
+        Map<String, String> env = getAllWithoutAclCheck().block();
+        return env == null ? "" : env.getOrDefault(APPSMITH_MCP_INTERNAL_SECRET.name(), "");
+    }
+
     @Override
     public Mono<Void> applyChangesFromMultipartFormData(MultiValueMap<String, Part> formData, String originHeader) {
         return Flux.fromIterable(formData.entrySet())
@@ -997,33 +1093,56 @@ public class EnvManagerCEImpl implements EnvManagerCE {
 
     @Override
     public Mono<Void> restartMcpWithoutAclCheck() {
-        return Mono.fromRunnable(() -> {
-                    log.warn("Restarting the MCP process via supervisor so it loads APPSMITH_MCP_INTERNAL_SECRET.");
-                    try {
-                        // Discard the output so a full pipe buffer cannot stall supervisorctl.
-                        Process process = new ProcessBuilder("supervisorctl", "restart", "mcp")
-                                .redirectErrorStream(true)
-                                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                                .start();
-                        if (!process.waitFor(60, TimeUnit.SECONDS)) {
-                            process.destroy();
-                            log.error("supervisorctl did not finish restarting the MCP process within 60 seconds."
-                                    + " Restart the container.");
-                        } else if (process.exitValue() != 0) {
-                            log.error(
-                                    "supervisorctl exited with code {} while restarting the MCP process. Restart the"
-                                            + " container.",
-                                    process.exitValue());
-                        }
-                    } catch (IOException e) {
-                        log.error("Error invoking supervisorctl to restart the MCP process. Restart the container.", e);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        log.error("Interrupted while restarting the MCP process. Restart the container.", e);
-                    }
-                })
+        return Mono.fromRunnable(this::restartMcpProcess)
                 .subscribeOn(Schedulers.boundedElastic())
                 .then();
+    }
+
+    private void restartMcpProcess() {
+        log.warn("Restarting the MCP process via supervisor so it loads APPSMITH_MCP_INTERNAL_SECRET.");
+        Process process = null;
+        try {
+            // Discard the output so a full pipe buffer cannot stall supervisorctl. It reads no input.
+            process = new ProcessBuilder("supervisorctl", "restart", "mcp")
+                    .redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .start();
+            process.getOutputStream().close();
+            if (!process.waitFor(60, TimeUnit.SECONDS)) {
+                log.error("supervisorctl did not finish restarting the MCP process within 60 seconds."
+                        + " Restart the container.");
+            } else if (process.exitValue() != 0) {
+                log.error(
+                        "supervisorctl exited with code {} while restarting the MCP process. Restart the container.",
+                        process.exitValue());
+            }
+        } catch (IOException e) {
+            log.error("Error invoking supervisorctl to restart the MCP process. Restart the container.", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.error("Interrupted while restarting the MCP process. Restart the container.", e);
+        } finally {
+            stopProcess(process);
+        }
+    }
+
+    /**
+     * Stops a child process that is still running after a timeout or an interrupt. Asks it to stop, waits up to five
+     * seconds, then kills it.
+     */
+    private static void stopProcess(Process process) {
+        if (process == null || !process.isAlive()) {
+            return;
+        }
+        process.destroy();
+        try {
+            if (!process.waitFor(5, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            process.destroyForcibly();
+        }
     }
 
     private static final Set<Integer> DEFAULT_SMTP_PORTS = Set.of(25, 465, 587, 2525);

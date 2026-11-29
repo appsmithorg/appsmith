@@ -120,6 +120,7 @@ class OrganizationServiceCETest {
                 .block();
         originalMcpInternalSecret = commonConfig.getMcpInternalSecret();
         Mockito.when(envManager.persistMcpInternalSecret(anyString())).thenReturn(Mono.empty());
+        Mockito.when(envManager.getOrCreateMcpInternalSecretOnFile()).thenReturn(Mono.just("secret-on-file"));
         doReturn(Mono.empty()).when(cacheManager).get(anyString(), anyString());
     }
 
@@ -624,11 +625,12 @@ class OrganizationServiceCETest {
                 .assertNext(organizationConfiguration -> {
                     assertThat(organizationConfiguration.getMcpConfig().getEnabled())
                             .isTrue();
-                    assertThat(commonConfig.getMcpInternalSecret()).isNotBlank();
+                    // The backend takes the value that is on the env file.
+                    assertThat(commonConfig.getMcpInternalSecret()).isEqualTo("secret-on-file");
                 })
                 .verifyComplete();
 
-        verify(envManager).persistMcpInternalSecret(commonConfig.getMcpInternalSecret());
+        verify(envManager).getOrCreateMcpInternalSecretOnFile();
     }
 
     @Test
@@ -647,6 +649,7 @@ class OrganizationServiceCETest {
                 .verifyComplete();
 
         verify(envManager, never()).persistMcpInternalSecret(anyString());
+        verify(envManager, never()).getOrCreateMcpInternalSecretOnFile();
     }
 
     @Test
@@ -702,6 +705,7 @@ class OrganizationServiceCETest {
                 .verifyComplete();
 
         verify(envManager, never()).persistMcpInternalSecret(anyString());
+        verify(envManager, never()).getOrCreateMcpInternalSecretOnFile();
     }
 
     /**
