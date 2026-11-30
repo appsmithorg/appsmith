@@ -8,12 +8,12 @@ suite: SAML engine
 templates:
   - configMap.yaml
 tests:
-  - name: defaults leave the engine to Appsmith's automatic choice
+  - it: defaults leave the engine to Appsmith's automatic choice
     asserts:
       - notExists:
           path: data.APPSMITH_SAML_ENGINE
 
-  - name: an engine set in the values is written
+  - it: an engine set in the values is written
     set:
       applicationConfig:
         APPSMITH_SAML_ENGINE: keycloak

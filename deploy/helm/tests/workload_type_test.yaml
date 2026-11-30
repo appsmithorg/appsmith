@@ -1,12 +1,12 @@
 templates:
   - deployment.yaml
 tests:
-  - name: workload type should be StatefulSet when not set
+  - it: workload type should be StatefulSet when not set
     asserts:
       - equal:
           path: kind
           value: StatefulSet
-  - name: workload type should be Deployment when set and replicas default to 1
+  - it: workload type should be Deployment when set and replicas default to 1
     set:
       workload:
         kind: Deployment
@@ -17,7 +17,7 @@ tests:
       - equal:
           path: spec.replicas
           value: 1
-  - name: replica count should be used when set
+  - it: replica count should be used when set
     set:
       workload:
         kind: Deployment
@@ -26,7 +26,7 @@ tests:
       - equal:
           path: spec.replicas
           value: 99
-  - name: workload type should be Deployment when autoscaling is enabled
+  - it: workload type should be Deployment when autoscaling is enabled
     set:
       autoscaling:
         enabled: true
@@ -34,7 +34,7 @@ tests:
       - equal:
           path: kind
           value: Deployment
-  - name: replica count should be 0 when set to 0
+  - it: replica count should be 0 when set to 0
     set:
       workload:
         kind: Deployment
