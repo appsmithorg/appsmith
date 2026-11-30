@@ -43,7 +43,13 @@ git_clone() {
 
     git -C "$target_folder" init --initial-branch=none
     git -C "$target_folder" remote add origin "$remote_url"
-    GIT_SSH_COMMAND="ssh -i $temp_private_key -o StrictHostKeyChecking=no" git -C "$target_folder" fetch origin
+    # Keep the stored remote intact; only redirect Bitbucket Cloud's SSH connection.
+    local hostname_option=""
+    if [[ "$remote_url" =~ ^([^@/:]+@)?[Bb][Ii][Tt][Bb][Uu][Cc][Kk][Ee][Tt]\.[Oo][Rr][Gg]: ]] ||
+       [[ "$remote_url" =~ ^ssh://([^@/]+@)?[Bb][Ii][Tt][Bb][Uu][Cc][Kk][Ee][Tt]\.[Oo][Rr][Gg]([/:]|$) ]]; then
+        hostname_option="-o HostName=ssh.bitbucket.org"
+    fi
+    GIT_SSH_COMMAND="ssh -i $temp_private_key -o StrictHostKeyChecking=no $hostname_option" git -C "$target_folder" fetch origin
 }
 
 git_clean_up() {
