@@ -71,11 +71,11 @@ chart matches CE" workflow runs that check only on those PRs. It fails when the 
 chart differs from `deploy/helm` on appsmithorg/appsmith `release`. Make chart changes
 in appsmithorg/appsmith, and the hourly sync carries them into EE.
 
-The gate waits for `helm-ce-parity` only when it is certain that the workflow ran. A
-`paths` filter reads only the first 300 changed files of a PR. So for a PR with 300 or
-more changed files, or when the gate cannot read the full list of changed files, the
-check counts only if it ran. In those cases a chart change that differs from CE fails
-the gate only if the workflow was triggered.
+A `paths` filter reads the first 3,000 changed files of a PR, and the gate reads up to
+3,000 through the API. So for every PR whose file list the gate reads in full, the
+workflow runs when the chart changes, and the gate waits for it. When the gate cannot
+read the full list, because of an API error or 3,000 or more changed files, the check
+counts only if it ran. The gate never waits on a check that will not start.
 
 ### Fork PRs cannot run Cypress this way
 

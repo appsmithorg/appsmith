@@ -46,10 +46,6 @@ const WORKFLOW_TO_CHECK = {
 const HELM_PARITY_REPOS = new Set(["appsmith-ee"]);
 const HELM_PARITY_CHECK = "helm-ce-parity";
 const HELM_CHART_DIR = "deploy/helm/";
-// A workflow `paths` filter reads only the first 300 changed files of a PR
-// (GitHub docs, "Workflow syntax": "Diffs are limited to 300 files"). At or above
-// this count, the gate cannot know whether helm-ce-parity was triggered.
-const PATHS_FILTER_MAX_FILES = 300;
 
 // Paths whose changes cannot affect runtime behaviour. An internal PR that
 // touches only these is gated on Quality checks alone; Cypress is not required.
@@ -92,13 +88,14 @@ function isDocsOnlyChange({ files, expectedCount }) {
 
 // Pure decision over a PR's file listing: how the gate treats helm-ce-parity.
 // A chart change adds, changes, deletes, or renames a file under `deploy/helm/`.
-//   - "required": a chart change in a listing read in full, below the `paths`
-//     filter limit. The workflow is certain to run, so the gate waits for it.
+//   - "required": a chart change in a listing read in full. A listing read in
+//     full has fewer than MAX_LISTED_FILES files, which is within the 3,000-file
+//     diff that a workflow `paths` filter reads (GitHub docs, "Workflow syntax",
+//     "Git diff comparisons"). The workflow is certain to run, so the gate waits.
 //   - "none": a listing read in full with no chart change.
-//   - "if-run": the gate cannot tell whether the workflow was triggered: the
-//     listing is not read in full, or a chart change sits in a PR at or above
-//     the `paths` filter limit. The check's result counts only if it exists, so
-//     the gate never waits on a check that will not run.
+//   - "if-run": the listing is not read in full, so the gate cannot tell whether
+//     the workflow was triggered. The check's result counts only if it exists,
+//     so the gate never waits on a check that will not run.
 function helmParityRule({ files, expectedCount }) {
   if (!isCompleteListing({ files, expectedCount })) return "if-run";
   const chartChange = files.some(
@@ -108,8 +105,7 @@ function helmParityRule({ files, expectedCount }) {
         (path) => typeof path === "string" && path.startsWith(HELM_CHART_DIR),
       ),
   );
-  if (!chartChange) return "none";
-  return files.length < PATHS_FILTER_MAX_FILES ? "required" : "if-run";
+  return chartChange ? "required" : "none";
 }
 
 // A deleted fork leaves head.repo === null; treat a missing head.repo as a fork.
@@ -393,7 +389,6 @@ module.exports = {
   isGatable,
   isDocsPath,
   isDocsOnlyChange,
-  PATHS_FILTER_MAX_FILES,
   helmParityRule,
   readChangedFiles,
   decide,

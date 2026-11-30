@@ -297,18 +297,18 @@ test.describe("helmParityRule", () => {
     assert.equal(gate.helmParityRule({ files: [], expectedCount: 0 }), "if-run");
   });
 
-  test("a chart change in a PR at the paths filter limit counts the check only if it ran", () => {
-    const files = many(gate.PATHS_FILTER_MAX_FILES, [{ filename: "deploy/helm/Chart.yaml" }]);
-    assert.equal(gate.helmParityRule({ files, expectedCount: files.length }), "if-run");
-  });
-
-  test("a chart change just below the paths filter limit is required", () => {
-    const files = many(gate.PATHS_FILTER_MAX_FILES - 1, [{ filename: "deploy/helm/Chart.yaml" }]);
+  test("a chart change in a fully read 2,999-file listing is required", () => {
+    const files = many(gate.MAX_LISTED_FILES - 1, [{ filename: "deploy/helm/Chart.yaml" }]);
     assert.equal(gate.helmParityRule({ files, expectedCount: files.length }), "required");
   });
 
+  test("a chart change in a listing at the API cap counts the check only if it ran", () => {
+    const files = many(gate.MAX_LISTED_FILES, [{ filename: "deploy/helm/Chart.yaml" }]);
+    assert.equal(gate.helmParityRule({ files, expectedCount: 3500 }), "if-run");
+  });
+
   test("a large PR without a chart change needs nothing", () => {
-    const files = many(gate.PATHS_FILTER_MAX_FILES + 5, []);
+    const files = many(305, []);
     assert.equal(gate.helmParityRule({ files, expectedCount: files.length }), "none");
   });
 });
@@ -456,11 +456,12 @@ test.describe("evaluate: Helm chart parity by repository", () => {
     assert.equal(state, "success");
   });
 
-  test("appsmith-ee does not wait on helm-ce-parity for a chart change in a 300-file PR", async () => {
+  test("appsmith-ee waits on helm-ce-parity for a chart change in a 300-file PR", async () => {
     const files = Array.from({ length: 299 }, (_, i) => ({ filename: `app/client/src/f${i}.ts` }));
     files.push({ filename: "deploy/helm/Chart.yaml" });
-    const { state } = await run("appsmith-ee", files);
-    assert.equal(state, "success");
+    const { state, written } = await run("appsmith-ee", files);
+    assert.equal(state, "pending");
+    assert.match(written[0].description, /helm-ce-parity/);
   });
 
   test("appsmith does not require helm-ce-parity for a chart change", async () => {
