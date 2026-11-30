@@ -27,6 +27,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class GitUtilsTest {
 
     @Test
+    void should_keepBitbucketWebHostAndProvider_when_usingNewSshHostname() {
+        // Given
+        String[] remotes = {
+            "git@ssh.bitbucket.org:team/repo.git",
+            "ssh://git@ssh.bitbucket.org/team/repo.git",
+            "ssh://git@SSH.BITBUCKET.ORG:2222/team/repo.git"
+        };
+
+        for (String remote : remotes) {
+            // When
+            String browserUrl = GitUtils.convertSshUrlToBrowserSupportedUrl(remote);
+            String provider = GitUtils.getGitProviderName(remote);
+
+            // Then
+            assertThat(browserUrl).isEqualTo("https://bitbucket.org/team/repo");
+            assertThat(provider).isEqualTo("bitbucket");
+        }
+    }
+
+    @Test
     public void convertSshUrlToBrowserSupportedUrl() {
         assertThat(GitUtils.convertSshUrlToBrowserSupportedUrl("git@example.test.net:user/test/tests/testRepo.git"))
                 .isEqualTo("https://example.test.net/user/test/tests/testRepo");
