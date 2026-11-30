@@ -23,6 +23,9 @@ public class SnowflakeErrorMessages extends BasePluginErrorMessages {
     */
     public static final String DS_MISSING_ENDPOINT_ERROR_MSG = "Missing Snowflake URL.";
 
+    public static final String DS_INVALID_ACCOUNT_NAME_ERROR_MSG =
+            "Account name can contain only letters, numbers, periods, hyphens, and underscores.";
+
     public static final String DS_MISSING_WAREHOUSE_NAME_ERROR_MSG = "Missing warehouse name.";
 
     public static final String DS_MISSING_DATABASE_NAME_ERROR_MSG = "Missing database name.";
