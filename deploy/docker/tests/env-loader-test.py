@@ -33,7 +33,7 @@ class EnvLoaderTest(unittest.TestCase):
             startup = startup.replace("/opt/appsmith/env-file.py", str(APP / "env-file.py"))
             wrapper = (APP / "run-with-env.sh").read_text().replace(
                 "/appsmith-stacks/configuration/docker.env", str(config)
-            ).replace('"$(dirname "$0")/load-env.sh"', f'"{APP}/load-env.sh"')
+            ).replace('"$(dirname "$0")/', f'"{APP}/')
             # Observe the environment handed to a service without launching a JVM.
             inspect = ('import json, os; print(json.dumps({k: os.environ.get(k) for k in ' +
                        repr(JVM_NAMES + ("APPSMITH_INSTANCE_NAME",)) + '}))')
@@ -392,7 +392,7 @@ tlog() { :; }
                 script = script.replace("/opt/appsmith/env-file.py", str(APP / "env-file.py"))
                 wrapper = (APP / "run-with-env.sh").read_text().replace(
                     "/appsmith-stacks/configuration/docker.env", str(config)
-                ).replace('"$(dirname "$0")/load-env.sh"', f'"{APP}/load-env.sh"')
+                ).replace('"$(dirname "$0")/', f'"{APP}/')
                 environment = {"PATH": os.environ["PATH"], "TMP": str(root),
                                "APPSMITH_GIT_ROOT": str(root / "git"), **external}
                 started = subprocess.run(
@@ -426,7 +426,7 @@ tlog() { :; }
             (root / "pre-define.json").write_text("{}")
             wrapper = (APP / "run-with-env.sh").read_text().replace(
                 "/appsmith-stacks/configuration/docker.env", str(config)
-            ).replace('"$(dirname "$0")/load-env.sh"', f'"{APP}/load-env.sh"')
+            ).replace('"$(dirname "$0")/', f'"{APP}/')
             environment = dict(os.environ, TMP=str(root), APPSMITH_GIT_ROOT=str(root / "git"))
             result = subprocess.run(
                 ["bash", "-c", 'tlog() { :; };\n' + wrapper, "test", "/usr/bin/true"],
@@ -444,7 +444,7 @@ tlog() { :; }
             marker = root / "service-started"
             wrapper = (APP / "run-with-env.sh").read_text().replace(
                 "/appsmith-stacks/configuration/docker.env", str(config)
-            ).replace('"$(dirname "$0")/load-env.sh"', f'"{APP}/load-env.sh"')
+            ).replace('"$(dirname "$0")/', f'"{APP}/')
             result = subprocess.run(
                 ["bash", "-c", 'tlog() { :; };\n' + wrapper, "test", "/usr/bin/touch", str(marker)],
                 env=dict(os.environ, TMP=str(root)), capture_output=True, text=True,
