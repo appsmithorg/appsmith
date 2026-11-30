@@ -78,7 +78,7 @@ applicationConfig: # @schema additionalProperties: {type: [string, boolean, inte
   # @schema hidden: true
   APPSMITH_KEYCLOAK_DB_URL: ""
   # @schema hidden: true
-  APPSMITH_SAML_ENGINE: "keycloak" # keycloak = bundled broker (default); native = explicit opt-in to in-process OpenSAML
+  APPSMITH_SAML_ENGINE: "" # empty = Appsmith chooses, checking every minute (native once it can serve sign-in); native or keycloak = set the engine
 ## @param image.registry Container image registry
 ## @param image.repository Container image repository
 ## @param image.tag Container image tag (defaults to "latest" when omitted)

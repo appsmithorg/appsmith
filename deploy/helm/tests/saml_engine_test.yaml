@@ -1,0 +1,23 @@
+# Tests for APPSMITH_SAML_ENGINE in configMap.yaml.
+#
+# By default the chart leaves the SAML engine unset, so Appsmith chooses it at
+# startup from the stored SAML state and uses native SAML once it can serve
+# sign-in (APP-16595). An engine set in the values is always written.
+
+suite: SAML engine
+templates:
+  - configMap.yaml
+tests:
+  - name: defaults leave the engine to Appsmith's automatic choice
+    asserts:
+      - notExists:
+          path: data.APPSMITH_SAML_ENGINE
+
+  - name: an engine set in the values is written
+    set:
+      applicationConfig:
+        APPSMITH_SAML_ENGINE: keycloak
+    asserts:
+      - equal:
+          path: data.APPSMITH_SAML_ENGINE
+          value: keycloak

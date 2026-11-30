@@ -20,14 +20,13 @@
       APPSMITH_KEYCLOAK_DB_URL: RELEASE-NAME-postgresql.NAMESPACE.svc.cluster.local:5432/keycloak
       APPSMITH_KEYCLOAK_DB_USERNAME: root
       APPSMITH_OTEL_TRACING_SAMPLING_PROBABILITY: "1"
-      APPSMITH_SAML_ENGINE: keycloak
     kind: ConfigMap
     metadata:
       labels:
         app.kubernetes.io/instance: RELEASE-NAME
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/name: appsmith
-        appsmith.sh/chart: appsmith-3.9.4
+        appsmith.sh/chart: appsmith-3.9.6
       name: RELEASE-NAME-appsmith
       namespace: NAMESPACE
   3: |
@@ -38,7 +37,7 @@
         app.kubernetes.io/instance: RELEASE-NAME
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/name: appsmith
-        appsmith.sh/chart: appsmith-3.9.4
+        appsmith.sh/chart: appsmith-3.9.6
       name: RELEASE-NAME-appsmith
       namespace: NAMESPACE
     spec:
@@ -160,7 +159,7 @@
         app.kubernetes.io/instance: RELEASE-NAME
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/name: appsmith
-        appsmith.sh/chart: appsmith-3.9.4
+        appsmith.sh/chart: appsmith-3.9.6
       name: RELEASE-NAME-appsmith-headless
       namespace: NAMESPACE
     spec:
@@ -191,7 +190,7 @@
         app.kubernetes.io/instance: RELEASE-NAME
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/name: appsmith
-        appsmith.sh/chart: appsmith-3.9.4
+        appsmith.sh/chart: appsmith-3.9.6
       name: RELEASE-NAME-appsmith-redis-password-init
       namespace: NAMESPACE
   6: |
@@ -206,7 +205,7 @@
         app.kubernetes.io/instance: RELEASE-NAME
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/name: appsmith
-        appsmith.sh/chart: appsmith-3.9.4
+        appsmith.sh/chart: appsmith-3.9.6
       name: RELEASE-NAME-appsmith-redis-password-init
       namespace: NAMESPACE
     rules:
@@ -236,7 +235,7 @@
         app.kubernetes.io/instance: RELEASE-NAME
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/name: appsmith
-        appsmith.sh/chart: appsmith-3.9.4
+        appsmith.sh/chart: appsmith-3.9.6
       name: RELEASE-NAME-appsmith-redis-password-init
       namespace: NAMESPACE
     roleRef:
@@ -259,7 +258,7 @@
         app.kubernetes.io/instance: RELEASE-NAME
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/name: appsmith
-        appsmith.sh/chart: appsmith-3.9.4
+        appsmith.sh/chart: appsmith-3.9.6
       name: RELEASE-NAME-appsmith-redis-password-init
       namespace: NAMESPACE
     spec:
@@ -270,7 +269,7 @@
             app.kubernetes.io/instance: RELEASE-NAME
             app.kubernetes.io/managed-by: Helm
             app.kubernetes.io/name: appsmith
-            appsmith.sh/chart: appsmith-3.9.4
+            appsmith.sh/chart: appsmith-3.9.6
         spec:
           containers:
             - command:
@@ -323,7 +322,7 @@
         app.kubernetes.io/instance: RELEASE-NAME
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/name: appsmith
-        appsmith.sh/chart: appsmith-3.9.4
+        appsmith.sh/chart: appsmith-3.9.6
       name: RELEASE-NAME-appsmith
       namespace: NAMESPACE
     spec:
@@ -344,7 +343,7 @@
         app.kubernetes.io/instance: RELEASE-NAME
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/name: appsmith
-        appsmith.sh/chart: appsmith-3.9.4
+        appsmith.sh/chart: appsmith-3.9.6
       name: RELEASE-NAME-appsmith
       namespace: NAMESPACE
     secrets:
