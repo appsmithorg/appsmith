@@ -248,48 +248,68 @@ test.describe("readChangedFiles", () => {
     assert.equal((await gate.readChangedFiles({ github, core, owner: "o", repo: "r", pr })).docsOnly, false);
   });
 
-  test("reports a Helm chart change", async () => {
+  test("requires helm-ce-parity for a Helm chart change", async () => {
     const github = githubWith([{ filename: "deploy/helm/values.yaml" }]);
     const r = await gate.readChangedFiles({ github, core, owner: "o", repo: "r", pr: prOf(7, 1) });
-    assert.deepEqual(r, { docsOnly: false, helmChartChange: true });
+    assert.deepEqual(r, { docsOnly: false, helmParity: "required" });
   });
 
   test("reports no Helm chart change for a docs-only PR", async () => {
     const github = githubWith([{ filename: "docs/a.md" }]);
     const r = await gate.readChangedFiles({ github, core, owner: "o", repo: "r", pr: prOf(7, 1) });
-    assert.deepEqual(r, { docsOnly: true, helmChartChange: false });
+    assert.deepEqual(r, { docsOnly: true, helmParity: "none" });
   });
 
-  test("treats a failed listing as a Helm chart change", async () => {
+  test("counts helm-ce-parity only if it ran when the listing fails", async () => {
     const github = githubWith([], { fail: true });
     const r = await gate.readChangedFiles({ github, core, owner: "o", repo: "r", pr: prOf(7, 1) });
-    assert.deepEqual(r, { docsOnly: false, helmChartChange: true });
+    assert.deepEqual(r, { docsOnly: false, helmParity: "if-run" });
   });
 });
 
-test.describe("isHelmChartChange", () => {
-  test("a file under deploy/helm is a chart change", () => {
+test.describe("helmParityRule", () => {
+  const many = (n, extra) => {
+    const files = Array.from({ length: n - extra.length }, (_, i) => ({ filename: `app/client/src/f${i}.ts` }));
+    return [...files, ...extra];
+  };
+
+  test("a file under deploy/helm is required", () => {
     const files = [{ filename: "app/client/src/x.ts" }, { filename: "deploy/helm/templates/configMap.yaml" }];
-    assert.equal(gate.isHelmChartChange({ files, expectedCount: 2 }), true);
+    assert.equal(gate.helmParityRule({ files, expectedCount: 2 }), "required");
   });
 
-  test("a rename out of deploy/helm is a chart change", () => {
+  test("a rename out of deploy/helm is required", () => {
     const files = [{ filename: "deploy/old-chart/values.yaml", previous_filename: "deploy/helm/values.yaml" }];
-    assert.equal(gate.isHelmChartChange({ files, expectedCount: 1 }), true);
+    assert.equal(gate.helmParityRule({ files, expectedCount: 1 }), "required");
   });
 
-  test("files outside deploy/helm are not a chart change", () => {
+  test("files outside deploy/helm need nothing", () => {
     const files = [{ filename: "deploy/docker/Dockerfile" }, { filename: "deploy/helmfile.yaml" }];
-    assert.equal(gate.isHelmChartChange({ files, expectedCount: 2 }), false);
+    assert.equal(gate.helmParityRule({ files, expectedCount: 2 }), "none");
   });
 
-  test("an incomplete listing counts as a chart change", () => {
+  test("an incomplete listing counts the check only if it ran", () => {
     const files = [{ filename: "app/client/src/x.ts" }];
-    assert.equal(gate.isHelmChartChange({ files, expectedCount: 2 }), true);
+    assert.equal(gate.helmParityRule({ files, expectedCount: 2 }), "if-run");
   });
 
-  test("an empty listing counts as a chart change", () => {
-    assert.equal(gate.isHelmChartChange({ files: [], expectedCount: 0 }), true);
+  test("an empty listing counts the check only if it ran", () => {
+    assert.equal(gate.helmParityRule({ files: [], expectedCount: 0 }), "if-run");
+  });
+
+  test("a chart change in a PR at the paths filter limit counts the check only if it ran", () => {
+    const files = many(gate.PATHS_FILTER_MAX_FILES, [{ filename: "deploy/helm/Chart.yaml" }]);
+    assert.equal(gate.helmParityRule({ files, expectedCount: files.length }), "if-run");
+  });
+
+  test("a chart change just below the paths filter limit is required", () => {
+    const files = many(gate.PATHS_FILTER_MAX_FILES - 1, [{ filename: "deploy/helm/Chart.yaml" }]);
+    assert.equal(gate.helmParityRule({ files, expectedCount: files.length }), "required");
+  });
+
+  test("a large PR without a chart change needs nothing", () => {
+    const files = many(gate.PATHS_FILTER_MAX_FILES + 5, []);
+    assert.equal(gate.helmParityRule({ files, expectedCount: files.length }), "none");
   });
 });
 
@@ -299,7 +319,7 @@ test.describe("decide: Helm chart parity", () => {
   test("waits on helm-ce-parity when it has not run", () => {
     const r = gate.decide({
       fork: false,
-      helmParity: true,
+      helmParity: "required",
       checkRuns: [completed(QC, "success"), completed(CYPRESS, "success")],
     });
     assert.equal(r.state, "pending");
@@ -309,7 +329,7 @@ test.describe("decide: Helm chart parity", () => {
   test("passes when Quality checks, Cypress and helm-ce-parity are green", () => {
     const r = gate.decide({
       fork: false,
-      helmParity: true,
+      helmParity: "required",
       checkRuns: [completed(QC, "success"), completed(CYPRESS, "success"), completed(HELM, "success")],
     });
     assert.equal(r.state, "success");
@@ -319,7 +339,7 @@ test.describe("decide: Helm chart parity", () => {
   test("fails on a red helm-ce-parity", () => {
     const r = gate.decide({
       fork: false,
-      helmParity: true,
+      helmParity: "required",
       checkRuns: [completed(QC, "success"), completed(CYPRESS, "success"), completed(HELM, "failure")],
     });
     assert.equal(r.state, "failure");
@@ -329,7 +349,7 @@ test.describe("decide: Helm chart parity", () => {
   test("a skipped helm-ce-parity keeps the gate pending", () => {
     const r = gate.decide({
       fork: false,
-      helmParity: true,
+      helmParity: "required",
       checkRuns: [completed(QC, "success"), completed(CYPRESS, "success"), completed(HELM, "skipped")],
     });
     assert.equal(r.state, "pending");
@@ -338,7 +358,7 @@ test.describe("decide: Helm chart parity", () => {
   test("a helm-ce-parity rerun that is forced pending keeps the gate pending", () => {
     const r = gate.decide({
       fork: false,
-      helmParity: true,
+      helmParity: "required",
       checkRuns: [completed(QC, "success"), completed(CYPRESS, "success"), completed(HELM, "success")],
       pendingChecks: new Set([HELM]),
     });
@@ -351,6 +371,38 @@ test.describe("decide: Helm chart parity", () => {
       checkRuns: [completed(QC, "success"), completed(CYPRESS, "success"), completed(HELM, "failure")],
     });
     assert.equal(r.state, "success");
+  });
+
+  test("if-run does not wait when helm-ce-parity never ran", () => {
+    const r = gate.decide({
+      fork: false,
+      helmParity: "if-run",
+      checkRuns: [completed(QC, "success"), completed(CYPRESS, "success")],
+    });
+    assert.equal(r.state, "success");
+    assert.equal(r.description, "Quality checks + Cypress passed");
+  });
+
+  test("if-run counts a red helm-ce-parity that ran", () => {
+    const r = gate.decide({
+      fork: false,
+      helmParity: "if-run",
+      checkRuns: [completed(QC, "success"), completed(CYPRESS, "success"), completed(HELM, "failure")],
+    });
+    assert.equal(r.state, "failure");
+  });
+
+  test("if-run waits on a helm-ce-parity that is still running", () => {
+    const r = gate.decide({
+      fork: false,
+      helmParity: "if-run",
+      checkRuns: [
+        completed(QC, "success"),
+        completed(CYPRESS, "success"),
+        { name: HELM, status: "in_progress", started_at: "2026-01-01T00:00:00Z" },
+      ],
+    });
+    assert.equal(r.state, "pending");
   });
 
   test("the Helm chart workflow maps to helm-ce-parity", () => {
@@ -370,6 +422,7 @@ test.describe("evaluate: Helm chart parity by repository", () => {
   const run = (repo, files) => {
     const written = [];
     const pr = prOf();
+    pr.changed_files = files.length;
     pr.head.repo.full_name = `appsmithorg/${repo}`;
     const github = {
       rest: {
@@ -400,6 +453,13 @@ test.describe("evaluate: Helm chart parity by repository", () => {
 
   test("appsmith-ee does not require helm-ce-parity for other changes", async () => {
     const { state } = await run("appsmith-ee", [{ filename: "app/client/src/x.ts" }]);
+    assert.equal(state, "success");
+  });
+
+  test("appsmith-ee does not wait on helm-ce-parity for a chart change in a 300-file PR", async () => {
+    const files = Array.from({ length: 299 }, (_, i) => ({ filename: `app/client/src/f${i}.ts` }));
+    files.push({ filename: "deploy/helm/Chart.yaml" });
+    const { state } = await run("appsmith-ee", files);
     assert.equal(state, "success");
   });
 

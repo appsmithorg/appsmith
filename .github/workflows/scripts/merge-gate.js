@@ -10,7 +10,7 @@
 //                  (persisted as the `ci/fork-cypress-full` commit status,
 //                  which is `success` only for a green full `@tag.All` run)
 //   - in a repository listed in HELM_PARITY_REPOS, a PR that changes the Helm
-//     chart also needs `helm-ce-parity`
+//     chart also needs `helm-ce-parity` (see helmParityRule)
 //
 // It is invoked from two places so exactly one writes per PR:
 //   - merge-gate.yml (workflow_run) — recomputes on every completion / rerun
@@ -46,6 +46,10 @@ const WORKFLOW_TO_CHECK = {
 const HELM_PARITY_REPOS = new Set(["appsmith-ee"]);
 const HELM_PARITY_CHECK = "helm-ce-parity";
 const HELM_CHART_DIR = "deploy/helm/";
+// A workflow `paths` filter reads only the first 300 changed files of a PR
+// (GitHub docs, "Workflow syntax": "Diffs are limited to 300 files"). At or above
+// this count, the gate cannot know whether helm-ce-parity was triggered.
+const PATHS_FILTER_MAX_FILES = 300;
 
 // Paths whose changes cannot affect runtime behaviour. An internal PR that
 // touches only these is gated on Quality checks alone; Cypress is not required.
@@ -86,18 +90,26 @@ function isDocsOnlyChange({ files, expectedCount }) {
   );
 }
 
-// Pure decision over a PR's file listing: does it add, change, delete, or
-// rename a file under `deploy/helm/`?
-// Fail-closed: a listing that is not read in full counts as a chart change.
-function isHelmChartChange({ files, expectedCount }) {
-  if (!isCompleteListing({ files, expectedCount })) return true;
-  return files.some(
+// Pure decision over a PR's file listing: how the gate treats helm-ce-parity.
+// A chart change adds, changes, deletes, or renames a file under `deploy/helm/`.
+//   - "required": a chart change in a listing read in full, below the `paths`
+//     filter limit. The workflow is certain to run, so the gate waits for it.
+//   - "none": a listing read in full with no chart change.
+//   - "if-run": the gate cannot tell whether the workflow was triggered: the
+//     listing is not read in full, or a chart change sits in a PR at or above
+//     the `paths` filter limit. The check's result counts only if it exists, so
+//     the gate never waits on a check that will not run.
+function helmParityRule({ files, expectedCount }) {
+  if (!isCompleteListing({ files, expectedCount })) return "if-run";
+  const chartChange = files.some(
     (f) =>
       f &&
       [f.filename, f.previous_filename].some(
         (path) => typeof path === "string" && path.startsWith(HELM_CHART_DIR),
       ),
   );
+  if (!chartChange) return "none";
+  return files.length < PATHS_FILTER_MAX_FILES ? "required" : "if-run";
 }
 
 // A deleted fork leaves head.repo === null; treat a missing head.repo as a fork.
@@ -137,6 +149,7 @@ function latestStatuses(statuses) {
 }
 
 // Pure decision so it can be unit-tested without the API.
+// `helmParity` is a helmParityRule result; anything else means "none".
 function decide({ fork, docsOnly, helmParity, checkRuns, statuses, pendingChecks, forkCypressState }) {
   const checksByName = latestChecks(checkRuns || []);
   const statusesByCtx = latestStatuses(statuses || []);
@@ -171,7 +184,10 @@ function decide({ fork, docsOnly, helmParity, checkRuns, statuses, pendingChecks
           ["qc-result", checkOutcome("qc-result")],
           ["perform-test / ci-test-result", checkOutcome("perform-test / ci-test-result")],
         ];
-  if (helmParity) parts.push([HELM_PARITY_CHECK, checkOutcome(HELM_PARITY_CHECK)]);
+  const helmRequired =
+    helmParity === "required" ||
+    (helmParity === "if-run" && (checksByName.has(HELM_PARITY_CHECK) || forced.has(HELM_PARITY_CHECK)));
+  if (helmRequired) parts.push([HELM_PARITY_CHECK, checkOutcome(HELM_PARITY_CHECK)]);
 
   const failed = parts.filter(([, v]) => v === "failure").map(([k]) => k);
   const pending = parts.filter(([, v]) => v === "pending").map(([k]) => k);
@@ -189,7 +205,7 @@ function decide({ fork, docsOnly, helmParity, checkRuns, statuses, pendingChecks
       : "Quality checks + Cypress passed";
   return {
     state: "success",
-    description: (helmParity ? `${passed}; Helm chart matches CE` : passed).slice(0, 140),
+    description: (helmRequired ? `${passed}; Helm chart matches CE` : passed).slice(0, 140),
   };
 }
 
@@ -278,8 +294,8 @@ async function readRef({ github, owner, repo, sha }) {
 // and reports whether every one of them is docs-only and whether any of them
 // is in the Helm chart. Only `pulls.get` returns `changed_files`; a PR resolved
 // through `pulls.list` or the commit association lacks it, so it is fetched
-// here. An API error reads as not docs-only and as a chart change, so the gate
-// falls back to requiring Cypress and, where it applies, `helm-ce-parity`.
+// here. An API error reads as not docs-only, so the gate falls back to
+// requiring Cypress, and as helm rule "if-run".
 async function readChangedFiles({ github, core, owner, repo, pr }) {
   try {
     let expectedCount = pr.changed_files;
@@ -295,15 +311,15 @@ async function readChangedFiles({ github, core, owner, repo, pr }) {
     });
     return {
       docsOnly: isDocsOnlyChange({ files, expectedCount }),
-      helmChartChange: isHelmChartChange({ files, expectedCount }),
+      helmParity: helmParityRule({ files, expectedCount }),
     };
   } catch (err) {
     if (core && core.warning) {
       core.warning(
-        `Could not list files for PR #${pr.number} (${err.message}); requiring Cypress and treating it as a Helm chart change.`,
+        `Could not list files for PR #${pr.number} (${err.message}); requiring Cypress, and helm-ce-parity only if it ran.`,
       );
     }
-    return { docsOnly: false, helmChartChange: true };
+    return { docsOnly: false, helmParity: "if-run" };
   }
 }
 
@@ -344,9 +360,9 @@ async function evaluate({ github, core, owner, repo, sha, pr, pendingChecks, for
   const changed =
     !fork || helmParityRepo
       ? await readChangedFiles({ github, core, owner, repo, pr })
-      : { docsOnly: false, helmChartChange: false };
+      : { docsOnly: false, helmParity: "none" };
   const docsOnly = !fork && changed.docsOnly;
-  const helmParity = helmParityRepo && changed.helmChartChange;
+  const helmParity = helmParityRepo ? changed.helmParity : "none";
   const { checkRuns, statuses } = await readRef({ github, owner, repo, sha });
   const { state, description } = decide({
     fork,
@@ -377,7 +393,8 @@ module.exports = {
   isGatable,
   isDocsPath,
   isDocsOnlyChange,
-  isHelmChartChange,
+  PATHS_FILTER_MAX_FILES,
+  helmParityRule,
   readChangedFiles,
   decide,
   FULL_SUITE_TAG,
