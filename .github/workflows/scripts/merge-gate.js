@@ -9,6 +9,8 @@
 //   - fork PR:     `external-ci-result` AND the approved Cypress result
 //                  (persisted as the `ci/fork-cypress-full` commit status,
 //                  which is `success` only for a green full `@tag.All` run)
+//   - in a repository listed in HELM_PARITY_REPOS, a PR that changes the Helm
+//     chart also needs `helm-ce-parity`
 //
 // It is invoked from two places so exactly one writes per PR:
 //   - merge-gate.yml (workflow_run) — recomputes on every completion / rerun
@@ -34,7 +36,16 @@ const WORKFLOW_TO_CHECK = {
   "Quality checks": "qc-result",
   "PR Automation test suite": "perform-test / ci-test-result",
   "External PR credential-free validation": "external-ci-result",
+  "Helm chart matches CE": "helm-ce-parity",
 };
+
+// The Helm chart in `deploy/helm` is owned by CE and must stay identical in EE.
+// appsmith-ee runs `helm-ce-parity` (helm-ce-parity.yml) only on PRs that
+// change the chart, so the gate requires that check only for those PRs.
+// appsmithorg/appsmith has no such workflow and is not listed.
+const HELM_PARITY_REPOS = new Set(["appsmith-ee"]);
+const HELM_PARITY_CHECK = "helm-ce-parity";
+const HELM_CHART_DIR = "deploy/helm/";
 
 // Paths whose changes cannot affect runtime behaviour. An internal PR that
 // touches only these is gated on Quality checks alone; Cypress is not required.
@@ -55,19 +66,37 @@ function isDocsPath(path) {
   return DOCS_EXTENSIONS.some((ext) => path.endsWith(ext));
 }
 
-// Pure decision over a PR's file listing. `expectedCount` is the PR's own
-// `changed_files`; the listing must agree with it to count as read in full.
-// Fail-closed: an empty, capped, uncounted, or mismatched listing is not
-// docs-only.
-function isDocsOnlyChange({ files, expectedCount }) {
+// A listing counts as read in full only when it is non-empty, below the API
+// cap, and agrees with `expectedCount`, the PR's own `changed_files`.
+function isCompleteListing({ files, expectedCount }) {
   const list = files || [];
   if (list.length === 0 || list.length >= MAX_LISTED_FILES) return false;
-  if (!Number.isInteger(expectedCount) || expectedCount !== list.length) return false;
-  return list.every(
+  return Number.isInteger(expectedCount) && expectedCount === list.length;
+}
+
+// Pure decision over a PR's file listing.
+// Fail-closed: a listing that is not read in full is not docs-only.
+function isDocsOnlyChange({ files, expectedCount }) {
+  if (!isCompleteListing({ files, expectedCount })) return false;
+  return files.every(
     (f) =>
       f &&
       isDocsPath(f.filename) &&
       (f.previous_filename == null || isDocsPath(f.previous_filename)),
+  );
+}
+
+// Pure decision over a PR's file listing: does it add, change, delete, or
+// rename a file under `deploy/helm/`?
+// Fail-closed: a listing that is not read in full counts as a chart change.
+function isHelmChartChange({ files, expectedCount }) {
+  if (!isCompleteListing({ files, expectedCount })) return true;
+  return files.some(
+    (f) =>
+      f &&
+      [f.filename, f.previous_filename].some(
+        (path) => typeof path === "string" && path.startsWith(HELM_CHART_DIR),
+      ),
   );
 }
 
@@ -108,7 +137,7 @@ function latestStatuses(statuses) {
 }
 
 // Pure decision so it can be unit-tested without the API.
-function decide({ fork, docsOnly, checkRuns, statuses, pendingChecks, forkCypressState }) {
+function decide({ fork, docsOnly, helmParity, checkRuns, statuses, pendingChecks, forkCypressState }) {
   const checksByName = latestChecks(checkRuns || []);
   const statusesByCtx = latestStatuses(statuses || []);
   const forced = pendingChecks || new Set();
@@ -142,6 +171,7 @@ function decide({ fork, docsOnly, checkRuns, statuses, pendingChecks, forkCypres
           ["qc-result", checkOutcome("qc-result")],
           ["perform-test / ci-test-result", checkOutcome("perform-test / ci-test-result")],
         ];
+  if (helmParity) parts.push([HELM_PARITY_CHECK, checkOutcome(HELM_PARITY_CHECK)]);
 
   const failed = parts.filter(([, v]) => v === "failure").map(([k]) => k);
   const pending = parts.filter(([, v]) => v === "pending").map(([k]) => k);
@@ -152,14 +182,14 @@ function decide({ fork, docsOnly, checkRuns, statuses, pendingChecks, forkCypres
   if (pending.length) {
     return { state: "pending", description: `Waiting: ${pending.join(", ")}`.slice(0, 140) };
   }
+  const passed = fork
+    ? "Credential-free + approved Cypress passed"
+    : docsOnly
+      ? "Quality checks passed; Cypress not required for a docs-only change"
+      : "Quality checks + Cypress passed";
   return {
     state: "success",
-    description: (fork
-      ? "Credential-free + approved Cypress passed"
-      : docsOnly
-        ? "Quality checks passed; Cypress not required for a docs-only change"
-        : "Quality checks + Cypress passed"
-    ).slice(0, 140),
+    description: (helmParity ? `${passed}; Helm chart matches CE` : passed).slice(0, 140),
   };
 }
 
@@ -245,11 +275,12 @@ async function readRef({ github, owner, repo, sha }) {
 }
 
 // Lists the PR's changed files through the API (never a checkout of the PR)
-// and reports whether every one of them is docs-only. Only `pulls.get` returns
-// `changed_files`; a PR resolved through `pulls.list` or the commit association
-// lacks it, so it is fetched here. An API error reads as not docs-only, so the
-// gate falls back to requiring Cypress.
-async function readDocsOnly({ github, core, owner, repo, pr }) {
+// and reports whether every one of them is docs-only and whether any of them
+// is in the Helm chart. Only `pulls.get` returns `changed_files`; a PR resolved
+// through `pulls.list` or the commit association lacks it, so it is fetched
+// here. An API error reads as not docs-only and as a chart change, so the gate
+// falls back to requiring Cypress and, where it applies, `helm-ce-parity`.
+async function readChangedFiles({ github, core, owner, repo, pr }) {
   try {
     let expectedCount = pr.changed_files;
     if (!Number.isInteger(expectedCount)) {
@@ -262,12 +293,17 @@ async function readDocsOnly({ github, core, owner, repo, pr }) {
       pull_number: pr.number,
       per_page: 100,
     });
-    return isDocsOnlyChange({ files, expectedCount });
+    return {
+      docsOnly: isDocsOnlyChange({ files, expectedCount }),
+      helmChartChange: isHelmChartChange({ files, expectedCount }),
+    };
   } catch (err) {
     if (core && core.warning) {
-      core.warning(`Could not list files for PR #${pr.number} (${err.message}); requiring Cypress.`);
+      core.warning(
+        `Could not list files for PR #${pr.number} (${err.message}); requiring Cypress and treating it as a Helm chart change.`,
+      );
     }
-    return false;
+    return { docsOnly: false, helmChartChange: true };
   }
 }
 
@@ -304,12 +340,28 @@ async function evaluate({ github, core, owner, repo, sha, pr, pendingChecks, for
     return null;
   }
   const fork = isFork(pr, owner, repo);
-  const docsOnly = !fork && (await readDocsOnly({ github, core, owner, repo, pr }));
+  const helmParityRepo = HELM_PARITY_REPOS.has(repo);
+  const changed =
+    !fork || helmParityRepo
+      ? await readChangedFiles({ github, core, owner, repo, pr })
+      : { docsOnly: false, helmChartChange: false };
+  const docsOnly = !fork && changed.docsOnly;
+  const helmParity = helmParityRepo && changed.helmChartChange;
   const { checkRuns, statuses } = await readRef({ github, owner, repo, sha });
-  const { state, description } = decide({ fork, docsOnly, checkRuns, statuses, pendingChecks, forkCypressState });
+  const { state, description } = decide({
+    fork,
+    docsOnly,
+    helmParity,
+    checkRuns,
+    statuses,
+    pendingChecks,
+    forkCypressState,
+  });
   await writeGate({ github, owner, repo, sha, state, description, runUrl });
   if (core && core.info) {
-    core.info(`ci/merge-gate=${state} on ${sha} (fork=${fork}, docsOnly=${docsOnly}) — ${description}`);
+    core.info(
+      `ci/merge-gate=${state} on ${sha} (fork=${fork}, docsOnly=${docsOnly}, helmParity=${helmParity}) — ${description}`,
+    );
   }
   return state;
 }
@@ -319,11 +371,14 @@ module.exports = {
   FORK_CYPRESS,
   WORKFLOW_TO_CHECK,
   MAX_LISTED_FILES,
+  HELM_PARITY_REPOS,
+  HELM_PARITY_CHECK,
   isFork,
   isGatable,
   isDocsPath,
   isDocsOnlyChange,
-  readDocsOnly,
+  isHelmChartChange,
+  readChangedFiles,
   decide,
   FULL_SUITE_TAG,
   forkCypressVerdict,

@@ -63,6 +63,20 @@ decision lives in
 `find .github/workflows/scripts -name '*.test.js' -exec node --test {} +` and in the `ci-scripts-tests` job
 of Quality checks.
 
+### Helm chart PRs in appsmith-ee need `helm-ce-parity`
+
+In appsmithorg/appsmith-ee, `ci/merge-gate` also requires the `helm-ce-parity` check
+when a PR adds, changes, deletes, or renames a file under `deploy/helm/`. The "Helm
+chart matches CE" workflow runs that check only on those PRs. It fails when the PR's
+chart differs from `deploy/helm` on appsmithorg/appsmith `release`. Make chart changes
+in appsmithorg/appsmith, and the hourly sync carries them into EE.
+
+When the gate cannot read the full list of changed files, it treats the PR as a chart
+change. If that PR does not change the chart, the check never runs, and the gate shows
+`Waiting: helm-ce-parity`. When the file listing failed because of an API error, re-run
+Quality checks to recompute the gate. A PR with 3,000 or more changed files always gets
+this result, because the API lists at most 3,000 files.
+
 ### Fork PRs cannot run Cypress this way
 
 GitHub gives workflows on pull requests from forks a read-only token and no access to

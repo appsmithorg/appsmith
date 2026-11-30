@@ -181,7 +181,7 @@ test.describe("decide: fork PR", () => {
   });
 });
 
-test.describe("readDocsOnly", () => {
+test.describe("readChangedFiles", () => {
   const prOf = (n, changed) => ({ number: n, changed_files: changed, head: { repo: { full_name: "o/r" } } });
   const githubWith = (files, { fail, fetchedCount, calls = [] } = {}) => ({
     rest: {
@@ -203,25 +203,25 @@ test.describe("readDocsOnly", () => {
   });
   const core = { info: () => {}, warning: () => {} };
 
-  test("returns true for a docs-only internal PR", async () => {
+  test("reports a docs-only internal PR", async () => {
     const github = githubWith([{ filename: "docs/a.md" }]);
-    assert.equal(await gate.readDocsOnly({ github, core, owner: "o", repo: "r", pr: prOf(7, 1) }), true);
+    assert.equal((await gate.readChangedFiles({ github, core, owner: "o", repo: "r", pr: prOf(7, 1) })).docsOnly, true);
   });
 
-  test("returns false when the file listing fails", async () => {
+  test("reports not docs-only when the file listing fails", async () => {
     const github = githubWith([], { fail: true });
-    assert.equal(await gate.readDocsOnly({ github, core, owner: "o", repo: "r", pr: prOf(7, 1) }), false);
+    assert.equal((await gate.readChangedFiles({ github, core, owner: "o", repo: "r", pr: prOf(7, 1) })).docsOnly, false);
   });
 
-  test("returns false when the listing disagrees with the PR's file count", async () => {
+  test("reports not docs-only when the listing disagrees with the PR's file count", async () => {
     const github = githubWith([{ filename: "docs/a.md" }]);
-    assert.equal(await gate.readDocsOnly({ github, core, owner: "o", repo: "r", pr: prOf(7, 3) }), false);
+    assert.equal((await gate.readChangedFiles({ github, core, owner: "o", repo: "r", pr: prOf(7, 3) })).docsOnly, false);
   });
 
   test("does not call pulls.get when the PR object already carries its file count", async () => {
     const calls = [];
     const github = githubWith([{ filename: "docs/a.md" }], { calls });
-    await gate.readDocsOnly({ github, core, owner: "o", repo: "r", pr: prOf(7, 1) });
+    await gate.readChangedFiles({ github, core, owner: "o", repo: "r", pr: prOf(7, 1) });
     assert.deepEqual(calls, []);
   });
 
@@ -229,23 +229,183 @@ test.describe("readDocsOnly", () => {
     const calls = [];
     const github = githubWith([{ filename: "docs/a.md" }], { fetchedCount: 1, calls });
     const pr = { number: 7, head: { repo: { full_name: "o/r" } } };
-    assert.equal(await gate.readDocsOnly({ github, core, owner: "o", repo: "r", pr }), true);
+    assert.equal((await gate.readChangedFiles({ github, core, owner: "o", repo: "r", pr })).docsOnly, true);
     assert.deepEqual(calls, ["get"]);
   });
 
-  test("returns false when the fetched file count disagrees with the listing", async () => {
+  test("reports not docs-only when the fetched file count disagrees with the listing", async () => {
     const github = githubWith([{ filename: "docs/a.md" }], { fetchedCount: 2 });
     const pr = { number: 7, head: { repo: { full_name: "o/r" } } };
-    assert.equal(await gate.readDocsOnly({ github, core, owner: "o", repo: "r", pr }), false);
+    assert.equal((await gate.readChangedFiles({ github, core, owner: "o", repo: "r", pr })).docsOnly, false);
   });
 
-  test("returns false when pulls.get fails", async () => {
+  test("reports not docs-only when pulls.get fails", async () => {
     const github = githubWith([{ filename: "docs/a.md" }]);
     github.rest.pulls.get = async () => {
       throw new Error("boom");
     };
     const pr = { number: 7, head: { repo: { full_name: "o/r" } } };
-    assert.equal(await gate.readDocsOnly({ github, core, owner: "o", repo: "r", pr }), false);
+    assert.equal((await gate.readChangedFiles({ github, core, owner: "o", repo: "r", pr })).docsOnly, false);
+  });
+
+  test("reports a Helm chart change", async () => {
+    const github = githubWith([{ filename: "deploy/helm/values.yaml" }]);
+    const r = await gate.readChangedFiles({ github, core, owner: "o", repo: "r", pr: prOf(7, 1) });
+    assert.deepEqual(r, { docsOnly: false, helmChartChange: true });
+  });
+
+  test("reports no Helm chart change for a docs-only PR", async () => {
+    const github = githubWith([{ filename: "docs/a.md" }]);
+    const r = await gate.readChangedFiles({ github, core, owner: "o", repo: "r", pr: prOf(7, 1) });
+    assert.deepEqual(r, { docsOnly: true, helmChartChange: false });
+  });
+
+  test("treats a failed listing as a Helm chart change", async () => {
+    const github = githubWith([], { fail: true });
+    const r = await gate.readChangedFiles({ github, core, owner: "o", repo: "r", pr: prOf(7, 1) });
+    assert.deepEqual(r, { docsOnly: false, helmChartChange: true });
+  });
+});
+
+test.describe("isHelmChartChange", () => {
+  test("a file under deploy/helm is a chart change", () => {
+    const files = [{ filename: "app/client/src/x.ts" }, { filename: "deploy/helm/templates/configMap.yaml" }];
+    assert.equal(gate.isHelmChartChange({ files, expectedCount: 2 }), true);
+  });
+
+  test("a rename out of deploy/helm is a chart change", () => {
+    const files = [{ filename: "deploy/old-chart/values.yaml", previous_filename: "deploy/helm/values.yaml" }];
+    assert.equal(gate.isHelmChartChange({ files, expectedCount: 1 }), true);
+  });
+
+  test("files outside deploy/helm are not a chart change", () => {
+    const files = [{ filename: "deploy/docker/Dockerfile" }, { filename: "deploy/helmfile.yaml" }];
+    assert.equal(gate.isHelmChartChange({ files, expectedCount: 2 }), false);
+  });
+
+  test("an incomplete listing counts as a chart change", () => {
+    const files = [{ filename: "app/client/src/x.ts" }];
+    assert.equal(gate.isHelmChartChange({ files, expectedCount: 2 }), true);
+  });
+
+  test("an empty listing counts as a chart change", () => {
+    assert.equal(gate.isHelmChartChange({ files: [], expectedCount: 0 }), true);
+  });
+});
+
+test.describe("decide: Helm chart parity", () => {
+  const HELM = "helm-ce-parity";
+
+  test("waits on helm-ce-parity when it has not run", () => {
+    const r = gate.decide({
+      fork: false,
+      helmParity: true,
+      checkRuns: [completed(QC, "success"), completed(CYPRESS, "success")],
+    });
+    assert.equal(r.state, "pending");
+    assert.match(r.description, /helm-ce-parity/);
+  });
+
+  test("passes when Quality checks, Cypress and helm-ce-parity are green", () => {
+    const r = gate.decide({
+      fork: false,
+      helmParity: true,
+      checkRuns: [completed(QC, "success"), completed(CYPRESS, "success"), completed(HELM, "success")],
+    });
+    assert.equal(r.state, "success");
+    assert.equal(r.description, "Quality checks + Cypress passed; Helm chart matches CE");
+  });
+
+  test("fails on a red helm-ce-parity", () => {
+    const r = gate.decide({
+      fork: false,
+      helmParity: true,
+      checkRuns: [completed(QC, "success"), completed(CYPRESS, "success"), completed(HELM, "failure")],
+    });
+    assert.equal(r.state, "failure");
+    assert.match(r.description, /helm-ce-parity/);
+  });
+
+  test("a skipped helm-ce-parity keeps the gate pending", () => {
+    const r = gate.decide({
+      fork: false,
+      helmParity: true,
+      checkRuns: [completed(QC, "success"), completed(CYPRESS, "success"), completed(HELM, "skipped")],
+    });
+    assert.equal(r.state, "pending");
+  });
+
+  test("a helm-ce-parity rerun that is forced pending keeps the gate pending", () => {
+    const r = gate.decide({
+      fork: false,
+      helmParity: true,
+      checkRuns: [completed(QC, "success"), completed(CYPRESS, "success"), completed(HELM, "success")],
+      pendingChecks: new Set([HELM]),
+    });
+    assert.equal(r.state, "pending");
+  });
+
+  test("helm-ce-parity is ignored when the PR does not need it", () => {
+    const r = gate.decide({
+      fork: false,
+      checkRuns: [completed(QC, "success"), completed(CYPRESS, "success"), completed(HELM, "failure")],
+    });
+    assert.equal(r.state, "success");
+  });
+
+  test("the Helm chart workflow maps to helm-ce-parity", () => {
+    assert.equal(gate.WORKFLOW_TO_CHECK["Helm chart matches CE"], HELM);
+  });
+});
+
+test.describe("evaluate: Helm chart parity by repository", () => {
+  const sha = "abc123";
+  const prOf = () => ({
+    number: 7,
+    state: "open",
+    changed_files: 1,
+    base: { ref: "release" },
+    head: { sha, repo: { full_name: "appsmithorg/REPO" } },
+  });
+  const run = (repo, files) => {
+    const written = [];
+    const pr = prOf();
+    pr.head.repo.full_name = `appsmithorg/${repo}`;
+    const github = {
+      rest: {
+        pulls: { listFiles: "listFiles", get: async () => ({ data: pr }) },
+        checks: { listForRef: "listForRef" },
+        repos: {
+          listCommitStatusesForRef: "listCommitStatusesForRef",
+          createCommitStatus: async (params) => written.push(params),
+        },
+      },
+      paginate: async (fn) => {
+        if (fn === "listFiles") return files;
+        if (fn === "listForRef") return [completed(QC, "success"), completed(CYPRESS, "success")];
+        return [];
+      },
+    };
+    const core = { info: () => {}, warning: () => {} };
+    return gate
+      .evaluate({ github, core, owner: "appsmithorg", repo, sha, pr, runUrl: "u" })
+      .then((state) => ({ state, written }));
+  };
+
+  test("appsmith-ee requires helm-ce-parity for a chart change", async () => {
+    const { state, written } = await run("appsmith-ee", [{ filename: "deploy/helm/Chart.yaml" }]);
+    assert.equal(state, "pending");
+    assert.match(written[0].description, /helm-ce-parity/);
+  });
+
+  test("appsmith-ee does not require helm-ce-parity for other changes", async () => {
+    const { state } = await run("appsmith-ee", [{ filename: "app/client/src/x.ts" }]);
+    assert.equal(state, "success");
+  });
+
+  test("appsmith does not require helm-ce-parity for a chart change", async () => {
+    const { state } = await run("appsmith", [{ filename: "deploy/helm/Chart.yaml" }]);
+    assert.equal(state, "success");
   });
 });
 
