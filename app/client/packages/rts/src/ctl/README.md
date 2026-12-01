@@ -8,3 +8,9 @@ invalid files stop the command before dispatch. External environment values take
 precedence. `APPSMITH_MONGODB_URI` is supported as a fallback when
 `APPSMITH_DB_URL` is unset. Restore resolves the target database URL once and uses
 that value for both the database restore and the saved configuration.
+
+Commands that talk to Redis use the same `APPSMITH_REDIS_URL` as the services.
+They read it from `$TMP/pre-define.json` first, where the entrypoint stores the URL
+it builds from `APPSMITH_REDIS_HOST`, `APPSMITH_REDIS_PORT` and
+`APPSMITH_REDIS_PASSWORD`. When that file has no Redis URL, they use the
+environment and then `docker.env`.

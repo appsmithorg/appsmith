@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
+import * as Constants from "./constants";
 import * as utils from "./utils";
 
 describe("execCommandReturningOutput", () => {
@@ -128,18 +131,25 @@ describe("env file readers", () => {
   const originalRedisUrl = process.env.APPSMITH_REDIS_URL;
   const originalDbUrl = process.env.APPSMITH_DB_URL;
   const originalMongoUri = process.env.APPSMITH_MONGO_DB_URI;
+  const originalTmp = process.env.TMP;
+  const realReadFileSync = fs.readFileSync;
+  let tmpDir: string;
 
   beforeEach(() => {
     delete process.env.APPSMITH_REDIS_URL;
     delete process.env.APPSMITH_DB_URL;
     delete process.env.APPSMITH_MONGO_DB_URI;
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ctl-utils-test-"));
+    process.env.TMP = tmpDir;
     jest
       .spyOn(fs, "readFileSync")
-      .mockReturnValue(
-        [
-          "APPSMITH_DB_URL=mongodb://user:a%3Db@mongo.example:27017/appsmith?authSource=admin&tls=true",
-          "APPSMITH_REDIS_URL=redis://:secret==@redis.example:6379",
-        ].join("\n"),
+      .mockImplementation((file, options) =>
+        file === Constants.ENV_PATH
+          ? [
+              "APPSMITH_DB_URL=mongodb://user:a%3Db@mongo.example:27017/appsmith?authSource=admin&tls=true",
+              "APPSMITH_REDIS_URL=redis://:secret==@redis.example:6379",
+            ].join("\n")
+          : realReadFileSync(file, options),
       );
   });
 
@@ -147,12 +157,71 @@ describe("env file readers", () => {
     process.env.APPSMITH_REDIS_URL = originalRedisUrl;
     process.env.APPSMITH_DB_URL = originalDbUrl;
     process.env.APPSMITH_MONGO_DB_URI = originalMongoUri;
+    process.env.TMP = originalTmp;
     jest.restoreAllMocks();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
+
+  function writePreDefinedEnv(content: string) {
+    fs.writeFileSync(path.join(tmpDir, "pre-define.json"), content);
+  }
 
   test("readRedisUrlSetting keeps '=' characters in the value", () => {
     expect(utils.readRedisUrlSetting()).toBe(
       "redis://:secret==@redis.example:6379",
     );
+  });
+
+  test("getRedisCliConnection uses the URL the entrypoint composed from host, port and password", () => {
+    // The CLI copies docker.env's local default into process.env at startup.
+    process.env.APPSMITH_REDIS_URL = "redis://:generated@127.0.0.1:6379";
+    writePreDefinedEnv(
+      JSON.stringify({
+        APPSMITH_REDIS_HOST: "redis.example.com",
+        APPSMITH_REDIS_URL: "rediss://:p%40ss@redis.example.com:6380",
+      }),
+    );
+
+    expect(utils.getRedisCliConnection()).toEqual({
+      args: ["-h", "redis.example.com", "-p", "6380", "--tls"],
+      password: "p@ss",
+    });
+  });
+
+  test("readRedisUrlSetting uses the environment when pre-define.json has no Redis URL", () => {
+    process.env.APPSMITH_REDIS_URL = "redis://:generated@127.0.0.1:6379";
+    writePreDefinedEnv(JSON.stringify({ APPSMITH_CUSTOM_DOMAIN: "x.example" }));
+
+    expect(utils.readRedisUrlSetting()).toBe(
+      "redis://:generated@127.0.0.1:6379",
+    );
+  });
+
+  test("readRedisUrlSetting ignores an empty Redis URL in pre-define.json", () => {
+    process.env.APPSMITH_REDIS_URL = "redis://:generated@127.0.0.1:6379";
+    writePreDefinedEnv(JSON.stringify({ APPSMITH_REDIS_URL: "" }));
+
+    expect(utils.readRedisUrlSetting()).toBe(
+      "redis://:generated@127.0.0.1:6379",
+    );
+  });
+
+  test("readRedisUrlSetting uses the env file when pre-define.json does not exist", () => {
+    expect(utils.readRedisUrlSetting()).toBe(
+      "redis://:secret==@redis.example:6379",
+    );
+  });
+
+  test("readRedisUrlSetting falls back without logging the content of a malformed pre-define.json", () => {
+    const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+
+    process.env.APPSMITH_REDIS_URL = "redis://:generated@127.0.0.1:6379";
+    writePreDefinedEnv('{"APPSMITH_REDIS_URL": "redis://:leaked-secret@x');
+
+    expect(utils.readRedisUrlSetting()).toBe(
+      "redis://:generated@127.0.0.1:6379",
+    );
+    expect(errorSpy).toHaveBeenCalled();
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("leaked-secret");
   });
 });
