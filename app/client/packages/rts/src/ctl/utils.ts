@@ -168,7 +168,15 @@ export function toRedisCliConnection(
     return null;
   }
 
-  const url = new URL(value.includes("://") ? value : `redis://${value}`);
+  let url: URL;
+
+  try {
+    url = new URL(value.includes("://") ? value : `redis://${value}`);
+  } catch {
+    // The URL error carries the input, which can include the password.
+    throw new Error("APPSMITH_REDIS_URL is not a valid URL.");
+  }
+
   const args = ["-h", url.hostname, "-p", url.port || "6379"];
 
   if (url.protocol === "rediss:") {

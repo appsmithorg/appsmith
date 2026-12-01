@@ -126,6 +126,23 @@ describe("toRedisCliConnection", () => {
     expect(utils.toRedisCliConnection("undefined")).toBeNull();
     expect(utils.toRedisCliConnection(undefined)).toBeNull();
   });
+
+  test("rejects an invalid URL without the password in the error", () => {
+    let error: unknown;
+
+    try {
+      // An out-of-range APPSMITH_REDIS_PORT composes a URL like this one.
+      utils.toRedisCliConnection("redis://:pw1@redis.example:99999");
+    } catch (e) {
+      error = e;
+    }
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(
+      "APPSMITH_REDIS_URL is not a valid URL.",
+    );
+    expect(util.format(error)).not.toContain("pw1");
+  });
 });
 
 describe("env file readers", () => {
