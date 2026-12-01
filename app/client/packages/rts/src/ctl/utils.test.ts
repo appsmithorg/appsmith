@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import util from "node:util";
 
 import * as Constants from "./constants";
 import * as utils from "./utils";
@@ -157,7 +158,10 @@ describe("env file readers", () => {
     process.env.APPSMITH_REDIS_URL = originalRedisUrl;
     process.env.APPSMITH_DB_URL = originalDbUrl;
     process.env.APPSMITH_MONGO_DB_URI = originalMongoUri;
-    process.env.TMP = originalTmp;
+
+    if (originalTmp === undefined) delete process.env.TMP;
+    else process.env.TMP = originalTmp;
+
     jest.restoreAllMocks();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
@@ -166,7 +170,7 @@ describe("env file readers", () => {
     fs.writeFileSync(path.join(tmpDir, "pre-define.json"), content);
   }
 
-  test("readRedisUrlSetting keeps '=' characters in the value", () => {
+  test("readRedisUrlSetting reads the env file when pre-define.json does not exist, keeping '=' characters", () => {
     expect(utils.readRedisUrlSetting()).toBe(
       "redis://:secret==@redis.example:6379",
     );
@@ -206,9 +210,45 @@ describe("env file readers", () => {
     );
   });
 
-  test("readRedisUrlSetting uses the env file when pre-define.json does not exist", () => {
+  test("readRedisUrlSetting ignores a whitespace or non-string Redis URL in pre-define.json", () => {
+    process.env.APPSMITH_REDIS_URL = "redis://:generated@127.0.0.1:6379";
+
+    for (const content of [
+      JSON.stringify({ APPSMITH_REDIS_URL: "   " }),
+      JSON.stringify({ APPSMITH_REDIS_URL: 6379 }),
+      "null",
+    ]) {
+      writePreDefinedEnv(content);
+      expect(utils.readRedisUrlSetting()).toBe(
+        "redis://:generated@127.0.0.1:6379",
+      );
+    }
+  });
+
+  test("readRedisUrlSetting falls back and logs when pre-define.json cannot be read", () => {
+    const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+
+    process.env.APPSMITH_REDIS_URL = "redis://:generated@127.0.0.1:6379";
+    writePreDefinedEnv(
+      JSON.stringify({
+        APPSMITH_REDIS_URL: "redis://:p@redis.example.com:6379",
+      }),
+    );
+    fs.chmodSync(path.join(tmpDir, "pre-define.json"), 0o000);
+
+    try {
+      fs.accessSync(path.join(tmpDir, "pre-define.json"), fs.constants.R_OK);
+
+      return; // Running as root: the file stays readable, so this case cannot occur.
+    } catch {
+      // Unreadable, as expected.
+    }
+
     expect(utils.readRedisUrlSetting()).toBe(
-      "redis://:secret==@redis.example:6379",
+      "redis://:generated@127.0.0.1:6379",
+    );
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining("Cannot read"),
     );
   });
 
@@ -216,12 +256,16 @@ describe("env file readers", () => {
     const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
 
     process.env.APPSMITH_REDIS_URL = "redis://:generated@127.0.0.1:6379";
-    writePreDefinedEnv('{"APPSMITH_REDIS_URL": "redis://:leaked-secret@x');
+    // V8's error for this input quotes the bad token, so logging the error would leak it.
+    writePreDefinedEnv('{"APPSMITH_REDIS_URL": pw1}');
 
     expect(utils.readRedisUrlSetting()).toBe(
       "redis://:generated@127.0.0.1:6379",
     );
     expect(errorSpy).toHaveBeenCalled();
-    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("leaked-secret");
+
+    for (const call of errorSpy.mock.calls) {
+      expect(util.format(...call)).not.toContain("pw1");
+    }
   });
 });
