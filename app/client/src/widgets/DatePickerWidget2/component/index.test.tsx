@@ -6,6 +6,13 @@ import { lightTheme } from "selectors/themeSelectors";
 import { TimePrecision } from "../constants";
 import DatePickerComponent from "./index";
 
+const mockPopoverStyles = jest.fn(() => null);
+
+jest.mock("widgets/WidgetUtils", () => ({
+  ...jest.requireActual("widgets/WidgetUtils"),
+  PopoverStyles: (props: unknown) => mockPopoverStyles(props),
+}));
+
 type DatePickerComponentProps = React.ComponentProps<
   typeof DatePickerComponent
 >;
@@ -45,5 +52,27 @@ describe("DatePickerComponent required marker", () => {
     renderDatePicker({ isRequired: false });
 
     expect(screen.queryByLabelText("(required)")).not.toBeInTheDocument();
+  });
+});
+
+describe("DatePickerComponent clear button", () => {
+  beforeEach(() => {
+    mockPopoverStyles.mockClear();
+  });
+
+  it("asks PopoverStyles to hide the clear button when hideClearButton is true", () => {
+    renderDatePicker({ hideClearButton: true });
+
+    expect(mockPopoverStyles).toHaveBeenCalledWith(
+      expect.objectContaining({ hideDatePickerClearButton: true }),
+    );
+  });
+
+  it("keeps the clear button when hideClearButton is not set", () => {
+    renderDatePicker();
+
+    expect(mockPopoverStyles).toHaveBeenCalledWith(
+      expect.objectContaining({ hideDatePickerClearButton: undefined }),
+    );
   });
 });
