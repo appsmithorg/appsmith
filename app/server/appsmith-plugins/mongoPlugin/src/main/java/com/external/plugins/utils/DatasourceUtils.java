@@ -286,6 +286,71 @@ public class DatasourceUtils {
         return builder.toString();
     }
 
+    /**
+     * Every host this datasource names: the hosts named by its connection string when it is configured with one,
+     * otherwise its endpoint hosts, where an endpoint host that itself carries a connection string contributes the
+     * hosts named inside it. Returns an empty list when the configuration names no host, or names one that cannot be
+     * read. The caller refuses the second case.
+     */
+    public static List<String> hostsFromDatasourceConfiguration(DatasourceConfiguration datasourceConfiguration) {
+        if (isUsingURI(datasourceConfiguration)) {
+            if (!hasNonEmptyURI(datasourceConfiguration)) {
+                return List.of();
+            }
+            return hostsFromConnectionURI((String) datasourceConfiguration
+                    .getProperties()
+                    .get(DATASOURCE_CONFIG_MONGO_URI_PROPERTY_INDEX)
+                    .getValue());
+        }
+        final List<String> hosts = new ArrayList<>();
+        if (datasourceConfiguration.getEndpoints() == null) {
+            return hosts;
+        }
+        for (Endpoint endpoint : datasourceConfiguration.getEndpoints()) {
+            if (endpoint == null || !StringUtils.hasText(endpoint.getHost())) {
+                continue;
+            }
+            if (isHostStringConnectionURI(endpoint)) {
+                hosts.addAll(hostsFromConnectionURI(endpoint.getHost().trim()));
+            } else {
+                hosts.add(endpoint.getHost().trim());
+            }
+        }
+        return hosts;
+    }
+
+    /** Hosts named by a {@code mongodb://} or {@code mongodb+srv://} connection string; empty when it cannot be read. */
+    static List<String> hostsFromConnectionURI(String uri) {
+        final Map extractedInfo = extractInfoFromConnectionStringURI(uri, MONGO_URI_REGEX);
+        if (extractedInfo == null || extractedInfo.get(KEY_HOST_PORT) == null) {
+            return List.of();
+        }
+        final List<String> hosts = new ArrayList<>();
+        String hostSection = (String) extractedInfo.get(KEY_HOST_PORT);
+        // The host section can start with a username that has no password. A username names no destination, so it is
+        // dropped before the hosts are read.
+        final int userInfoEnd = hostSection.lastIndexOf('@');
+        if (userInfoEnd >= 0) {
+            hostSection = hostSection.substring(userInfoEnd + 1);
+        }
+        for (String hostAndPort : hostSection.split(",")) {
+            String host = hostAndPort.trim();
+            if (host.startsWith("[")) {
+                final int end = host.indexOf(']');
+                host = end > 0 ? host.substring(0, end + 1) : host;
+            } else {
+                final int colon = host.lastIndexOf(':');
+                if (colon > 0 && host.indexOf(':') == colon) {
+                    host = host.substring(0, colon);
+                }
+            }
+            if (StringUtils.hasText(host)) {
+                hosts.add(host);
+            }
+        }
+        return hosts;
+    }
+
     private static boolean hostStringHasConnectionURIHead(String host) {
         if (!StringUtils.isEmpty(host) && (host.contains("mongodb://") || host.contains("mongodb+srv"))) {
             return true;
