@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 import * as utils from "./utils";
 import * as enable_form_login from "./enable_form_login";
@@ -9,8 +12,13 @@ const ORG_ID = "68b6f2a5ad0c4823e24c9212";
 describe("enable_form_login", () => {
   const originalRedisUrl = process.env.APPSMITH_REDIS_URL;
   const originalDbUrl = process.env.APPSMITH_DB_URL;
+  const originalTmp = process.env.TMP;
+  let tmpDir: string;
 
   beforeEach(() => {
+    // Keep a real $TMP/pre-define.json on this machine out of the test.
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ctl-efl-test-"));
+    process.env.TMP = tmpDir;
     process.env.APPSMITH_REDIS_URL = REDIS_URL;
     process.env.APPSMITH_DB_URL = "mongodb://localhost:27017/appsmith";
     jest.spyOn(utils, "ensureSupervisorIsRunning").mockResolvedValue();
@@ -26,7 +34,12 @@ describe("enable_form_login", () => {
   afterEach(() => {
     process.env.APPSMITH_REDIS_URL = originalRedisUrl;
     process.env.APPSMITH_DB_URL = originalDbUrl;
+
+    if (originalTmp === undefined) delete process.env.TMP;
+    else process.env.TMP = originalTmp;
+
     jest.restoreAllMocks();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   test("clears the organization cache without the password in argv", async () => {
