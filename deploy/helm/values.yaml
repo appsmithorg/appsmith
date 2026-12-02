@@ -68,6 +68,10 @@ applicationConfig: # @schema additionalProperties: {type: [string, boolean, inte
   # @schema hidden: true
   APPSMITH_DISABLE_IFRAME_WIDGET_SANDBOX: "false"
   # @schema hidden: true
+  APPSMITH_DISABLE_SSRF_FILTER: "" # true turns the restricted host policy off everywhere it applies
+  # @schema hidden: true
+  APPSMITH_DISABLE_MONGODB_SSRF_FILTER: "" # true turns the restricted host policy off for MongoDB datasources only
+  # @schema hidden: true
   APPSMITH_LICENSE_KEY: ""
   # @schema hidden: true
   APPSMITH_KEYCLOAK_DB_DRIVER: ""
