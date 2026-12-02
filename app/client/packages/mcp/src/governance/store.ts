@@ -3,6 +3,13 @@ import { MongoClient, type Collection } from "mongodb";
 import { createClient, createCluster } from "redis";
 import type { RelayRedis } from "../session/relay.js";
 import type { SessionRedis } from "../session/store.js";
+import {
+  MONGO_STARTUP_TIMEOUT_MS,
+  destroyRedisClient,
+  trackRedisErrors,
+  withStartupTimeout,
+  type RedisErrorTracker,
+} from "../startup.js";
 
 export interface McpChangeRecord {
   id: string;
@@ -103,6 +110,8 @@ const CONSUME_CONFIRMATION_SCRIPT =
 interface GovernanceRedis {
   connect(): Promise<unknown>;
   close(): Promise<unknown>;
+  // Drops the socket and queued commands at once. Optional so test fakes need not provide it.
+  destroy?(): void;
   set(
     key: string,
     value: string,
@@ -164,6 +173,9 @@ export class MongoRedisGovernanceStore implements McpGovernanceStore {
     // "appsmith" matches the bundled container but silently diverges on an external/Atlas deployment whose URI
     // names a different database — governance records would land in a stray db outside the operator's backups.
     databaseName?: string,
+    // Supplies the last Redis error for the startup timeout message, and starts runtime error logging once
+    // connected. Optional so tests can build a store from plain fakes.
+    private readonly redisErrors?: RedisErrorTracker,
   ) {
     this.changes = mongo
       .db(databaseName)
@@ -173,8 +185,22 @@ export class MongoRedisGovernanceStore implements McpGovernanceStore {
       .collection<McpJsDefinitionRecord>("mcp_js_definitions");
   }
 
+  // Rejects with a StartupConnectError that names MongoDB or Redis and the env var behind it, so an operator can
+  // tell which URL to fix.
   async connect(): Promise<void> {
-    await Promise.all([this.mongo.connect(), this.redis.connect()]);
+    await Promise.all([
+      withStartupTimeout(
+        this.mongo.connect(),
+        "governance MongoDB (APPSMITH_DB_URL, or APPSMITH_MONGODB_URI when that is empty)",
+        { timeoutMs: MONGO_STARTUP_TIMEOUT_MS },
+      ),
+      withStartupTimeout(
+        this.redis.connect(),
+        "governance Redis (APPSMITH_REDIS_URL)",
+        { lastError: () => this.redisErrors?.lastError() },
+      ),
+    ]);
+    this.redisErrors?.markConnected();
     // Org-prefixed so every read's organizationId predicate is index-covered. The actor-scoped read
     // (listChanges) uses the first; the admin cross-actor read (listAllChanges: org predicate only, sort by
     // createdAt desc) uses the second.
@@ -200,6 +226,15 @@ export class MongoRedisGovernanceStore implements McpGovernanceStore {
 
   async close(): Promise<void> {
     await Promise.allSettled([this.mongo.close(), this.redis.close()]);
+  }
+
+  // Cleanup after a failed startup attempt. Unlike close(), it does not wait for Redis to answer queued commands,
+  // which a server that accepts the connection but never replies would make wait forever.
+  async abandon(): Promise<void> {
+    await Promise.allSettled([
+      this.mongo.close(),
+      destroyRedisClient(this.redis),
+    ]);
   }
 
   async acquireLock(
@@ -441,5 +476,13 @@ export function createGovernanceStoreFromEnv():
     return undefined;
   }
 
-  return new MongoRedisGovernanceStore(new MongoClient(mongoUrl), redis);
+  return new MongoRedisGovernanceStore(
+    new MongoClient(mongoUrl),
+    redis,
+    // databaseName: left to the URI on purpose. See the constructor.
+    undefined,
+    trackRedisErrors(redis, "governance Redis", (line) =>
+      process.stderr.write(line),
+    ),
+  );
 }

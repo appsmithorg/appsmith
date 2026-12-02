@@ -5,6 +5,7 @@ import {
   MongoRedisGovernanceStore,
   type PreparedConfirmation,
 } from "./store.js";
+import { StartupConnectError } from "../startup.js";
 
 describe("MongoRedisGovernanceStore confirmation reads", () => {
   // The Mongo side is never touched by the confirmation reads; the constructor only resolves the collection.
@@ -292,5 +293,79 @@ describe("createGovernanceStoreFromEnv", () => {
 
     expect(() => createGovernanceStoreFromEnv()).not.toThrow();
     expect(createGovernanceStoreFromEnv()).toBeUndefined();
+  });
+});
+
+describe("MongoRedisGovernanceStore connect", () => {
+  function storeWith(
+    mongoConnect: () => Promise<unknown>,
+    redisConnect: () => Promise<unknown> = async () => undefined,
+  ) {
+    const mongo = {
+      db: () => ({ collection: () => ({ createIndex: async () => "ok" }) }),
+      connect: mongoConnect,
+      close: jest.fn(async () => undefined),
+    };
+    const redis = {
+      connect: redisConnect,
+      close: jest.fn(async () => undefined),
+      destroy: jest.fn(),
+      set: async () => "OK",
+      get: async () => null,
+      eval: async () => null,
+    };
+    const store = new MongoRedisGovernanceStore(
+      mongo as unknown as MongoClient,
+      redis as unknown as ConstructorParameters<
+        typeof MongoRedisGovernanceStore
+      >[1],
+    );
+
+    return { mongo, redis, store };
+  }
+
+  it("names Redis and its env var when the governance Redis connection fails", async () => {
+    const { store } = storeWith(
+      async () => undefined,
+      async () => {
+        throw new Error("WRONGPASS invalid username-password pair");
+      },
+    );
+
+    await expect(store.connect()).rejects.toThrow(
+      new StartupConnectError(
+        "governance Redis (APPSMITH_REDIS_URL)",
+        "WRONGPASS invalid username-password pair",
+      ),
+    );
+  });
+
+  it("abandon() closes MongoDB and destroys Redis without waiting for it to answer", async () => {
+    const { mongo, redis, store } = storeWith(async () => undefined);
+
+    await store.abandon();
+
+    expect(mongo.close).toHaveBeenCalledTimes(1);
+    expect(redis.destroy).toHaveBeenCalledTimes(1);
+    expect(redis.close).not.toHaveBeenCalled();
+  });
+
+  it("names MongoDB and its env var when the MongoDB host does not resolve", async () => {
+    const { store } = storeWith(async () => {
+      throw new Error("getaddrinfo ENOTFOUND host.docker.internal");
+    });
+
+    await expect(store.connect()).rejects.toThrow(
+      new StartupConnectError(
+        "governance MongoDB (APPSMITH_DB_URL, or APPSMITH_MONGODB_URI when that is empty)",
+        "getaddrinfo ENOTFOUND host.docker.internal",
+      ),
+    );
+  });
+
+  it("connects when MongoDB and Redis are reachable", async () => {
+    await expect(
+      storeWith(async () => undefined).store.connect(),
+    ).resolves.toBe(undefined);
   });
 });
