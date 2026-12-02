@@ -207,6 +207,112 @@ tests:
           count: 1
           any: true
 
+  - it: should use the operator's default community image with the bundled operator
+    set:
+      mongodb.enabled: false
+      mongodbCommunity.enabled: true
+      mongodbOperator.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers
+          content:
+            name: mongo-init-container
+            image: "quay.io/mongodb/mongodb-community-server:8.0.20-ubi8"
+          count: 1
+          any: true
+
+  - it: should follow the operator's community repo on a private registry
+    set:
+      mongodb.enabled: false
+      mongodbCommunity.enabled: true
+      mongodbOperator.enabled: true
+      mongodbOperator.community.mongodb.repo: registry.example.com/mongodb
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers
+          content:
+            name: mongo-init-container
+            image: "registry.example.com/mongodb/mongodb-community-server:8.0.20"
+          count: 1
+          any: true
+
+  - it: should use the version verbatim as the tag on a private registry
+    set:
+      mongodb.enabled: false
+      mongodbCommunity.enabled: true
+      mongodbCommunity.version: "8.0.20-ubi8"
+      mongodbOperator.enabled: true
+      mongodbOperator.community.mongodb.repo: registry.example.com/mongodb/
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers
+          content:
+            name: mongo-init-container
+            image: "registry.example.com/mongodb/mongodb-community-server:8.0.20-ubi8"
+          count: 1
+          any: true
+
+  - it: should ignore mongodbOperator.mongodb.repo when the bundled operator sets the community repo
+    set:
+      mongodb.enabled: false
+      mongodbCommunity.enabled: true
+      mongodbOperator.enabled: true
+      mongodbOperator.mongodb.repo: registry.example.com/mongodb
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers
+          content:
+            name: mongo-init-container
+            image: "quay.io/mongodb/mongodb-community-server:8.0.20-ubi8"
+          count: 1
+          any: true
+
+  - it: should follow the operator's community image name and type
+    set:
+      mongodb.enabled: false
+      mongodbCommunity.enabled: true
+      mongodbOperator.enabled: true
+      mongodbOperator.community.mongodb.name: mongodb-community-server-custom
+      mongodbOperator.community.mongodb.imageType: ubuntu2204
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers
+          content:
+            name: mongo-init-container
+            image: "quay.io/mongodb/mongodb-community-server-custom:8.0.20-ubuntu2204"
+          count: 1
+          any: true
+
+  - it: should use mongodbOperator.mongodb.repo when the operator is managed outside this chart
+    set:
+      mongodb.enabled: false
+      mongodbCommunity.enabled: true
+      mongodbOperator.mongodb.repo: registry.example.com/mongodb
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers
+          content:
+            name: mongo-init-container
+            image: "registry.example.com/mongodb/mongodb-community-server:8.0.20-ubi8"
+          count: 1
+          any: true
+
+  - it: should prefer initContainer.mongodb.image over the operator values
+    set:
+      mongodb.enabled: false
+      mongodbCommunity.enabled: true
+      mongodbOperator.enabled: true
+      mongodbOperator.community.mongodb.repo: registry.example.com/mongodb
+      initContainer.mongodb.image: mirror.example.com/mongo:8.0.20
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers
+          content:
+            name: mongo-init-container
+            image: "mirror.example.com/mongo:8.0.20"
+          count: 1
+          any: true
+
   - it: should inject APPSMITH_DB_URL from secret in operator-only mode
     set:
       mongodb.enabled: false
