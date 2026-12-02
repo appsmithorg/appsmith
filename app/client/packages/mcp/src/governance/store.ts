@@ -5,9 +5,11 @@ import type { RelayRedis } from "../session/relay.js";
 import type { SessionRedis } from "../session/store.js";
 import {
   MONGO_STARTUP_TIMEOUT_MS,
+  cleanUpAfterSettled,
   destroyRedisClient,
   trackRedisErrors,
   withStartupTimeout,
+  type RedisErrorEvent,
   type RedisErrorTracker,
 } from "../startup.js";
 
@@ -127,7 +129,7 @@ interface GovernanceRedis {
 // node-redis emits `error` for runtime socket failures (and reconnects on its own); with no listener the event
 // throws and takes the process down, which under supervisord's retry budget can leave MCP in FATAL.
 interface RedisEvents {
-  on(event: "error", listener: (error: Error) => void): unknown;
+  on(event: RedisErrorEvent, listener: (error: Error) => void): unknown;
 }
 
 // Everything this package ever calls on a node-redis client (standalone or cluster): the governance subset above
@@ -165,6 +167,9 @@ function reviveConfirmation(value: string): PreparedConfirmation | undefined {
 export class MongoRedisGovernanceStore implements McpGovernanceStore {
   private readonly changes: Collection<McpChangeRecord>;
   private readonly jsDefinitions: Collection<McpJsDefinitionRecord>;
+  // The connect() calls of the current startup attempt. See abandon().
+  private mongoConnecting: Promise<unknown> | undefined;
+  private redisConnecting: Promise<unknown> | undefined;
 
   constructor(
     private readonly mongo: MongoClient,
@@ -188,14 +193,16 @@ export class MongoRedisGovernanceStore implements McpGovernanceStore {
   // Rejects with a StartupConnectError that names MongoDB or Redis and the env var behind it, so an operator can
   // tell which URL to fix.
   async connect(): Promise<void> {
+    this.mongoConnecting = this.mongo.connect();
+    this.redisConnecting = this.redis.connect();
     await Promise.all([
       withStartupTimeout(
-        this.mongo.connect(),
+        this.mongoConnecting,
         "governance MongoDB (APPSMITH_DB_URL, or APPSMITH_MONGODB_URI when that is empty)",
         { timeoutMs: MONGO_STARTUP_TIMEOUT_MS },
       ),
       withStartupTimeout(
-        this.redis.connect(),
+        this.redisConnecting,
         "governance Redis (APPSMITH_REDIS_URL)",
         { lastError: () => this.redisErrors?.lastError() },
       ),
@@ -230,7 +237,13 @@ export class MongoRedisGovernanceStore implements McpGovernanceStore {
 
   // Cleanup after a failed startup attempt. Unlike close(), it does not wait for Redis to answer queued commands,
   // which a server that accepts the connection but never replies would make wait forever.
+  // A connect() that is still pending can finish later, for example when a mongodb+srv DNS lookup answers late. It
+  // would then open sockets that nothing owns, so each client is closed again once its connect() settles.
   async abandon(): Promise<void> {
+    cleanUpAfterSettled(this.mongoConnecting, async () => this.mongo.close());
+    cleanUpAfterSettled(this.redisConnecting, async () =>
+      destroyRedisClient(this.redis),
+    );
     await Promise.allSettled([
       this.mongo.close(),
       destroyRedisClient(this.redis),
@@ -476,8 +489,21 @@ export function createGovernanceStoreFromEnv():
     return undefined;
   }
 
+  let mongo: MongoClient;
+
+  try {
+    mongo = new MongoClient(mongoUrl);
+  } catch {
+    // The driver's parse message can include the user name, for example "Username contains unescaped characters
+    // <name>". Name the env var instead. Throwing exits the process at startup, as before.
+    throw new Error(
+      "APPSMITH_DB_URL (or APPSMITH_MONGODB_URI when that is empty) is not a valid MongoDB URL. " +
+        "Check that the user name and password are URL-encoded.",
+    );
+  }
+
   return new MongoRedisGovernanceStore(
-    new MongoClient(mongoUrl),
+    mongo,
     redis,
     // databaseName: left to the URI on purpose. See the constructor.
     undefined,

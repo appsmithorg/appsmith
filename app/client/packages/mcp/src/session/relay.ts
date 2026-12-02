@@ -124,6 +124,7 @@ export class RedisSessionRelay implements McpSessionRelay {
   private subscriber: RelaySubscriber | undefined;
   // The subscriber that connect() is still opening. See connect().
   private pendingSubscriber: RelaySubscriber | undefined;
+  private lastSubscriberError: string | undefined;
   private onForwarded: ((payload: RelayedPayload) => void) | undefined;
 
   constructor(
@@ -186,10 +187,19 @@ export class RedisSessionRelay implements McpSessionRelay {
     // too long and calls abandon() before it retries. Without this, the abandoned subscriber would keep reconnecting
     // and logging forever, and each failed attempt would add another one.
     this.pendingSubscriber = subscriber;
+
+    // Until SUBSCRIBE succeeds, node-redis reports each internal reconnect here, several times a second. Keep only
+    // the latest error for the startup timeout message (see lastError()). Log errors once subscribed.
+    let subscribed = false;
+
     subscriber.on?.("error", (error) => {
-      this.logSink(
-        `Appsmith MCP session relay subscriber error: ${redactUrlCredentials(error.message)}\n`,
-      );
+      this.lastSubscriberError = redactUrlCredentials(error.message);
+
+      if (subscribed) {
+        this.logSink(
+          `Appsmith MCP session relay subscriber error: ${this.lastSubscriberError}\n`,
+        );
+      }
     });
 
     try {
@@ -204,6 +214,8 @@ export class RedisSessionRelay implements McpSessionRelay {
       if (this.pendingSubscriber !== subscriber) {
         throw new Error("session relay closed while connecting");
       }
+
+      subscribed = true;
     } catch (error) {
       // Don't leak the connection behind a failed probe. Startup retries, so it would otherwise stay open. destroy(),
       // not close(): close() waits for queued commands, which a server that never answers never runs.
@@ -216,6 +228,12 @@ export class RedisSessionRelay implements McpSessionRelay {
     }
 
     this.subscriber = subscriber;
+  }
+
+  // The subscriber's most recent connection error, with URL credentials removed. Startup adds it to the timeout
+  // message, because connect() itself does not reject while node-redis keeps retrying.
+  lastError(): string | undefined {
+    return this.lastSubscriberError;
   }
 
   async start(onForwarded: (payload: RelayedPayload) => void): Promise<void> {

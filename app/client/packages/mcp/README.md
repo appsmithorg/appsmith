@@ -226,19 +226,33 @@ How it works, and what it costs:
     MCP process within a second. supervisord stops retrying after `startretries` (FATAL).
   - Any other failure to connect retries inside the process. This covers a host that does not resolve or answer,
     a refused connection, a wrong password, and a Redis ACL that forbids `SUBSCRIBE`. It also covers MongoDB when
-    governance is configured. Each attempt waits up to 30 s (MongoDB up to 35 s), then MCP waits 5 s before the
-    next one. The wait doubles each time, up to 60 s.
+    governance is configured.
+  - One attempt runs these stages in order, each with its own limit:
+
+    | Stage                                                                                            | Limit |
+    | ------------------------------------------------------------------------------------------------ | ----- |
+    | Governance store, when configured: MongoDB (35 s) and Redis (30 s) in parallel, then index setup | 60 s  |
+    | Session Redis                                                                                    | 30 s  |
+    | Session relay subscriber                                                                         | 30 s  |
+    | Cleanup after a failed attempt                                                                   | 5 s   |
+
+    An attempt stops at the first stage that fails, so one attempt takes at most about 2 minutes. After cleanup,
+    MCP waits 5 s before the next attempt. The wait doubles each time, up to 60 s.
+
   - Each failed attempt logs one line that names the connection, its env var and the cause. For example:
     `Appsmith MCP could not connect: session Redis (APPSMITH_REDIS_URL): ... Retrying in 5 s (attempt 1).`
   - While it retries, MCP does not listen, and the container healthcheck reports MCP down. MCP starts listening
     as soon as every connection succeeds, without a restart. This covers a cause fixed outside MCP, such as DNS,
     the network, or a Redis ACL. MCP reads its env only once, so a fix to `APPSMITH_REDIS_URL` or the MongoDB URL,
     such as a corrected password, needs a container restart.
-  - A wrong password is retried too, about once a minute. If MongoDB or Redis locks an account after failed
-    logins (for example LDAP-backed MongoDB authentication), fix the URL promptly or stop MCP until it is fixed.
+  - A wrong password is retried too. The 60 s cap is the wait between MCP attempts, not between logins. Within
+    one attempt, node-redis tries to log in again every few seconds, so a wrong Redis password fails many logins
+    per minute. A wrong MongoDB password fails once per attempt. If MongoDB or Redis, or a proxy in front of
+    them, locks an account after failed logins (for example LDAP-backed MongoDB authentication), fix the URL
+    promptly or stop MCP until it is fixed.
 
-  Should the relay subscription still be lost before serving starts, `/health` and every authenticated `/mcp`
-  request answer 503. A later socket blip is logged and node-redis reconnects on its own.
+  A relay subscription that fails before serving starts keeps MCP from listening, and startup retries it. A later
+  socket blip is logged, node-redis reconnects on its own, and `/health` keeps returning 200.
 
 - An external Redis with a restricted ACL user needs read/write on `appsmith:mcp:*` keys, `EVAL` (`@scripting`;
   governance releases locks and consumes one-time confirmations through two short Lua scripts), and

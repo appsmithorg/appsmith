@@ -1,6 +1,8 @@
 import {
+  STARTUP_CONNECT_TIMEOUT_MS,
   STARTUP_RETRY_MAX_DELAY_MS,
   StartupConnectError,
+  cleanUpAfterSettled,
   connectStartupClients,
   connectWithRetry,
   destroyRedisClient,
@@ -9,8 +11,61 @@ import {
   startupRetryDelayMs,
   trackRedisErrors,
   withStartupTimeout,
+  type RedisErrorEvent,
   type StartupRedis,
 } from "./startup.js";
+
+function deferred<T = void>() {
+  let resolve: (value: T) => void = () => {};
+  let reject: (error: Error) => void = () => {};
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+
+  return { promise, resolve, reject };
+}
+
+// Lets queued promise callbacks run.
+async function flushPromises() {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+}
+
+describe("cleanUpAfterSettled", () => {
+  it("runs the cleanup once the work resolves", async () => {
+    const work = deferred();
+    const cleanup = jest.fn();
+
+    cleanUpAfterSettled(work.promise, cleanup);
+    await flushPromises();
+    expect(cleanup).not.toHaveBeenCalled();
+
+    work.resolve();
+    await flushPromises();
+    expect(cleanup).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs the cleanup once the work rejects, and ignores a failing cleanup", async () => {
+    const work = deferred();
+    const cleanup = jest.fn(() => {
+      throw new Error("already closed");
+    });
+
+    cleanUpAfterSettled(work.promise, cleanup);
+    work.reject(new Error("ENOTFOUND"));
+    await flushPromises();
+
+    expect(cleanup).toHaveBeenCalledTimes(1);
+  });
+
+  it("does nothing without work", () => {
+    const cleanup = jest.fn();
+
+    cleanUpAfterSettled(undefined, cleanup);
+
+    expect(cleanup).not.toHaveBeenCalled();
+  });
+});
 
 describe("withStartupTimeout", () => {
   it("labels a driver error with the connection that failed", async () => {
@@ -64,6 +119,30 @@ describe("withStartupTimeout", () => {
     expect(error.message).toBe(
       "session Redis: cannot reach redis://***@redis-host:6379",
     );
+  });
+
+  it("adds the last client error when the driver rejects with a generic message", async () => {
+    const work = Promise.reject(
+      new Error("All the root nodes are unavailable"),
+    );
+
+    await expect(
+      withStartupTimeout(work, "session Redis (APPSMITH_REDIS_URL)", {
+        lastError: () => "getaddrinfo ENOTFOUND cluster-seed",
+      }),
+    ).rejects.toThrow(
+      "session Redis (APPSMITH_REDIS_URL): All the root nodes are unavailable (last error: getaddrinfo ENOTFOUND cluster-seed)",
+    );
+  });
+
+  it("does not repeat a last error that matches the rejection", async () => {
+    const work = Promise.reject(new Error("ECONNREFUSED"));
+
+    await expect(
+      withStartupTimeout(work, "session Redis", {
+        lastError: () => "ECONNREFUSED",
+      }),
+    ).rejects.toThrow(new StartupConnectError("session Redis", "ECONNREFUSED"));
   });
 
   it("resolves with the result when the connection succeeds in time", async () => {
@@ -260,15 +339,25 @@ describe("destroyRedisClient", () => {
 
 describe("trackRedisErrors", () => {
   function fakeClient() {
-    let listener: ((error: Error) => void) | undefined;
+    const listeners = new Map<string, (error: Error) => void>();
 
     return {
-      on: (_event: "error", l: (error: Error) => void) => {
-        listener = l;
+      on: (event: RedisErrorEvent, l: (error: Error) => void) => {
+        listeners.set(event, l);
       },
-      emit: (error: Error) => listener?.(error),
+      emit: (error: Error, event: RedisErrorEvent = "error") =>
+        listeners.get(event)?.(error),
     };
   }
+
+  it("remembers a Redis Cluster node-error, which carries the real cause", () => {
+    const client = fakeClient();
+    const tracker = trackRedisErrors(client, "session Redis", () => {});
+
+    client.emit(new Error("getaddrinfo ENOTFOUND shard-2"), "node-error");
+
+    expect(tracker.lastError()).toBe("getaddrinfo ENOTFOUND shard-2");
+  });
 
   it("keeps startup errors quiet but remembers the last one", () => {
     const client = fakeClient();
@@ -318,23 +407,85 @@ describe("trackRedisErrors", () => {
 describe("connectStartupClients", () => {
   class FakeClient implements StartupRedis {
     destroyed = false;
+    destroyCount = 0;
     constructor(private readonly connectResult: () => Promise<unknown>) {}
     connect = async () => this.connectResult();
     close = async () => undefined;
     destroy = () => {
       this.destroyed = true;
+      this.destroyCount++;
     };
     on = () => this;
   }
 
   class FakeRelay {
     abandoned = false;
-    constructor(readonly redis: FakeClient) {}
-    connect = async () => undefined;
+    constructor(
+      readonly redis: FakeClient,
+      private readonly connectResult: () => Promise<void> = async () =>
+        undefined,
+      private readonly last?: string,
+    ) {}
+    connect = async () => this.connectResult();
     abandon = async () => {
       this.abandoned = true;
     };
+    lastError = () => this.last;
   }
+
+  describe("with fake timers", () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    it("destroys the session Redis client again when its abandoned connect() finishes late", async () => {
+      // Given: session Redis answers only after the startup timeout, as a late Redis Cluster discovery reply can.
+      const late = deferred();
+      const redis = new FakeClient(async () => late.promise);
+
+      // When
+      const attempt = connectStartupClients({
+        governanceConfigured: false,
+        createStore: () => undefined,
+        createRedis: () => redis,
+        createRelay: (client) => new FakeRelay(client),
+        log: () => {},
+      });
+      const failed = expect(attempt).rejects.toThrow(
+        "session Redis (APPSMITH_REDIS_URL): did not finish within 30 s",
+      );
+
+      await jest.advanceTimersByTimeAsync(STARTUP_CONNECT_TIMEOUT_MS);
+      await failed;
+      expect(redis.destroyCount).toBe(1);
+
+      late.resolve();
+      await flushPromises();
+
+      // Then
+      expect(redis.destroyCount).toBe(2);
+    });
+
+    it("names the relay subscriber's last error when the subscriber times out", async () => {
+      const attempt = connectStartupClients({
+        governanceConfigured: false,
+        createStore: () => undefined,
+        createRedis: () => new FakeClient(async () => undefined),
+        createRelay: (client) =>
+          new FakeRelay(
+            client,
+            async () => new Promise<void>(() => {}),
+            "NOPERM this user has no permissions to run the 'subscribe' command",
+          ),
+        log: () => {},
+      });
+      const failed = expect(attempt).rejects.toThrow(
+        "session relay subscriber (APPSMITH_REDIS_URL): did not finish within 30 s (last error: NOPERM this user has no permissions to run the 'subscribe' command)",
+      );
+
+      await jest.advanceTimersByTimeAsync(STARTUP_CONNECT_TIMEOUT_MS);
+      await failed;
+    });
+  });
 
   class FakeStore {
     abandoned = false;

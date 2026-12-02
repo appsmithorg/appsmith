@@ -234,6 +234,17 @@ describe("createGovernanceStoreFromEnv", () => {
     expect(createGovernanceStoreFromEnv()).toBeUndefined();
   });
 
+  it("names the env var, not the user name, when the MongoDB URL does not parse", () => {
+    process.env.APPSMITH_DB_URL = "mongodb://jane/doe:pw@db-host/appsmith";
+    process.env.APPSMITH_REDIS_URL = "redis://redis-host:6379";
+
+    expect(() => createGovernanceStoreFromEnv()).toThrow(
+      "APPSMITH_DB_URL (or APPSMITH_MONGODB_URI when that is empty) is not a valid MongoDB URL. " +
+        "Check that the user name and password are URL-encoded.",
+    );
+    expect(() => createGovernanceStoreFromEnv()).not.toThrow(/jane/);
+  });
+
   it("skips governance (does not throw) when the DB URL is not a Mongo URL", () => {
     // APPSMITH_DB_URL points at Postgres on some deployments; handing that to MongoClient would throw at startup.
     process.env.APPSMITH_DB_URL =
@@ -348,6 +359,32 @@ describe("MongoRedisGovernanceStore connect", () => {
     expect(mongo.close).toHaveBeenCalledTimes(1);
     expect(redis.destroy).toHaveBeenCalledTimes(1);
     expect(redis.close).not.toHaveBeenCalled();
+  });
+
+  it("closes MongoDB again when an abandoned connect() finishes late", async () => {
+    // Given: governance Redis fails while a mongodb+srv DNS lookup is still pending.
+    let finishMongo: () => void = () => {};
+    const { mongo, store } = storeWith(
+      async () =>
+        new Promise<void>((resolve) => {
+          finishMongo = resolve;
+        }),
+      async () => {
+        throw new Error("ECONNREFUSED");
+      },
+    );
+
+    await expect(store.connect()).rejects.toThrow("ECONNREFUSED");
+
+    // When
+    await store.abandon();
+    expect(mongo.close).toHaveBeenCalledTimes(1);
+    finishMongo();
+
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+
+    // Then
+    expect(mongo.close).toHaveBeenCalledTimes(2);
   });
 
   it("names MongoDB and its env var when the MongoDB host does not resolve", async () => {

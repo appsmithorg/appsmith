@@ -60,8 +60,9 @@ function messageOf(error: unknown): string {
 }
 
 export interface StartupTimeoutOptions {
-  // Supplies the most recent client error for the timeout message. node-redis retries an unreachable server
-  // forever, so its connect() never rejects and the reason is only visible through its `error` events.
+  // Supplies the most recent client error. node-redis retries an unreachable server forever, so its connect() never
+  // rejects and the reason is only visible through its `error` events. A Redis Cluster connect() rejects with a
+  // generic "all the root nodes are unavailable", while the real cause, such as a DNS error, arrives as an event.
   lastError?: () => string | undefined;
   timeoutMs?: number;
 }
@@ -93,7 +94,14 @@ export async function withStartupTimeout<T>(
   const labelled = work.catch((error: unknown) => {
     if (error instanceof StartupConnectError) throw error;
 
-    throw new StartupConnectError(target, messageOf(error));
+    const message = messageOf(error);
+    const last = lastError();
+    const cause =
+      last && last !== message
+        ? ` (last error: ${redactUrlCredentials(last)})`
+        : "";
+
+    throw new StartupConnectError(target, message + cause);
   });
 
   return Promise.race([labelled, timeout]).finally(() => clearTimeout(timer));
@@ -193,26 +201,33 @@ export async function destroyRedisClient(client: {
 }
 
 // node-redis emits `error` for every failed connect and reconnect. With no listener, the event throws and exits
-// the process. Before the client first connects, keep only the latest error for the startup message instead of
+// the process. A Redis Cluster client also emits `node-error` when one node, such as a shard it discovered, cannot
+// connect. Before the client first connects, keep only the latest error for the startup message instead of
 // logging each internal retry (several per second). After that, log runtime errors as before.
 export interface RedisErrorTracker {
   lastError(): string | undefined;
   markConnected(): void;
 }
 
+export type RedisErrorEvent = "error" | "node-error";
+
 export function trackRedisErrors(
-  client: { on(event: "error", listener: (error: Error) => void): unknown },
+  client: {
+    on(event: RedisErrorEvent, listener: (error: Error) => void): unknown;
+  },
   label: string,
   log: (line: string) => void,
 ): RedisErrorTracker {
   let connected = false;
   let last: string | undefined;
-
-  client.on("error", (error) => {
+  const record = (error: Error) => {
     last = redactUrlCredentials(error.message);
 
     if (connected) log(`Appsmith MCP ${label} error: ${last}\n`);
-  });
+  };
+
+  client.on("error", record);
+  client.on("node-error", record);
 
   return {
     lastError: () => last,
@@ -232,12 +247,29 @@ export interface StartupRedis {
   connect(): Promise<unknown>;
   close(): Promise<unknown>;
   destroy?(): void;
-  on(event: "error", listener: (error: Error) => void): unknown;
+  on(event: RedisErrorEvent, listener: (error: Error) => void): unknown;
 }
 
 export interface StartupRelay {
   connect(): Promise<void>;
   abandon(): Promise<void>;
+  // The subscriber's most recent connection error, for the timeout message.
+  lastError?(): string | undefined;
+}
+
+// Runs `cleanup` again once an abandoned `work` settles, without waiting for it. A driver can finish connecting
+// after the attempt gave up, for example when a slow DNS lookup or a Redis Cluster discovery reply arrives late.
+// The first cleanup then ran before any socket existed, and the late connection would stay open.
+export function cleanUpAfterSettled(
+  work: Promise<unknown> | undefined,
+  cleanup: () => unknown,
+): void {
+  if (!work) return;
+
+  void work
+    .catch(() => undefined)
+    .then(cleanup)
+    .catch(() => undefined);
 }
 
 export interface StartupClientFactories<
@@ -287,6 +319,7 @@ export async function connectStartupClients<
   // individually while it is down). Without a listener the error would exit the process.
   const redisErrors = trackRedisErrors(redis, "session Redis", log);
   const relay = createRelay(redis);
+  let redisConnecting: Promise<unknown> | undefined;
 
   try {
     // node-redis retries an unreachable server forever, so every connect is bounded. Otherwise the process could
@@ -299,8 +332,9 @@ export async function connectStartupClients<
       );
     }
 
+    redisConnecting = redis.connect();
     await withStartupTimeout(
-      redis.connect(),
+      redisConnecting,
       "session Redis (APPSMITH_REDIS_URL)",
       { lastError: redisErrors.lastError },
     );
@@ -311,6 +345,7 @@ export async function connectStartupClients<
     await withStartupTimeout(
       relay.connect(),
       "session relay subscriber (APPSMITH_REDIS_URL)",
+      { lastError: () => relay.lastError?.() },
     );
 
     return { store, redis, relay };
@@ -322,6 +357,7 @@ export async function connectStartupClients<
       async () => relay.abandon(),
       async () => destroyRedisClient(redis),
     ]);
+    cleanUpAfterSettled(redisConnecting, async () => destroyRedisClient(redis));
     throw error;
   }
 }
