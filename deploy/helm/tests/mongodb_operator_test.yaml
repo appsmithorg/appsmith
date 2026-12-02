@@ -2,14 +2,14 @@ suite: MongoDB Operator
 templates:
   - mongodb-community.yaml
 tests:
-  - name: should not create any resources when disabled
+  - it: should not create any resources when disabled
     set:
       mongodbCommunity.enabled: false
     asserts:
       - hasDocuments:
           count: 0
 
-  - name: should render only the MongoDBCommunity CR when enabled (password secret is handled by the pre-install Job)
+  - it: should render only the MongoDBCommunity CR when enabled (password secret is handled by the pre-install Job)
     set:
       mongodbCommunity.enabled: true
     asserts:
@@ -30,7 +30,7 @@ tests:
           path: spec.type
           value: ReplicaSet
 
-  - name: CR should reference the default password secret name by default
+  - it: CR should reference the default password secret name by default
     set:
       mongodbCommunity.enabled: true
     asserts:
@@ -38,7 +38,7 @@ tests:
           path: spec.users[0].passwordSecretRef.name
           value: RELEASE-NAME-appsmith-mongo-password
 
-  - name: CR should reference user-provided secret when auth.passwordSecretName is set
+  - it: CR should reference user-provided secret when auth.passwordSecretName is set
     set:
       mongodbCommunity.enabled: true
       mongodbCommunity.auth.passwordSecretName: my-existing-secret
@@ -51,7 +51,7 @@ tests:
           path: spec.users[0].passwordSecretRef.name
           value: my-existing-secret
 
-  - name: should configure custom member count
+  - it: should configure custom member count
     set:
       mongodbCommunity.enabled: true
       mongodbCommunity.members: 5
@@ -60,7 +60,7 @@ tests:
           path: spec.members
           value: 5
 
-  - name: should configure custom MongoDB version
+  - it: should configure custom MongoDB version
     set:
       mongodbCommunity.enabled: true
       mongodbCommunity.version: "6.0.27"
@@ -69,7 +69,7 @@ tests:
           path: spec.version
           value: "6.0.27"
 
-  - name: CR should carry the -ubi8 version verbatim (private-registry single-value case)
+  - it: CR should carry the -ubi8 version verbatim (private-registry single-value case)
     set:
       mongodbCommunity.enabled: true
       mongodbCommunity.version: "8.0.20-ubi8"
@@ -78,7 +78,7 @@ tests:
           path: spec.version
           value: "8.0.20-ubi8"
 
-  - name: should set correct user roles
+  - it: should set correct user roles
     set:
       mongodbCommunity.enabled: true
     asserts:
@@ -100,7 +100,7 @@ templates:
   - configMap.yaml
   - mongodb-community.yaml
 tests:
-  - name: should use Bitnami init container in transition mode
+  - it: should use Bitnami init container in transition mode
     templates:
       - deployment.yaml
     set:
@@ -116,7 +116,7 @@ tests:
           count: 1
           any: true
 
-  - name: should not use operator init container in transition mode
+  - it: should not use operator init container in transition mode
     templates:
       - deployment.yaml
     set:
@@ -129,7 +129,7 @@ tests:
             image: "quay.io/mongodb/mongodb-community-server:8.0.20-ubi8"
           any: true
 
-  - name: should set APPSMITH_DB_URL to Bitnami connection string in transition mode
+  - it: should set APPSMITH_DB_URL to Bitnami connection string in transition mode
     templates:
       - configMap.yaml
     set:
@@ -140,7 +140,7 @@ tests:
           path: data.APPSMITH_DB_URL
           pattern: "mongodb\\+srv://.*@appsmith-mongodb"
 
-  - name: should not inject operator secretKeyRef in transition mode
+  - it: should not inject operator secretKeyRef in transition mode
     templates:
       - deployment.yaml
     set:
@@ -153,7 +153,7 @@ tests:
             name: APPSMITH_DB_URL
           any: true
 
-  - name: should still create operator CR in transition mode
+  - it: should still create operator CR in transition mode
     templates:
       - mongodb-community.yaml
     set:
@@ -171,7 +171,7 @@ suite: MongoDB Operator - Deployment integration
 templates:
   - deployment.yaml
 tests:
-  - name: should use Bitnami init container when only mongodb.enabled
+  - it: should use Bitnami init container when only mongodb.enabled
     asserts:
       - contains:
           path: spec.template.spec.initContainers
@@ -180,7 +180,7 @@ tests:
           count: 1
           any: true
 
-  - name: should use operator init container when operator-only mode
+  - it: should use operator init container when operator-only mode
     set:
       mongodb.enabled: false
       mongodbCommunity.enabled: true
@@ -193,7 +193,7 @@ tests:
           count: 1
           any: true
 
-  - name: should not double-append -ubi8 when version already carries it
+  - it: should not double-append -ubi8 when version already carries it
     set:
       mongodb.enabled: false
       mongodbCommunity.enabled: true
@@ -207,7 +207,7 @@ tests:
           count: 1
           any: true
 
-  - name: should inject APPSMITH_DB_URL from secret in operator-only mode
+  - it: should inject APPSMITH_DB_URL from secret in operator-only mode
     set:
       mongodb.enabled: false
       mongodbCommunity.enabled: true
@@ -222,7 +222,7 @@ tests:
                 key: connectionString.standardSrv
           any: true
 
-  - name: should not inject APPSMITH_DB_URL from secret in transition mode
+  - it: should not inject APPSMITH_DB_URL from secret in transition mode
     set:
       mongodb.enabled: true
       mongodbCommunity.enabled: true
@@ -238,14 +238,14 @@ suite: MongoDB Operator - Password init Job
 templates:
   - hooks/mongodb-community.yaml
 tests:
-  - name: should not render anything when operator is disabled
+  - it: should not render anything when operator is disabled
     set:
       mongodbCommunity.enabled: false
     asserts:
       - hasDocuments:
           count: 0
 
-  - name: should not render anything when auth.passwordSecretName is set
+  - it: should not render anything when auth.passwordSecretName is set
     set:
       mongodbCommunity.enabled: true
       mongodbCommunity.auth.passwordSecretName: my-existing-secret
@@ -253,7 +253,7 @@ tests:
       - hasDocuments:
           count: 0
 
-  - name: should render SA, Role, RoleBinding, and Job when no password config is provided
+  - it: should render SA, Role, RoleBinding, and Job when no password config is provided
     set:
       mongodbCommunity.enabled: true
     asserts:
@@ -280,7 +280,7 @@ tests:
           value: RELEASE-NAME-appsmith-mongo-password-init
         documentIndex: 3
 
-  - name: should use mongodbCommunity.name as prefix for init job name
+  - it: should use mongodbCommunity.name as prefix for init job name
     set:
       mongodbCommunity.enabled: true
       mongodbCommunity.name: custom-mongo
@@ -292,7 +292,7 @@ tests:
           path: metadata.name
           value: custom-mongo-password-init
 
-  - name: Role should allow get on the specific password secret and create on secrets in namespace
+  - it: Role should allow get on the specific password secret and create on secrets in namespace
     set:
       mongodbCommunity.enabled: true
     documentSelector:
@@ -313,7 +313,7 @@ tests:
             resources: ["secrets"]
             verbs: ["create"]
 
-  - name: RoleBinding should reference the SA and Role
+  - it: RoleBinding should reference the SA and Role
     set:
       mongodbCommunity.enabled: true
     documentSelector:
@@ -333,7 +333,7 @@ tests:
           path: roleRef.name
           value: RELEASE-NAME-appsmith-mongo-password-init
 
-  - name: Job should be a Helm pre-install/pre-upgrade hook with before-hook-creation cleanup
+  - it: Job should be a Helm pre-install/pre-upgrade hook with before-hook-creation cleanup
     set:
       mongodbCommunity.enabled: true
     documentSelector:
@@ -347,7 +347,7 @@ tests:
           path: metadata.annotations["helm.sh/hook-delete-policy"]
           value: before-hook-creation,hook-succeeded
 
-  - name: Job pod should use alpine/kubectl image and run with non-root hardened security
+  - it: Job pod should use alpine/kubectl image and run with non-root hardened security
     set:
       mongodbCommunity.enabled: true
     documentSelector:
@@ -373,7 +373,7 @@ tests:
           path: spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation
           value: false
 
-  - name: Job should have ttlSecondsAfterFinished set for auto-cleanup
+  - it: Job should have ttlSecondsAfterFinished set for auto-cleanup
     set:
       mongodbCommunity.enabled: true
     documentSelector:
@@ -384,7 +384,7 @@ tests:
           path: spec.ttlSecondsAfterFinished
           value: 60
 
-  - name: Job command should reference the configured password secret name
+  - it: Job command should reference the configured password secret name
     set:
       mongodbCommunity.enabled: true
       mongodbCommunity.name: custom-mongo
@@ -401,7 +401,7 @@ suite: MongoDB Operator - Validation
 templates:
   - import.yaml
 tests:
-  - name: should fail when mongodbCommunity is enabled in operator-only mode and APPSMITH_DB_URL is set
+  - it: should fail when mongodbCommunity is enabled in operator-only mode and APPSMITH_DB_URL is set
     set:
       mongodb.enabled: false
       mongodbCommunity.enabled: true

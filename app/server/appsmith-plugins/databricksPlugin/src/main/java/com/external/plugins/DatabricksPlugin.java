@@ -8,8 +8,11 @@ import com.appsmith.external.models.ActionExecutionResult;
 import com.appsmith.external.models.BearerTokenAuth;
 import com.appsmith.external.models.DatasourceConfiguration;
 import com.appsmith.external.models.DatasourceStructure;
+import com.appsmith.external.models.Endpoint;
+import com.appsmith.external.models.Property;
 import com.appsmith.external.plugins.BasePlugin;
 import com.appsmith.external.plugins.PluginExecutor;
+import com.databricks.client.hivecommon.core.CoreUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.ObjectUtils;
 import org.pf4j.Extension;
@@ -39,6 +42,9 @@ import static com.appsmith.external.exceptions.pluginExceptions.BasePluginErrorM
 import static com.appsmith.external.exceptions.pluginExceptions.BasePluginErrorMessages.CONNECTION_INVALID_ERROR_MSG;
 import static com.appsmith.external.exceptions.pluginExceptions.BasePluginErrorMessages.CONNECTION_NULL_ERROR_MSG;
 import static com.appsmith.external.helpers.PluginUtils.getColumnsListForJdbcPlugin;
+import static com.external.plugins.exceptions.DatabricksErrorMessages.DS_INVALID_HOST_ERROR_MSG;
+import static com.external.plugins.exceptions.DatabricksErrorMessages.DS_LOCAL_STAGING_SETTING_NOT_ALLOWED_ERROR_MSG;
+import static com.external.plugins.exceptions.DatabricksErrorMessages.DS_UNREADABLE_JDBC_URL_ERROR_MSG;
 import static com.external.plugins.exceptions.DatabricksErrorMessages.INVALID_JDBC_URL_ERROR_MSG;
 import static com.external.plugins.exceptions.DatabricksErrorMessages.QUERY_EXECUTION_FAILED_ERROR_MSG;
 import static com.external.plugins.exceptions.DatabricksPluginError.QUERY_EXECUTION_FAILED;
@@ -46,6 +52,14 @@ import static com.external.plugins.exceptions.DatabricksPluginError.QUERY_EXECUT
 public class DatabricksPlugin extends BasePlugin {
 
     private static final String JDBC_URL_PREFIX = "jdbc:databricks://";
+
+    private static final String JDBC_URL_SCHEME = "jdbc:databricks:";
+
+    /**
+     * Driver setting that the plugin does not allow in a connection URL.
+     */
+    private static final String LOCAL_STAGING_SETTING = "StagingAllowedLocalPaths";
+
     public static final int VALIDITY_CHECK_TIMEOUT = 5;
     private static final int INITIAL_ROWLIST_CAPACITY = 50;
     private static final int CATALOG_INDEX = 2;
@@ -212,6 +226,11 @@ public class DatabricksPlugin extends BasePlugin {
                     .getProperties()
                     .get(CONFIGURATION_TYPE_INDEX)
                     .getValue())) {
+                if (endpointsContainConnectionStringCharacters(datasourceConfiguration.getEndpoints())) {
+                    return Mono.error(new AppsmithPluginException(
+                            AppsmithPluginError.PLUGIN_DATASOURCE_ARGUMENT_ERROR, DS_INVALID_HOST_ERROR_MSG));
+                }
+
                 // Set up the connection URL
                 StringBuilder urlBuilder = new StringBuilder("jdbc:databricks://");
 
@@ -252,6 +271,17 @@ public class DatabricksPlugin extends BasePlugin {
             if (!StringUtils.hasText(url) || !url.startsWith(JDBC_URL_PREFIX)) {
                 return Mono.error(new AppsmithPluginException(
                         AppsmithPluginError.PLUGIN_DATASOURCE_ARGUMENT_ERROR, INVALID_JDBC_URL_ERROR_MSG));
+            }
+
+            Set<String> urlSettingNames = driverSettingNames(url);
+            if (urlSettingNames == null) {
+                return Mono.error(new AppsmithPluginException(
+                        AppsmithPluginError.PLUGIN_DATASOURCE_ARGUMENT_ERROR, DS_UNREADABLE_JDBC_URL_ERROR_MSG));
+            }
+            if (setsLocalStaging(urlSettingNames)) {
+                return Mono.error(new AppsmithPluginException(
+                        AppsmithPluginError.PLUGIN_DATASOURCE_ARGUMENT_ERROR,
+                        DS_LOCAL_STAGING_SETTING_NOT_ALLOWED_ERROR_MSG));
             }
 
             return (Mono<Connection>) Mono.fromCallable(() -> {
@@ -323,7 +353,68 @@ public class DatabricksPlugin extends BasePlugin {
 
         @Override
         public Set<String> validateDatasource(DatasourceConfiguration datasourceConfiguration) {
-            return new HashSet<>();
+            Set<String> invalids = new HashSet<>();
+            Object configurationType = propertyValue(datasourceConfiguration, CONFIGURATION_TYPE_INDEX);
+
+            if (JDBC_URL_CONFIGURATION.equals(configurationType)) {
+                if (propertyValue(datasourceConfiguration, JDBC_URL_INDEX) instanceof String url
+                        && url.startsWith(JDBC_URL_PREFIX)) {
+                    Set<String> urlSettingNames = driverSettingNames(url);
+                    if (urlSettingNames == null) {
+                        invalids.add(DS_UNREADABLE_JDBC_URL_ERROR_MSG);
+                    } else if (setsLocalStaging(urlSettingNames)) {
+                        invalids.add(DS_LOCAL_STAGING_SETTING_NOT_ALLOWED_ERROR_MSG);
+                    }
+                }
+            } else if (FORM_PROPERTIES_CONFIGURATION.equals(configurationType)
+                    && endpointsContainConnectionStringCharacters(datasourceConfiguration.getEndpoints())) {
+                invalids.add(DS_INVALID_HOST_ERROR_MSG);
+            }
+
+            return invalids;
+        }
+
+        private static Object propertyValue(DatasourceConfiguration datasourceConfiguration, int index) {
+            List<Property> properties = datasourceConfiguration.getProperties();
+            if (properties == null || properties.size() <= index || properties.get(index) == null) {
+                return null;
+            }
+            return properties.get(index).getValue();
+        }
+
+        /**
+         * Returns the names of the settings that the driver reads from this URL, or {@code null} when the driver
+         * cannot read the URL. The method uses the driver's own URL parser, so it reads setting names, their case
+         * and the whitespace around them the way the driver does.
+         */
+        private static Set<String> driverSettingNames(String url) {
+            Properties settings = new Properties();
+            if (!CoreUtils.parseSubName(url.substring(JDBC_URL_SCHEME.length()), settings)) {
+                return null;
+            }
+            return settings.stringPropertyNames();
+        }
+
+        private static boolean setsLocalStaging(Set<String> settingNames) {
+            return settingNames.stream().anyMatch(LOCAL_STAGING_SETTING::equalsIgnoreCase);
+        }
+
+        private static boolean endpointsContainConnectionStringCharacters(List<Endpoint> endpoints) {
+            return endpoints != null
+                    && endpoints.stream()
+                            .anyMatch(endpoint ->
+                                    endpoint != null && hostContainsConnectionStringCharacters(endpoint.getHost()));
+        }
+
+        /**
+         * Returns true if the host contains a semicolon, an equals sign or an ISO control character. The plugin
+         * refuses these characters in a host.
+         */
+        private static boolean hostContainsConnectionStringCharacters(String host) {
+            if (!StringUtils.hasLength(host)) {
+                return false;
+            }
+            return host.chars().anyMatch(c -> c == ';' || c == '=' || Character.isISOControl(c));
         }
 
         @Override

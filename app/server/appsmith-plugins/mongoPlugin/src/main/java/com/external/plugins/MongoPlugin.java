@@ -31,6 +31,7 @@ import com.appsmith.external.models.RequestParamDTO;
 import com.appsmith.external.plugins.BasePlugin;
 import com.appsmith.external.plugins.PluginExecutor;
 import com.appsmith.external.plugins.SmartSubstitutionInterface;
+import com.appsmith.util.RestrictedHostFilter;
 import com.external.plugins.constants.MongoSpecialDataTypes;
 import com.external.plugins.datatypes.MongoSpecificDataTypes;
 import com.external.plugins.exceptions.MongoPluginError;
@@ -45,6 +46,7 @@ import com.mongodb.MongoClientSettings;
 import com.mongodb.MongoCommandException;
 import com.mongodb.MongoSocketWriteException;
 import com.mongodb.MongoTimeoutException;
+import com.mongodb.ServerAddress;
 import com.mongodb.client.gridfs.codecs.GridFSFileCodecProvider;
 import com.mongodb.client.model.geojson.codecs.GeoJsonCodecProvider;
 import com.mongodb.connection.ConnectionPoolSettings;
@@ -79,6 +81,7 @@ import reactor.core.scheduler.Schedulers;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.net.InetAddress;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
@@ -133,6 +136,7 @@ import static com.external.plugins.utils.DatasourceUtils.buildClientURI;
 import static com.external.plugins.utils.DatasourceUtils.buildURIFromExtractedInfo;
 import static com.external.plugins.utils.DatasourceUtils.extractInfoFromConnectionStringURI;
 import static com.external.plugins.utils.DatasourceUtils.hasNonEmptyURI;
+import static com.external.plugins.utils.DatasourceUtils.hostsFromDatasourceConfiguration;
 import static com.external.plugins.utils.DatasourceUtils.isAuthenticated;
 import static com.external.plugins.utils.DatasourceUtils.isHostStringConnectionURI;
 import static com.external.plugins.utils.DatasourceUtils.isUsingURI;
@@ -813,20 +817,24 @@ public class MongoPlugin extends BasePlugin {
               Ref: https://api.mongodb.com/java/2.13/com/mongodb/DB.html#setReadOnly-java.lang.Boolean-
             */
             log.debug(Thread.currentThread().getName() + ": datasourceCreate() called for Mongo plugin.");
-            return Mono.just(datasourceConfiguration)
-                    .flatMap(dsConfig -> {
+            return Mono.fromCallable(() -> {
                         log.debug(Thread.currentThread().getName() + ": buildClientURI called from Mongo plugin.");
-                        try {
-                            return Mono.just(buildClientURI(dsConfig));
-                        } catch (AppsmithPluginException e) {
-                            return Mono.error(e);
+                        final String uriString = buildClientURI(datasourceConfiguration);
+                        // Every host the datasource names, and every host the driver reads from the connection
+                        // string, is checked against the restricted-host policy before the client exists, unless an
+                        // operator turned the policy off (MongoHostPolicy). The driver connects lazily, so the
+                        // resolver installed by buildClientSettings judges every address the driver dials at
+                        // connect time.
+                        final boolean policyEnforced = MongoHostPolicy.isEnforced();
+                        if (policyEnforced) {
+                            assertHostsAllowed(datasourceConfiguration);
                         }
+                        final ConnectionString connectionString = new ConnectionString(uriString);
+                        if (policyEnforced) {
+                            assertHostsAllowed(connectionString);
+                        }
+                        return MongoClients.create(buildClientSettings(connectionString));
                     })
-                    .map(uriString -> MongoClients.create(MongoClientSettings.builder()
-                            .applyToConnectionPoolSettings(t -> t.applySettings(
-                                    ConnectionPoolSettings.builder().minSize(0).build()))
-                            .applyConnectionString(new ConnectionString(uriString))
-                            .build()))
                     .onErrorMap(
                             IllegalArgumentException.class,
                             error -> new AppsmithPluginException(
@@ -844,6 +852,65 @@ public class MongoPlugin extends BasePlugin {
                         return e;
                     })
                     .subscribeOn(scheduler);
+        }
+
+        /**
+         * Client settings for a connection string: the plugin's pool settings, plus the policy-enforcing
+         * {@link RestrictedHostInetAddressResolver} the driver consults for every server address, including servers
+         * discovered through a {@code mongodb+srv} seed.
+         */
+        static MongoClientSettings buildClientSettings(ConnectionString connectionString) {
+            return MongoClientSettings.builder()
+                    .applyToConnectionPoolSettings(t -> t.applySettings(
+                            ConnectionPoolSettings.builder().minSize(0).build()))
+                    .applyConnectionString(connectionString)
+                    .inetAddressResolver(new RestrictedHostInetAddressResolver())
+                    .build();
+        }
+
+        /**
+         * Create-time check of every host the datasource names. A configuration that names a destination from which
+         * the plugin can read no host is refused. A configuration that names no host at all has nothing to judge and
+         * keeps its existing validation and driver errors.
+         */
+        private static void assertHostsAllowed(DatasourceConfiguration datasourceConfiguration) {
+            final List<String> hosts = hostsFromDatasourceConfiguration(datasourceConfiguration);
+            if (hosts.isEmpty()) {
+                if (namesAnyDestination(datasourceConfiguration)) {
+                    throw new AppsmithPluginException(
+                            AppsmithPluginError.PLUGIN_DATASOURCE_ARGUMENT_ERROR,
+                            RestrictedHostFilter.HOST_NOT_ALLOWED);
+                }
+                return;
+            }
+            for (String host : hosts) {
+                RestrictedHostFilter.assertHostAllowed(host);
+            }
+        }
+
+        /**
+         * Create-time check of every host the driver read from the connection string it is about to use, so the
+         * check covers the hosts the driver dials first. A host with no name resolves to the loopback address, so
+         * that address is judged for it.
+         */
+        private static void assertHostsAllowed(ConnectionString connectionString) {
+            for (String host : connectionString.getHosts()) {
+                final String driverHost = new ServerAddress(host).getHost();
+                RestrictedHostFilter.assertHostAllowed(
+                        StringUtils.hasText(driverHost)
+                                ? driverHost
+                                : InetAddress.getLoopbackAddress().getHostAddress());
+            }
+        }
+
+        /** True when the configuration carries a connection string or at least one non-blank endpoint host. */
+        private static boolean namesAnyDestination(DatasourceConfiguration datasourceConfiguration) {
+            if (isUsingURI(datasourceConfiguration)) {
+                return hasNonEmptyURI(datasourceConfiguration);
+            }
+            return datasourceConfiguration.getEndpoints() != null
+                    && datasourceConfiguration.getEndpoints().stream()
+                            .anyMatch(endpoint -> endpoint != null && StringUtils.hasText(endpoint.getHost()));
         }
 
         @Override
