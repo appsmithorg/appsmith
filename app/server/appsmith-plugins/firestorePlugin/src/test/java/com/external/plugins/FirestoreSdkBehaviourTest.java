@@ -56,6 +56,7 @@ import static com.external.constants.FieldName.LIMIT_DOCUMENTS;
 import static com.external.constants.FieldName.NEXT;
 import static com.external.constants.FieldName.ORDER_BY;
 import static com.external.constants.FieldName.PATH;
+import static com.external.constants.FieldName.PREV;
 import static com.external.constants.FieldName.TIMESTAMP_VALUE_PATH;
 import static com.external.constants.FieldName.WHERE;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -74,9 +75,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p>To accept an intended change, copy {@code target/firestore-sdk-snapshot.actual.json} over
  * {@code src/test/resources/firestore-sdk-snapshot.json} and run {@code mvn spotless:apply} on this module.
- *
- * <p>Two cases pin known bugs (APP-16569): {@code bytes} is written as {@code {}}, and paging with {@code next} on a
- * timestamp field returns an empty second page. A fix for either changes the snapshot.
  */
 @Testcontainers
 class FirestoreSdkBehaviourTest {
@@ -112,6 +110,7 @@ class FirestoreSdkBehaviourTest {
         actual.set("getMissingDocument", body(run("GET_DOCUMENT", "sdk-snapshot/missing", null)));
         actual.set("getCollectionWithWhereOrderByAndLimit", body(getCollectionWithWhereOrderByAndLimit()));
         actual.set("paginateByTimestamp", paginateByTimestamp());
+        actual.set("paginateByTimestampDescending", paginateByTimestampDescending());
 
         actual.set("getDocumentWithVectors", body(run("GET_DOCUMENT", "sdk-vectors/seeded", null)));
         actual.set("getCollectionWithVectors", body(run("GET_COLLECTION", "sdk-vectors", null)));
@@ -186,7 +185,6 @@ class FirestoreSdkBehaviourTest {
         allTypes.put("timestamp", Timestamp.ofTimeSecondsAndNanos(1709214330L, 123456000));
         allTypes.put("date", new Date(1709214330123L));
         allTypes.put("geoPoint", new GeoPoint(12.5, -45.25));
-        // Known bug APP-16569: the plugin writes this field as {}.
         allTypes.put("bytes", Blob.fromBytes("abc def".getBytes(StandardCharsets.UTF_8)));
         allTypes.put("reference", connection.document("sdk-snapshot/other"));
         allTypes.put("mapWithReference", Map.of("ref", connection.document("sdk-snapshot/other")));
@@ -247,10 +245,8 @@ class FirestoreSdkBehaviourTest {
     }
 
     /**
-     * Apps page through a collection by sending the last row of a page back as {@code next}. That row is the JSON the
-     * app received. Known bug APP-16569: the timestamp in that row is the JSON {@code {seconds, nanos}}, which the
-     * plugin passes to {@code startAfter} as a map, so the second page is empty. This case pins the first page's order
-     * and the second page's result, not working paging.
+     * Apps page through a collection by sending a row of a page back: the last row as {@code next}, the first row as
+     * {@code prev}. That row is the JSON the app received, so the timestamp in it is {@code {seconds, nanos}}.
      */
     private static JsonNode paginateByTimestamp() throws IOException {
         Map<String, Object> formData = new HashMap<>();
@@ -268,14 +264,57 @@ class FirestoreSdkBehaviourTest {
         nextPage.setPaginationField(PaginationField.NEXT);
         ActionExecutionResult secondPage = execute(formData, nextPage);
 
+        // Read the row separately, so this page does not depend on the second page being right.
+        JsonNode thirdRow = body(run("GET_DOCUMENT", "sdk-pages/p3", null));
+        setDataValueSafelyInFormData(formData, PREV, serverObjectMapper.writeValueAsString(thirdRow));
+        ExecuteActionDTO prevPage = new ExecuteActionDTO();
+        prevPage.setPaginationField(PaginationField.PREV);
+        ActionExecutionResult pageBeforeThirdRow = execute(formData, prevPage);
+
+        // Seconds outside the range Firestore supports: the plugin sends the map as is, so the query still runs.
+        setDataValueSafelyInFormData(formData, NEXT, "{\"ts\": {\"seconds\": 999999999999999, \"nanos\": 0}}");
+        ActionExecutionResult pageAfterInvalidTimestamp = execute(formData, nextPage);
+
         ObjectNode pages = JsonNodeFactory.instance.objectNode();
         pages.set("firstPageIds", documentIds(firstPageJson));
-        pages.set(
-                "secondPage",
-                Boolean.TRUE.equals(secondPage.getIsExecutionSuccess())
-                        ? documentIds(body(secondPage))
-                        : error(secondPage));
+        pages.set("secondPage", pageIds(secondPage));
+        pages.set("pageBeforeThirdRow", pageIds(pageBeforeThirdRow));
+        pages.set("pageAfterInvalidTimestamp", pageIds(pageAfterInvalidTimestamp));
         return pages;
+    }
+
+    /** Paging newest first: the ordering is {@code -ts}, and the row the app sends back has the key {@code ts}. */
+    private static JsonNode paginateByTimestampDescending() throws IOException {
+        Map<String, Object> formData = new HashMap<>();
+        setDataValueSafelyInFormData(formData, COMMAND, "GET_COLLECTION");
+        setDataValueSafelyInFormData(formData, PATH, "sdk-pages");
+        setDataValueSafelyInFormData(formData, ORDER_BY, "[\"-ts\"]");
+        setDataValueSafelyInFormData(formData, LIMIT_DOCUMENTS, "2");
+
+        JsonNode firstPageJson = body(execute(formData, new ExecuteActionDTO()));
+
+        setDataValueSafelyInFormData(
+                formData, NEXT, serverObjectMapper.writeValueAsString(firstPageJson.get(firstPageJson.size() - 1)));
+        ExecuteActionDTO nextPage = new ExecuteActionDTO();
+        nextPage.setPaginationField(PaginationField.NEXT);
+        ActionExecutionResult secondPage = execute(formData, nextPage);
+
+        // Read the row separately, so this page does not depend on the second page being right.
+        JsonNode secondRow = body(run("GET_DOCUMENT", "sdk-pages/p2", null));
+        setDataValueSafelyInFormData(formData, PREV, serverObjectMapper.writeValueAsString(secondRow));
+        ExecuteActionDTO prevPage = new ExecuteActionDTO();
+        prevPage.setPaginationField(PaginationField.PREV);
+        ActionExecutionResult pageBeforeSecondRow = execute(formData, prevPage);
+
+        ObjectNode pages = JsonNodeFactory.instance.objectNode();
+        pages.set("firstPageIds", documentIds(firstPageJson));
+        pages.set("secondPage", pageIds(secondPage));
+        pages.set("pageBeforeSecondRow", pageIds(pageBeforeSecondRow));
+        return pages;
+    }
+
+    private static JsonNode pageIds(ActionExecutionResult page) {
+        return Boolean.TRUE.equals(page.getIsExecutionSuccess()) ? documentIds(body(page)) : error(page);
     }
 
     /** Apps can save a document that they read. Returns the copy, without the reference to itself. */

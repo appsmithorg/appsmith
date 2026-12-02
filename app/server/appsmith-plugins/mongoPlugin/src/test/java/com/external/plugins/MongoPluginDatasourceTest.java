@@ -2,6 +2,7 @@ package com.external.plugins;
 
 import com.appsmith.external.dtos.ExecuteActionDTO;
 import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginError;
+import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginException;
 import com.appsmith.external.models.ActionConfiguration;
 import com.appsmith.external.models.ActionExecutionResult;
 import com.appsmith.external.models.Connection;
@@ -12,12 +13,19 @@ import com.appsmith.external.models.Endpoint;
 import com.appsmith.external.models.ParsedDataType;
 import com.appsmith.external.models.Property;
 import com.appsmith.external.models.SSLDetails;
+import com.appsmith.util.RestrictedHostFilter;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.mongodb.ConnectionString;
+import com.mongodb.MongoClientSettings;
 import com.mongodb.MongoCommandException;
+import com.mongodb.MongoException;
 import com.mongodb.reactivestreams.client.MongoClient;
 import io.micrometer.observation.ObservationRegistry;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.MongoDBContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -25,6 +33,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -45,6 +54,7 @@ import static com.external.plugins.utils.DatasourceUtils.KEY_URI_TAIL;
 import static com.external.plugins.utils.DatasourceUtils.KEY_USERNAME;
 import static com.external.plugins.utils.DatasourceUtils.MONGO_URI_REGEX;
 import static com.external.plugins.utils.DatasourceUtils.extractInfoFromConnectionStringURI;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -74,6 +84,16 @@ public class MongoPluginDatasourceTest {
     public static void setUp() {
         address = mongoContainer.getHost();
         port = mongoContainer.getFirstMappedPort();
+    }
+
+    @BeforeEach
+    void enforceMongoPolicyUnlessATestTurnsItOff() {
+        MongoHostPolicy.setDisabledForTesting(false);
+    }
+
+    @AfterEach
+    void restoreMongoSwitch() {
+        MongoHostPolicy.resetDisabledForTesting();
     }
 
     private DatasourceConfiguration createDatasourceConfiguration() {
@@ -438,5 +458,486 @@ public class MongoPluginDatasourceTest {
         assertEquals("localhost:28017", extractedInfo.get(KEY_HOST_PORT));
         assertEquals("mongo_samples", extractedInfo.get(KEY_URI_DEFAULT_DBNAME));
         assertEquals("w=majority&retrywrites=true&authsource=admin&minpoolsize=0", extractedInfo.get(KEY_URI_TAIL));
+    }
+
+    private DatasourceConfiguration createUriDatasourceConfiguration(String uri) {
+        DatasourceConfiguration dsConfig = new DatasourceConfiguration();
+        List<Property> properties = new ArrayList<>();
+        properties.add(new Property("isUriString", "Yes"));
+        properties.add(new Property("uriString", uri));
+        dsConfig.setProperties(properties);
+        DBAuth auth = new DBAuth();
+        auth.setDatabaseName("test");
+        dsConfig.setAuthentication(auth);
+        return dsConfig;
+    }
+
+    private static void expectHostNotAllowed(Mono<MongoClient> dsConnectionMono) {
+        StepVerifier.create(dsConnectionMono)
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOf(AppsmithPluginException.class)
+                        .hasMessage(RestrictedHostFilter.HOST_NOT_ALLOWED))
+                .verify();
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_rejectDatasourceCreate_when_endpointHostIsBlocked() {
+        // Given: the restricted-host policy is on and the only endpoint is a blocked literal
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        try {
+            DatasourceConfiguration dsConfig = createDatasourceConfiguration();
+            Endpoint blocked = new Endpoint();
+            blocked.setHost("169.254.169.254");
+            blocked.setPort(27017L);
+            dsConfig.setEndpoints(List.of(blocked));
+
+            // When / Then
+            expectHostNotAllowed(pluginExecutor.datasourceCreate(dsConfig));
+        } finally {
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_rejectDatasourceCreate_when_anyEndpointHostIsBlocked() {
+        // Given: the policy is on, the first endpoint is the allowed test container, the second is blocked
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        RestrictedHostFilter.setAlwaysAllowedHostsForTesting(address);
+        try {
+            DatasourceConfiguration dsConfig = createDatasourceConfiguration();
+            Endpoint allowed = dsConfig.getEndpoints().get(0);
+            Endpoint blocked = new Endpoint();
+            blocked.setHost("169.254.169.254");
+            blocked.setPort(27017L);
+            dsConfig.setEndpoints(List.of(allowed, blocked));
+
+            // When / Then
+            expectHostNotAllowed(pluginExecutor.datasourceCreate(dsConfig));
+        } finally {
+            RestrictedHostFilter.clearAlwaysAllowedHostsForTesting();
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_rejectDatasourceCreate_when_srvSeedHostIsBlocked() {
+        // Given: a replica-set endpoint without a port, which the plugin turns into an SRV seed, naming a blocked host
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        try {
+            DatasourceConfiguration dsConfig = createDatasourceConfiguration();
+            dsConfig.getConnection().setType(Connection.Type.REPLICA_SET);
+            Endpoint seed = new Endpoint();
+            seed.setHost("169.254.169.254");
+            seed.setPort(null);
+            dsConfig.setEndpoints(List.of(seed));
+
+            // When / Then
+            expectHostNotAllowed(pluginExecutor.datasourceCreate(dsConfig));
+        } finally {
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_rejectDatasourceCreate_when_connectionUriHostIsBlocked() {
+        // Given: the policy is on and the datasource is configured with a connection string naming a blocked host
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        try {
+            DatasourceConfiguration dsConfig =
+                    createUriDatasourceConfiguration("mongodb://user:pass@169.254.169.254:27017/test");
+
+            // When / Then
+            expectHostNotAllowed(pluginExecutor.datasourceCreate(dsConfig));
+        } finally {
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_createClient_when_connectionUriCarriesUsernameWithoutPassword() {
+        // Given: a connection string with a username and no password, pointing at the allowed container
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        RestrictedHostFilter.setAlwaysAllowedHostsForTesting(address);
+        try {
+            DatasourceConfiguration dsConfig = createUriDatasourceConfiguration("mongodb://cert-user@" + address + ":"
+                    + port + "/test?authMechanism=MONGODB-X509&authSource=$external");
+
+            // When / Then: the host passes the policy and a client is created
+            StepVerifier.create(pluginExecutor.datasourceCreate(dsConfig))
+                    .assertNext(MongoClient::close)
+                    .verifyComplete();
+        } finally {
+            RestrictedHostFilter.clearAlwaysAllowedHostsForTesting();
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_rejectDatasourceCreate_when_anyConnectionUriHostIsBlocked() {
+        // Given: a connection string listing the allowed container first and a blocked host second
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        RestrictedHostFilter.setAlwaysAllowedHostsForTesting(address);
+        try {
+            DatasourceConfiguration dsConfig = createUriDatasourceConfiguration(
+                    "mongodb://" + address + ":" + port + ",169.254.169.254:27017/test");
+
+            // When / Then
+            expectHostNotAllowed(pluginExecutor.datasourceCreate(dsConfig));
+        } finally {
+            RestrictedHostFilter.clearAlwaysAllowedHostsForTesting();
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_reportHostNotAllowed_when_testDatasourceTargetsBlockedHost() {
+        // Given: the Test button path for a blocked endpoint
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        try {
+            DatasourceConfiguration dsConfig = createDatasourceConfiguration();
+            Endpoint blocked = new Endpoint();
+            blocked.setHost("169.254.169.254");
+            blocked.setPort(27017L);
+            dsConfig.setEndpoints(List.of(blocked));
+
+            // When
+            Mono<DatasourceTestResult> testResultMono = pluginExecutor.testDatasource(dsConfig);
+
+            // Then
+            StepVerifier.create(testResultMono)
+                    .assertNext(result -> assertThat(result.getInvalids())
+                            .anySatisfy(invalid -> assertThat(invalid).contains(RestrictedHostFilter.HOST_NOT_ALLOWED)))
+                    .verifyComplete();
+        } finally {
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_connect_when_endpointHostIsAllowed() {
+        // Given: the policy is on and the test container host is allowed
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        RestrictedHostFilter.setAlwaysAllowedHostsForTesting(address);
+        try {
+            DatasourceConfiguration dsConfig = createDatasourceConfiguration();
+            DBAuth auth = new DBAuth();
+            auth.setDatabaseName("test");
+            dsConfig.setAuthentication(auth);
+
+            // When: a real connection is made through the policy-enforcing resolver
+            Mono<DatasourceTestResult> testResultMono = pluginExecutor.testDatasource(dsConfig);
+
+            // Then
+            StepVerifier.create(testResultMono)
+                    .assertNext(result -> assertThat(result.getInvalids()).isEmpty())
+                    .verifyComplete();
+        } finally {
+            RestrictedHostFilter.clearAlwaysAllowedHostsForTesting();
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_configureRestrictedHostResolver_when_buildingClientSettings() {
+        // When
+        MongoClientSettings settings = MongoPlugin.MongoPluginExecutor.buildClientSettings(
+                new ConnectionString("mongodb://db.internal:27017/test"));
+
+        // Then: the driver resolves every server address through the policy-enforcing resolver
+        assertThat(settings.getInetAddressResolver()).isInstanceOf(RestrictedHostInetAddressResolver.class);
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_rejectDatasourceCreate_when_srvConnectionUriSeedHostIsBlocked() {
+        // Given: a mongodb+srv connection string whose seed host is blocked
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        try {
+            DatasourceConfiguration dsConfig = createUriDatasourceConfiguration("mongodb+srv://169.254.169.254/test");
+
+            // When / Then
+            expectHostNotAllowed(pluginExecutor.datasourceCreate(dsConfig));
+        } finally {
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_rejectDatasourceCreate_when_connectionUriHostIsBlockedIpv6Literal() {
+        // Given: a connection string naming a bracketed IPv6 loopback literal
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        try {
+            DatasourceConfiguration dsConfig = createUriDatasourceConfiguration("mongodb://[::1]:27017/test");
+
+            // When / Then
+            expectHostNotAllowed(pluginExecutor.datasourceCreate(dsConfig));
+        } finally {
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_leaveExistingErrorInPlace_when_noHostIsConfigured() {
+        // Given: the policy is on and the form has no host at all; there is no destination for the policy to judge,
+        // so the datasource must fail the way it always has, not with the policy's message
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        try {
+            DatasourceConfiguration dsConfig = createDatasourceConfiguration();
+            Endpoint empty = new Endpoint();
+            empty.setHost("");
+            empty.setPort(27017L);
+            dsConfig.setEndpoints(List.of(empty));
+
+            // When
+            Mono<DatasourceTestResult> testResultMono = pluginExecutor.testDatasource(dsConfig);
+
+            // Then
+            StepVerifier.create(testResultMono)
+                    .assertNext(result -> assertThat(result.getInvalids())
+                            .isNotEmpty()
+                            .noneSatisfy(
+                                    invalid -> assertThat(invalid).contains(RestrictedHostFilter.HOST_NOT_ALLOWED)))
+                    .verifyComplete();
+        } finally {
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_rejectDatasourceCreate_when_connectionUriWithPasswordlessUsernameNamesBlockedHost() {
+        // Given: the policy is on and the connection string carries a username without a password and a blocked host
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        try {
+            DatasourceConfiguration dsConfig = createUriDatasourceConfiguration(
+                    "mongodb://cert-user@169.254.169.254:27017/test?authMechanism=MONGODB-X509&authSource=$external");
+
+            // When / Then
+            expectHostNotAllowed(pluginExecutor.datasourceCreate(dsConfig));
+        } finally {
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_refuseToConnect_when_hostIsBlockedAtConnectTime() {
+        // Given: the policy is on and the container host is allowed while the client is created
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        RestrictedHostFilter.setAlwaysAllowedHostsForTesting(address);
+        MongoClient client = null;
+        try {
+            DatasourceConfiguration dsConfig = createUriDatasourceConfiguration(
+                    "mongodb://" + address + ":" + port + "/test?serverSelectionTimeoutMS=3000");
+            client = pluginExecutor.datasourceCreate(dsConfig).block(Duration.ofSeconds(30));
+            // The container host then becomes the instance's own host, which the policy blocks on any network
+            RestrictedHostFilter.clearAlwaysAllowedHostsForTesting();
+            RestrictedHostFilter.setOwnHostsForTesting(address);
+            assertThat(RestrictedHostFilter.isHostBlocked(address))
+                    .as("the policy blocks the container host once it is the instance's own host")
+                    .isTrue();
+
+            // When: the driver opens a connection for a command
+            Mono<String> firstDatabaseName = Mono.from(client.listDatabaseNames());
+
+            // Then: the connection is refused by the policy
+            StepVerifier.create(firstDatabaseName)
+                    .expectErrorSatisfies(error -> assertThat(error)
+                            .isInstanceOf(MongoException.class)
+                            .hasStackTraceContaining(RestrictedHostFilter.HOST_NOT_ALLOWED))
+                    .verify(Duration.ofSeconds(30));
+        } finally {
+            try {
+                if (client != null) {
+                    client.close();
+                }
+            } finally {
+                RestrictedHostFilter.setOwnHostsForTesting();
+                RestrictedHostFilter.clearAlwaysAllowedHostsForTesting();
+                RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_refuseToConnect_when_hostIsBlockedAtConnectTimeOverTls() {
+        // Given: the policy is on, the container host is allowed while the client is created, and the connection
+        // string turns on TLS, as mongodb+srv connection strings do by default
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        RestrictedHostFilter.setAlwaysAllowedHostsForTesting(address);
+        MongoClient client = null;
+        try {
+            DatasourceConfiguration dsConfig = createUriDatasourceConfiguration(
+                    "mongodb://" + address + ":" + port + "/test?serverSelectionTimeoutMS=3000&tls=true");
+            client = pluginExecutor.datasourceCreate(dsConfig).block(Duration.ofSeconds(30));
+            // The container host then becomes the instance's own host, which the policy blocks on any network
+            RestrictedHostFilter.clearAlwaysAllowedHostsForTesting();
+            RestrictedHostFilter.setOwnHostsForTesting(address);
+
+            // When: the driver opens a TLS connection for a command
+            Mono<String> firstDatabaseName = Mono.from(client.listDatabaseNames());
+
+            // Then: the policy refuses the address before any TLS handshake starts
+            StepVerifier.create(firstDatabaseName)
+                    .expectErrorSatisfies(error -> assertThat(error)
+                            .isInstanceOf(MongoException.class)
+                            .hasStackTraceContaining(RestrictedHostFilter.HOST_NOT_ALLOWED))
+                    .verify(Duration.ofSeconds(30));
+        } finally {
+            try {
+                if (client != null) {
+                    client.close();
+                }
+            } finally {
+                RestrictedHostFilter.setOwnHostsForTesting();
+                RestrictedHostFilter.clearAlwaysAllowedHostsForTesting();
+                RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_createClient_when_endpointHostIsPrivateNetworkAddress() {
+        // Given: the policy is on, no host is allowed for the test, and the only endpoint is a private IPv4 address
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        RestrictedHostFilter.setOwnHostsForTesting();
+        try {
+            DatasourceConfiguration dsConfig = createDatasourceConfiguration();
+            Endpoint privateHost = new Endpoint();
+            privateHost.setHost("10.20.30.40");
+            privateHost.setPort(27017L);
+            dsConfig.setEndpoints(List.of(privateHost));
+
+            // When / Then: the client is created, because the policy allows private network addresses
+            StepVerifier.create(pluginExecutor.datasourceCreate(dsConfig))
+                    .assertNext(client -> {
+                        assertThat(client).isNotNull();
+                        client.close();
+                    })
+                    .verifyComplete();
+        } finally {
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_rejectDatasourceCreate_when_endpointHostFieldCarriesConnectionUriWithBlockedHost() {
+        // Given: the policy is on and a whole connection string naming a blocked host was pasted into the host field
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        try {
+            DatasourceConfiguration dsConfig = createDatasourceConfiguration();
+            Endpoint pasted = new Endpoint();
+            pasted.setHost("mongodb://169.254.169.254:27017/test");
+            dsConfig.setEndpoints(List.of(pasted));
+
+            // When / Then
+            expectHostNotAllowed(pluginExecutor.datasourceCreate(dsConfig));
+        } finally {
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_rejectDatasourceCreate_when_driverReadsBlockedHostFromConnectionUri() {
+        // Given: a connection string whose host list the driver reads as an allowed address and its default host
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        try {
+            DatasourceConfiguration dsConfig = createUriDatasourceConfiguration("mongodb://192.0.2.10:27017, /test");
+
+            // When / Then
+            expectHostNotAllowed(pluginExecutor.datasourceCreate(dsConfig));
+        } finally {
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_rejectDatasourceCreate_when_driverReadsHostWithoutName() {
+        // Given: a connection string whose host list the driver reads as an allowed address and a host with no name
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        try {
+            DatasourceConfiguration dsConfig =
+                    createUriDatasourceConfiguration("mongodb://192.0.2.10:27017,[]:27017/test");
+
+            // When / Then
+            expectHostNotAllowed(pluginExecutor.datasourceCreate(dsConfig));
+        } finally {
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_notRefuseWithPolicyMessage_when_policyIsTurnedOffAndNoHostIsReadable() {
+        // Given: the operator turned the restricted-host policy off, and the host field holds a connection string the
+        // plugin cannot read a host from
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(true);
+        try {
+            DatasourceConfiguration dsConfig = createDatasourceConfiguration();
+            dsConfig.getEndpoints().get(0).setHost("mongodb://");
+
+            // When
+            Mono<String> outcome = pluginExecutor
+                    .datasourceCreate(dsConfig)
+                    .map(client -> {
+                        client.close();
+                        return "client created";
+                    })
+                    .onErrorResume(error -> Mono.just(String.valueOf(error.getMessage())));
+
+            // Then: the request goes on to the driver instead of being refused by the policy
+            StepVerifier.create(outcome)
+                    .assertNext(result -> assertThat(result).doesNotContain(RestrictedHostFilter.HOST_NOT_ALLOWED))
+                    .verifyComplete();
+        } finally {
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_connect_when_mongoSwitchIsOnAndHostIsBlocked() {
+        // Given: the policy is on, the container host is blocked as the instance's own host, and the operator turned
+        // the policy off for Mongo, as when datasources query the instance's own MongoDB
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        RestrictedHostFilter.setOwnHostsForTesting(address);
+        MongoHostPolicy.setDisabledForTesting(true);
+        try {
+            assertThat(RestrictedHostFilter.isHostBlocked(address))
+                    .as("the container host is blocked by the policy")
+                    .isTrue();
+            DatasourceConfiguration dsConfig = createDatasourceConfiguration();
+            DBAuth auth = new DBAuth();
+            auth.setDatabaseName("test");
+            dsConfig.setAuthentication(auth);
+
+            // When: a real connection is made
+            Mono<DatasourceTestResult> testResultMono = pluginExecutor.testDatasource(dsConfig);
+
+            // Then
+            StepVerifier.create(testResultMono)
+                    .assertNext(result -> assertThat(result.getInvalids()).isEmpty())
+                    .verifyComplete();
+        } finally {
+            MongoHostPolicy.resetDisabledForTesting();
+            RestrictedHostFilter.setOwnHostsForTesting();
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
     }
 }
