@@ -29,6 +29,8 @@ import com.google.api.core.ApiFuture;
 import com.google.api.gax.rpc.ApiException;
 import com.google.api.gax.rpc.StatusCode;
 import com.google.auth.oauth2.GoogleCredentials;
+import com.google.cloud.Timestamp;
+import com.google.cloud.firestore.Blob;
 import com.google.cloud.firestore.BsonObjectId;
 import com.google.cloud.firestore.BsonTimestamp;
 import com.google.cloud.firestore.CollectionReference;
@@ -39,6 +41,7 @@ import com.google.cloud.firestore.FieldValue;
 import com.google.cloud.firestore.Firestore;
 import com.google.cloud.firestore.FirestoreException;
 import com.google.cloud.firestore.FirestoreOptions;
+import com.google.cloud.firestore.GeoPoint;
 import com.google.cloud.firestore.Int32Value;
 import com.google.cloud.firestore.Query;
 import com.google.cloud.firestore.QuerySnapshot;
@@ -63,6 +66,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -793,14 +797,16 @@ public class FirestorePlugin extends BasePlugin {
                         final List<Object> startAfterValues = new ArrayList<>();
                         final List<Object> endBeforeValues = new ArrayList<>();
                         for (final String field : orderings) {
+                            // A leading "-" sets the direction. The row the app sends back has the plain field name.
+                            final String fieldName = field.replaceAll("^-", "");
                             q = q.orderBy(
-                                    field.replaceAll("^-", ""),
+                                    fieldName,
                                     field.startsWith("-") ? Query.Direction.DESCENDING : Query.Direction.ASCENDING);
                             if (startAfter != null) {
-                                startAfterValues.add(startAfter.get(field));
+                                startAfterValues.add(toCursorValue(startAfter.get(fieldName)));
                             }
                             if (endBefore != null) {
-                                endBeforeValues.add(endBefore.get(field));
+                                endBeforeValues.add(toCursorValue(endBefore.get(fieldName)));
                             }
                         }
                         if (PaginationField.NEXT.equals(paginationField) && !CollectionUtils.isEmpty(startAfter)) {
@@ -903,7 +909,7 @@ public class FirestorePlugin extends BasePlugin {
             if (objResult instanceof WriteResult) {
                 WriteResult writeResult = (WriteResult) objResult;
                 Map<String, Object> resultMap = new HashMap<>();
-                resultMap.put("lastUpdateTime", writeResult.getUpdateTime());
+                resultMap.put("lastUpdateTime", toJsonValue(writeResult.getUpdateTime()));
                 return resultMap;
 
             } else if (objResult instanceof DocumentSnapshot) {
@@ -953,7 +959,55 @@ public class FirestorePlugin extends BasePlugin {
                                 objResult.getClass().getName()));
             }
 
-            return toReservedMap(objResult);
+            return toReservedMap(toJsonValue(objResult));
+        }
+
+        /**
+         * Returns a fixed JSON shape for client types, so the result does not depend on the JSON mapper: a
+         * {@link Timestamp} is {@code {seconds, nanos}}, which {@link #toCursorValue} reads back; a {@link GeoPoint} is
+         * {@code {latitude, longitude}}; and a {@link Blob} is a base64 string. Unlike {@link #toReservedMap}, a query
+         * that writes these values back stores a map or a string, not the original type.
+         */
+        private static Object toJsonValue(Object value) {
+            if (value instanceof Timestamp timestamp) {
+                return Map.of("seconds", timestamp.getSeconds(), "nanos", timestamp.getNanos());
+            }
+            if (value instanceof GeoPoint geoPoint) {
+                return Map.of("latitude", geoPoint.getLatitude(), "longitude", geoPoint.getLongitude());
+            }
+            if (value instanceof Blob blob) {
+                return Base64.getEncoder().encodeToString(blob.toBytes());
+            }
+            return value;
+        }
+
+        /**
+         * Turns a {@code {seconds, nanos}} map back into a {@link Timestamp} for {@code startAfter} and
+         * {@code endBefore}. Apps send a row they read back as {@code next} or {@code prev}, so a timestamp in it is
+         * the map that {@link #toJsonValue} returns, and Firestore orders maps after timestamps. Any other value, and a
+         * map that is not a valid timestamp, is returned as is.
+         */
+        private static Object toCursorValue(Object value) {
+            if (!(value instanceof Map<?, ?> map)
+                    || map.size() != 2
+                    || !(isIntegral(map.get("seconds")) && isIntegral(map.get("nanos")))) {
+                return value;
+            }
+            long seconds = ((Number) map.get("seconds")).longValue();
+            long nanos = ((Number) map.get("nanos")).longValue();
+            if (nanos < 0 || nanos > 999_999_999) {
+                return value;
+            }
+            try {
+                return Timestamp.ofTimeSecondsAndNanos(seconds, (int) nanos);
+            } catch (IllegalArgumentException e) {
+                // The seconds are outside the range that Firestore supports.
+                return value;
+            }
+        }
+
+        private static boolean isIntegral(Object value) {
+            return value instanceof Integer || value instanceof Long;
         }
 
         /**

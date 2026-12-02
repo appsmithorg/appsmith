@@ -96,7 +96,7 @@
       }
     ],
     "boolean": true,
-    "bytes": {},
+    "bytes": "YWJjIGRlZg==",
     "date": {
       "nanos": 123000000,
       "seconds": 1709214330
@@ -159,7 +159,14 @@
   },
   "paginateByTimestamp": {
     "firstPageIds": ["p1", "p2"],
-    "secondPage": []
+    "pageAfterInvalidTimestamp": [],
+    "pageBeforeThirdRow": ["p1", "p2"],
+    "secondPage": ["p3", "p4"]
+  },
+  "paginateByTimestampDescending": {
+    "firstPageIds": ["p4", "p3"],
+    "pageBeforeSecondRow": ["p4", "p3"],
+    "secondPage": ["p2", "p1"]
   },
   "setDocument": {
     "lastUpdateTime": {
