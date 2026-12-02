@@ -42,10 +42,17 @@ import java.util.Set;
  *     every address through {@link #resolveAllIfAllowed(String)}, installed as the AWS SDK
  *     Apache HTTP client's DNS resolver. The operator's configured proxy host is resolved
  *     without the check.</li>
+ *     <li>The Mongo datasource plugin: a create-time check of every host named by the endpoints
+ *     or the connection string, and of every host the driver reads from the connection string,
+ *     through {@link #assertHostAllowed(String)}, and a connect-time check of every server
+ *     address through {@link #resolveAllIfAllowed(String)}, installed as the driver's
+ *     {@code InetAddressResolver}. The plugin skips these checks when
+ *     {@code APPSMITH_DISABLE_SSRF_FILTER} or {@code APPSMITH_DISABLE_MONGODB_SSRF_FILTER} is
+ *     {@code true}.</li>
  * </ul>
  *
  * <p>Not applied to the JDBC plugins (Postgres, MySQL, MSSQL, Oracle, Redshift, Snowflake,
- * Databricks), Mongo, or ArangoDB. Several of those support SSH tunneling, where the
+ * Databricks) or ArangoDB. Several of those support SSH tunneling, where the
  * user-entered host is resolved on the SSH server rather than in the Java process — a
  * literal/IP check here would false-positive any datasource tunneling to loopback or an
  * RFC1918 address on the far side of the tunnel. Closing those gaps needs per-plugin design,
@@ -195,6 +202,15 @@ public final class RestrictedHostFilter {
     private static boolean computeSsrfFilterDisabled() {
         return "true".equalsIgnoreCase(System.getenv("APPSMITH_DISABLE_SSRF_FILTER"))
                 || "true".equalsIgnoreCase(System.getProperty("appsmith.test.bypass.ssrf"));
+    }
+
+    /**
+     * True when the restricted host policy is off for every plugin: {@code APPSMITH_DISABLE_SSRF_FILTER}
+     * was {@code true} at startup, or a test turned the policy off. A plugin that refuses a destination
+     * without one of this class's checks consults this, so the switch also lifts that refusal.
+     */
+    public static boolean isSsrfFilterDisabled() {
+        return ssrfFilterDisabled;
     }
 
     /** Visible for testing only. Pairs with the {@code APPSMITH_DISABLE_SSRF_FILTER} env var. */
@@ -635,9 +651,9 @@ public final class RestrictedHostFilter {
     }
 
     /**
-     * Connection-time DNS resolution for HTTP clients that take a resolver, such as the Apache
-     * HTTP client of the AWS SDK. Resolves {@code host} once and returns every address it
-     * resolves to, so the client can still fail over between them, when the policy of
+     * Connection-time DNS resolution for clients that take a resolver, such as the Apache HTTP
+     * client of the AWS SDK and the Mongo driver. Resolves {@code host} once and returns every
+     * address it resolves to, so the client can still fail over between them, when the policy of
      * {@link #firstAllowedResolvedAddress(String, InetAddress[])} allows the host and all of its
      * addresses. Honors the {@code APPSMITH_DISABLE_SSRF_FILTER} kill-switch and the test
      * allowlist the same way.

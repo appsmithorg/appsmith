@@ -36,6 +36,9 @@ Quickly set up Appsmith to explore product functionality using Heroku.
       - `APPSMITH_RECAPTCHA_SITE_KEY`: Google reCAPTCHA v3 site key, it is required if you wish to enable protection against spam/abusive users. Read more at: https://developers.google.com/recaptcha/docs/v3
       - `APPSMITH_RECAPTCHA_SECRET_KEY`: Google reCAPTCHA v3 verification secret key, it is required if you wish to enable spam protection in your backend server.
       - `APPSMITH_RECAPTCHA_ENABLED`: Boolean config to enable or disable Google reCAPTCHA v3 verification feature. If set to true, both site key and secret key should be provided.
+    - Restricted host policy (on by default; API requests and the datasource types it covers may not reach internal addresses such as loopback, link-local and cloud-metadata addresses):
+      - `APPSMITH_DISABLE_SSRF_FILTER`: Set this value to true to turn the policy off everywhere it applies (value should be `true/false` only)
+      - `APPSMITH_DISABLE_MONGODB_SSRF_FILTER`: Set this value to true to turn the policy off for MongoDB datasources only, for example to query the instance's own MongoDB. MongoDB datasources can then connect to any address the server can reach (value should be `true/false` only)
     - Intercom:
       - `APPSMITH_DISABLE_PYLON`: Set this value to true to disable the Pylon chat widget (value should be `true/false` only)
 
