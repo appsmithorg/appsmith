@@ -252,6 +252,21 @@ tests:
           count: 1
           any: true
 
+  - it: should remove every trailing slash from the community repo, as the operator does
+    set:
+      mongodb.enabled: false
+      mongodbCommunity.enabled: true
+      mongodbOperator.enabled: true
+      mongodbOperator.community.mongodb.repo: quay.io/mongodb//
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers
+          content:
+            name: mongo-init-container
+            image: "quay.io/mongodb/mongodb-community-server:8.0.20-ubi8"
+          count: 1
+          any: true
+
   - it: should ignore mongodbOperator.mongodb.repo when the bundled operator sets the community repo
     set:
       mongodb.enabled: false

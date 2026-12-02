@@ -165,7 +165,7 @@ Resolution order:
   2. mongodbOperator.community.mongodb.repo is set: build the reference the way
      the operator builds the mongod image (getMongoDBImage in
      mongodb-kubernetes). The bundled operator subchart always sets this value.
-       - <repo>: mongodbOperator.community.mongodb.repo, trailing "/" removed.
+       - <repo>: mongodbOperator.community.mongodb.repo, trailing slashes removed.
        - <name>: mongodbOperator.community.mongodb.name, default
          "mongodb-community-server".
        - <type>: mongodbOperator.community.mongodb.imageType, default "ubi8".
@@ -184,7 +184,7 @@ Resolution order:
 {{- if ((.Values.initContainer).mongodb).image -}}
 {{- .Values.initContainer.mongodb.image -}}
 {{- else if $community.repo -}}
-{{- $repo := $community.repo | trimSuffix "/" -}}
+{{- $repo := regexReplaceAll "/+$" $community.repo "" -}}
 {{- $name := $community.name | default "mongodb-community-server" -}}
 {{- $type := $community.imageType | default "ubi8" -}}
 {{- if has $repo (list "docker.io/mongodb" "quay.io/mongodb") -}}
