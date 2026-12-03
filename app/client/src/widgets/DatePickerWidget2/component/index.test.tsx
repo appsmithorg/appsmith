@@ -6,7 +6,7 @@ import { lightTheme } from "selectors/themeSelectors";
 import { TimePrecision } from "../constants";
 import DatePickerComponent from "./index";
 
-const mockPopoverStyles = jest.fn(() => null);
+const mockPopoverStyles = jest.fn((props: unknown) => null);
 
 jest.mock("widgets/WidgetUtils", () => ({
   ...jest.requireActual("widgets/WidgetUtils"),
