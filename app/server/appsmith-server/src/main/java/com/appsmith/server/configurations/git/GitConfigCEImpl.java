@@ -18,7 +18,15 @@ public class GitConfigCEImpl implements GitConfigCE {
     public Mono<Boolean> getIsAtomicPushAllowed() {
         return organizationService
                 .getOrganizationConfiguration()
-                .map(organization -> organization.getOrganizationConfiguration().getIsAtomicPushAllowed())
+                .map(organization -> {
+                    if (organization.getOrganizationConfiguration() == null) {
+                        return false;
+                    }
+                    // Unset in stored config, including after anonymous field stripping.
+                    // Reactor map cannot emit null.
+                    return Boolean.TRUE.equals(
+                            organization.getOrganizationConfiguration().getIsAtomicPushAllowed());
+                })
                 .switchIfEmpty(Mono.just(false));
     }
 

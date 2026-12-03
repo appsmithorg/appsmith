@@ -2,7 +2,9 @@ import fsPromises from "fs/promises";
 import * as Constants from "./constants";
 import childProcess from "child_process";
 import fs from "node:fs";
+import path from "node:path";
 import { ConnectionString } from "mongodb-connection-string-url";
+import { readEnvFile } from "./env-file";
 
 export function showHelp() {
   console.log(
@@ -54,10 +56,52 @@ export function parseRedisUrl(redisUrlObject) {
 }
 
 /**
- * Reads the raw APPSMITH_REDIS_URL value, from the environment first and the
- * env file second. Returns null when it is not set.
+ * APPSMITH_REDIS_URL from $TMP/pre-define.json. The entrypoint stores there the
+ * URL it composes from APPSMITH_REDIS_HOST, APPSMITH_REDIS_PORT and
+ * APPSMITH_REDIS_PASSWORD, and run-with-env.sh loads that file over docker.env
+ * before it starts each service. The CLI does not start through run-with-env.sh,
+ * so it reads the file here. Returns null when the file or the value is missing.
+ */
+function readPreDefinedRedisUrl(): string | null {
+  const file = path.join(process.env.TMP || "/tmp/appsmith", "pre-define.json");
+  let content: string;
+
+  try {
+    content = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.error(`Cannot read ${file}. Using the configured Redis URL.`);
+    }
+
+    return null;
+  }
+
+  try {
+    const value = JSON.parse(content)?.APPSMITH_REDIS_URL;
+
+    return typeof value === "string" && value.trim() && value !== "undefined"
+      ? value
+      : null;
+  } catch {
+    // Do not log the parser error. It can quote the file, which holds secrets.
+    console.error(`Cannot parse ${file}. Using the configured Redis URL.`);
+
+    return null;
+  }
+}
+
+/**
+ * Reads the raw APPSMITH_REDIS_URL value that the services use: from
+ * $TMP/pre-define.json first, then the environment, then the env file. Returns
+ * null when it is not set.
  */
 export function readRedisUrlSetting(): string | null {
+  const preDefined = readPreDefinedRedisUrl();
+
+  if (preDefined) {
+    return preDefined;
+  }
+
   const fromEnv = process.env.APPSMITH_REDIS_URL;
 
   if (fromEnv && fromEnv !== "undefined") {
@@ -124,7 +168,15 @@ export function toRedisCliConnection(
     return null;
   }
 
-  const url = new URL(value.includes("://") ? value : `redis://${value}`);
+  let url: URL;
+
+  try {
+    url = new URL(value.includes("://") ? value : `redis://${value}`);
+  } catch {
+    // The URL error carries the input, which can include the password.
+    throw new Error("APPSMITH_REDIS_URL is not a valid URL.");
+  }
+
   const args = ["-h", url.hostname, "-p", url.port || "6379"];
 
   if (url.protocol === "rediss:") {
@@ -153,35 +205,21 @@ export function redisCliEnv(redis: RedisCliConnection): NodeJS.ProcessEnv {
 }
 
 export function getDburl() {
-  let dbUrl = "";
+  for (const name of [
+    "APPSMITH_DB_URL",
+    "APPSMITH_MONGODB_URI",
+    "APPSMITH_MONGO_DB_URI",
+  ]) {
+    const value = process.env[name]?.trim();
 
-  try {
-    const env_array = fs
-      .readFileSync(Constants.ENV_PATH, "utf8")
-      .toString()
-      .split("\n");
-
-    for (const i in env_array) {
-      if (
-        env_array[i].startsWith("APPSMITH_MONGODB_URI") ||
-        env_array[i].startsWith("APPSMITH_DB_URL")
-      ) {
-        dbUrl = env_array[i].substring(env_array[i].indexOf("=") + 1).trim();
-        break; // Break early when the desired line is found
-      }
-    }
-  } catch (err) {
-    console.error("Error reading the environment file:", err);
-  }
-  const dbEnvUrl =
-    process.env.APPSMITH_DB_URL || process.env.APPSMITH_MONGO_DB_URI;
-
-  // Make sure dbEnvUrl takes precedence over dbUrl
-  if (dbEnvUrl && dbEnvUrl !== "undefined") {
-    dbUrl = dbEnvUrl.trim();
+    if (value && value !== "undefined") return value;
   }
 
-  return dbUrl;
+  const configuration = readEnvFile(Constants.ENV_PATH);
+
+  return (
+    configuration.APPSMITH_DB_URL || configuration.APPSMITH_MONGODB_URI || ""
+  );
 }
 
 export async function execCommand(cmd: string[], options?) {

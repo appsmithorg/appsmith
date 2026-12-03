@@ -10,13 +10,13 @@ suite: Keycloak DB driver default
 templates:
   - configMap.yaml
 tests:
-  - name: bundled subchart enabled (defaults) resolves driver to postgresql
+  - it: bundled subchart enabled (defaults) resolves driver to postgresql
     asserts:
       - equal:
           path: data.APPSMITH_KEYCLOAK_DB_DRIVER
           value: postgresql
 
-  - name: external URL with subchart disabled resolves driver to postgresql
+  - it: external URL with subchart disabled resolves driver to postgresql
     set:
       postgresql:
         enabled: false
@@ -27,7 +27,7 @@ tests:
           path: data.APPSMITH_KEYCLOAK_DB_DRIVER
           value: postgresql
 
-  - name: no URL and subchart disabled omits the key (runtime decides)
+  - it: no URL and subchart disabled omits the key (runtime decides)
     set:
       postgresql:
         enabled: false
@@ -35,7 +35,7 @@ tests:
       - notExists:
           path: data.APPSMITH_KEYCLOAK_DB_DRIVER
 
-  - name: explicitly set driver is honored unchanged
+  - it: explicitly set driver is honored unchanged
     set:
       postgresql:
         enabled: false

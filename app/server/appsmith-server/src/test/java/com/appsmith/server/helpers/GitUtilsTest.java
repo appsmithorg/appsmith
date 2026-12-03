@@ -27,6 +27,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class GitUtilsTest {
 
     @Test
+    void should_keepBitbucketWebHostAndProvider_when_usingNewSshHostname() {
+        // Given
+        String[] remotes = {
+            "git@ssh.bitbucket.org:team/repo.git",
+            "ssh://git@ssh.bitbucket.org/team/repo.git",
+            "ssh://git@SSH.BITBUCKET.ORG:2222/team/repo.git"
+        };
+
+        for (String remote : remotes) {
+            // When
+            String browserUrl = GitUtils.convertSshUrlToBrowserSupportedUrl(remote);
+            String provider = GitUtils.getGitProviderName(remote);
+
+            // Then
+            assertThat(browserUrl).isEqualTo("https://bitbucket.org/team/repo");
+            assertThat(provider).isEqualTo("bitbucket");
+        }
+    }
+
+    @Test
     public void convertSshUrlToBrowserSupportedUrl() {
         assertThat(GitUtils.convertSshUrlToBrowserSupportedUrl("git@example.test.net:user/test/tests/testRepo.git"))
                 .isEqualTo("https://example.test.net/user/test/tests/testRepo");
@@ -84,6 +104,16 @@ public class GitUtilsTest {
 
         assertThat(GitUtils.convertSshUrlToBrowserSupportedUrl("ssh://user@domain.com/repopath.git"))
                 .isEqualTo("https://domain.com/repopath");
+
+        // single-character ssh username:
+        assertThat(GitUtils.convertSshUrlToBrowserSupportedUrl("a@example.com:user/repo.git"))
+                .isEqualTo("https://example.com/user/repo");
+        assertThat(GitUtils.convertSshUrlToBrowserSupportedUrl("_@example.com:user/repo.git"))
+                .isEqualTo("https://example.com/user/repo");
+        assertThat(GitUtils.convertSshUrlToBrowserSupportedUrl("ssh://a@example.com/user/repo.git"))
+                .isEqualTo("https://example.com/user/repo");
+        assertThat(GitUtils.convertSshUrlToBrowserSupportedUrl("ssh://u@example.com:2222/user/repo.git"))
+                .isEqualTo("https://example.com/user/repo");
 
         AppsmithException exception = assertThrows(
                 AppsmithException.class,

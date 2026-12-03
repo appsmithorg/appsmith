@@ -20,6 +20,12 @@ import { getAssetUrl } from "ee/utils/airgapHelpers";
 import { WIDGET_TAGS } from "constants/WidgetConstants";
 import { FlexVerticalAlignment } from "layoutSystems/common/utils/constants";
 
+const DEFAULT_IMAGE_URL = `${ASSETS_CDN_URL}/widgets/default.png`;
+
+// Saved apps can still contain the hosted default even when opened in airgap.
+const resolveDefaultImageUrl = (src: string) =>
+  src === DEFAULT_IMAGE_URL ? getAssetUrl(src) : src;
+
 class ImageWidget extends BaseWidget<ImageWidgetProps, WidgetState> {
   constructor(props: ImageWidgetProps) {
     super(props);
@@ -39,7 +45,7 @@ class ImageWidget extends BaseWidget<ImageWidgetProps, WidgetState> {
 
   static getDefaults() {
     return {
-      defaultImage: getAssetUrl(`${ASSETS_CDN_URL}/widgets/default.png`),
+      defaultImage: getAssetUrl(DEFAULT_IMAGE_URL),
       imageShape: "RECTANGLE",
       maxZoomLevel: 1,
       enableRotation: false,
@@ -324,13 +330,13 @@ class ImageWidget extends BaseWidget<ImageWidgetProps, WidgetState> {
       <ImageComponent
         borderRadius={this.props.borderRadius}
         boxShadow={this.props.boxShadow}
-        defaultImageUrl={this.props.defaultImage}
+        defaultImageUrl={resolveDefaultImageUrl(this.props.defaultImage)}
         disableDrag={(disable: boolean) => {
           this.disableDrag(disable);
         }}
         enableDownload={this.props.enableDownload}
         enableRotation={this.props.enableRotation}
-        imageUrl={this.props.image}
+        imageUrl={resolveDefaultImageUrl(this.props.image)}
         isLoading={this.props.isLoading}
         maxZoomLevel={maxZoomLevel}
         objectFit={objectFit}

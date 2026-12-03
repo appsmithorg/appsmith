@@ -23,6 +23,11 @@ import {
 } from "./governance/store.js";
 import { RedisSessionRelay } from "./session/relay.js";
 import { RedisSessionStore, type McpSessionStore } from "./session/store.js";
+import {
+  connectStartupClients,
+  connectWithRetry,
+  redactUrlCredentials,
+} from "./startup.js";
 
 const port = Number(process.env.APPSMITH_MCP_PORT ?? 8092);
 const apiBaseUrl = apiBaseUrlFromEnv(
@@ -139,7 +144,9 @@ function shutdown(signal: string) {
 
   httpServer.close((error) => {
     if (error) {
-      process.stderr.write(`Appsmith MCP shutdown failed: ${error.message}\n`);
+      process.stderr.write(
+        `Appsmith MCP shutdown failed: ${redactUrlCredentials(error.message)}\n`,
+      );
       finish(1);
 
       return;
@@ -149,41 +156,12 @@ function shutdown(signal: string) {
   });
 }
 
-// How long a startup connection to Redis may take before the process gives up and exits (see main()).
-const STARTUP_CONNECT_TIMEOUT_MS = 30_000;
-
-async function withStartupTimeout<T>(
-  work: Promise<T>,
-  label: string,
-): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(
-        new Error(
-          `${label} did not connect within ${STARTUP_CONNECT_TIMEOUT_MS} ms (APPSMITH_REDIS_URL unreachable?)`,
-        ),
-      );
-    }, STARTUP_CONNECT_TIMEOUT_MS);
-  });
-
-  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
-}
-
 async function main(): Promise<void> {
-  // Governance is available only when Mongo AND Redis are configured. If configured but unreachable we fail loudly
-  // (supervisord restarts) rather than silently degrade — governed/destructive safety must not vanish unnoticed.
-  const store = createGovernanceStoreFromEnv();
-  let governance: McpGovernanceCoordinator | undefined;
+  // Governance is available only when Mongo AND Redis are configured. If they are configured but unreachable, MCP
+  // does not start without them: governed and destructive safety must not vanish unnoticed. It retries instead.
+  const governanceConfigured = createGovernanceStoreFromEnv() !== undefined;
 
-  if (store) {
-    // Bounded like the session connects below: node-redis retries an unreachable server forever, and this await
-    // runs first, so without a timeout a pod could sit here indefinitely without ever listening.
-    await withStartupTimeout(store.connect(), "governance store");
-    governanceStore = store;
-    governance = new McpGovernanceCoordinator(store);
-    process.stderr.write("Appsmith MCP governance store connected\n");
-  } else {
+  if (!governanceConfigured) {
     process.stderr.write(
       "Appsmith MCP governance disabled (APPSMITH_DB_URL/APPSMITH_MONGODB_URI + APPSMITH_REDIS_URL not set); " +
         "governed and destructive tools will not be registered\n",
@@ -193,38 +171,53 @@ async function main(): Promise<void> {
   // Sessions ALWAYS live in the Redis that APPSMITH_REDIS_URL names — the one every Appsmith deployment already
   // requires for the server's own web sessions — so any replica can serve any session and elicitation answers
   // reach the pod that asked (see README "Running more than one replica"). There is no in-process mode: Appsmith
-  // itself does not run without Redis, so a missing or unusable URL fails startup loudly (supervisord restarts)
-  // rather than silently reproducing the multi-replica 404s.
+  // itself does not run without Redis. A missing or unusable URL cannot heal, so it throws here, before any
+  // connection attempt: the process exits within supervisord's `startsecs`, and supervisord stops it after
+  // `startretries` instead of restarting it forever.
   const redisUrl = requiredRedisUrlFromEnv(process.env.APPSMITH_REDIS_URL);
-  const redis = createRedisClientFromUrl(redisUrl);
 
-  if (!redis) {
+  if (!createRedisClientFromUrl(redisUrl)) {
     throw new Error(
       "APPSMITH_REDIS_URL must be a redis://, rediss://, or redis-cluster:// URL for Appsmith MCP sessions",
     );
   }
 
-  // A runtime socket error with no listener would throw out of the event loop and exit the process; node-redis
-  // reconnects on its own, so log and keep serving (requests fail individually while it is down).
-  redis.on("error", (error) => {
-    process.stderr.write(
-      `Appsmith MCP session Redis error: ${error.message}\n`,
-    );
-  });
-  // node-redis retries an unreachable server forever, so a bare connect() would leave the process alive but
-  // never listening. Bound the startup connects: on timeout main() rejects, the process exits 1, and supervisord
-  // restarts it (visible in logs) instead of a silent hang.
-  await withStartupTimeout(redis.connect(), "session Redis");
+  // An unreachable or unresolvable host can heal (DNS, network, a backend that starts later), so retry in the
+  // process with backoff. See startup.ts for why exiting here would restart MCP every 30 seconds forever.
+  const log = (line: string) => process.stderr.write(line);
+  const connections = await connectWithRetry(
+    async () =>
+      connectStartupClients({
+        governanceConfigured,
+        // The env does not change after the check above, so this returns a store again, and logs nothing.
+        createStore: createGovernanceStoreFromEnv,
+        // The URL was checked above, so this returns a client.
+        createRedis: () =>
+          createRedisClientFromUrl(redisUrl) as RedisConnection,
+        createRelay: (redis) => new RedisSessionRelay(redis),
+        log,
+      }),
+    { log, isStopping: () => shuttingDown },
+  );
+
+  // Shutdown started while waiting to retry. shutdown() exits the process.
+  if (!connections) return;
+
+  const { redis, relay, store } = connections;
+  let governance: McpGovernanceCoordinator | undefined;
+
+  if (store) {
+    governanceStore = store;
+    governance = new McpGovernanceCoordinator(store);
+    process.stderr.write("Appsmith MCP governance store connected\n");
+  }
+
   sessionRedis = redis;
+  sessionRelay = relay;
   const sessionStore: McpSessionStore = new RedisSessionStore(redis);
 
-  sessionRelay = new RedisSessionRelay(redis);
-  // Open the relay's subscriber connection AND subscribe the pod channel NOW (RedisSessionRelay.connect), so an
-  // unreachable Redis or an ACL that forbids SUBSCRIBE fails startup loudly instead of leaving a live pod that
-  // answers 503 forever while Kubernetes — whose probes watch the backend — keeps it in rotation.
-  await withStartupTimeout(sessionRelay.connect(), "session relay subscriber");
   process.stderr.write(
-    `Appsmith MCP sessions shared through Redis (pod id ${sessionRelay.podId})\n`,
+    `Appsmith MCP sessions shared through Redis (pod id ${relay.podId})\n`,
   );
 
   httpServer = createMcpHttpServer(apiBaseUrl, undefined, {
@@ -244,6 +237,14 @@ async function main(): Promise<void> {
   httpServer.listen(port, "127.0.0.1", () => {
     process.stderr.write(`Appsmith MCP listening on 127.0.0.1:${port}\n`);
   });
+  // This process runs even when MCP is off, so an empty secret is not always an error. Log the state once, and never
+  // the value, so support can tell "secret missing" from "secret mismatch".
+  process.stderr.write(
+    process.env.APPSMITH_MCP_INTERNAL_SECRET
+      ? "Appsmith MCP internal secret: set\n"
+      : "Appsmith MCP internal secret: not set. This is expected while MCP Server is off in Admin Settings." +
+          " When it is on, the backend refuses every MCP call until the secret is set; check the backend log.\n",
+  );
 }
 
 // A truly uncaught exception leaves the process in an undefined state — exit so supervisord restarts it cleanly.
@@ -262,7 +263,9 @@ process.once("SIGINT", () => shutdown("SIGINT"));
 process.once("SIGTERM", () => shutdown("SIGTERM"));
 
 main().catch((error) => {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = redactUrlCredentials(
+    error instanceof Error ? error.message : String(error),
+  );
 
   process.stderr.write(`Appsmith MCP failed to start: ${message}\n`);
   process.exit(1);

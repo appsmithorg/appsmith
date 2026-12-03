@@ -66,13 +66,24 @@ APPSMITH_MONGODB_PASSWORD=$DB_PASSWORD
 APPSMITH_REDIS_URL=redis://:$REDIS_PASSWORD@127.0.0.1:6379
 APPSMITH_REDIS_PASSWORD=$REDIS_PASSWORD
 
+# Instead of supplying a full APPSMITH_REDIS_URL, you can point Appsmith at an
+# external Redis using its discrete connection components. This is convenient when
+# the values come from a secret store such as AWS Secrets Manager (ElastiCache),
+# which exposes host/port/password separately. When APPSMITH_REDIS_URL is not set
+# but APPSMITH_REDIS_HOST is, the entrypoint composes the URL from these values:
+#   APPSMITH_REDIS_HOST=master.redis-prd-appsmith.lbfmiu.euc1.cache.amazonaws.com
+#   APPSMITH_REDIS_PORT=6379          # optional, defaults to 6379
+#   APPSMITH_REDIS_PASSWORD=<password> # optional; omit for a passwordless Redis
+#   APPSMITH_REDIS_TLS=true           # optional; set to use the rediss:// (TLS) scheme
+# Set these as container environment variables. The generated APPSMITH_REDIS_URL and
+# APPSMITH_REDIS_PASSWORD above are defaults for the embedded Redis and are ignored when
+# APPSMITH_REDIS_HOST is set. An APPSMITH_REDIS_URL supplied as container environment
+# variable always takes precedence over these.
+
 APPSMITH_ENCRYPTION_PASSWORD=$ENCRYPTION_PASSWORD
 APPSMITH_ENCRYPTION_SALT=$ENCRYPTION_SALT
 
 APPSMITH_CUSTOM_DOMAIN=
-
-# Java command line arguments, as space-delimited string. Ex: "-Xms800M -Xmx800M"
-APPSMITH_JAVA_ARGS=
 
 # APPSMITH_PLUGIN_MAX_RESPONSE_SIZE_MB=5
 # MAX PAYLOAD SIZE
@@ -83,9 +94,19 @@ APPSMITH_JAVA_ARGS=
 # Default value, if commented or not set, is "'self'", which allows framing only by the Appsmith
 # instance itself (same origin) and blocks all cross-origin framing. Use "'none'" to block framing
 # entirely, or "*" to allow any origin (not recommended: exposes published apps to clickjacking).
+# Each address is a CSP frame-ancestors source: a host with an optional scheme, wildcard label, port,
+# and path, or a scheme such as "https:". A value with any other content is ignored, and "'self'" applies.
 # https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Security-Policy/frame-ancestors
 #APPSMITH_ALLOWED_FRAME_ANCESTORS=
 
 APPSMITH_DISABLE_IFRAME_WIDGET_SANDBOX=false
+
+# Comma-separated MongoDB collection names to omit from appsmithctl backup,
+# including scheduled backups. Names are case-sensitive.
+# A name may be the collection (auditLog) or database.collection (appsmith.auditLog).
+# database.collection is used only when that database is the one in APPSMITH_DB_URL.
+# APPSMITH_DB_URL must include the database name, for example /appsmith.
+# Appsmith does not run without it.
+#APPSMITH_BACKUP_EXCLUDE_COLLECTIONS=
 
 EOF

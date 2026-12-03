@@ -34,6 +34,7 @@ import reactor.core.scheduler.Schedulers;
 import java.security.PrivateKey;
 import java.sql.*;
 import java.util.*;
+import java.util.regex.Pattern;
 
 import static com.appsmith.external.constants.Authentication.DB_AUTH;
 import static com.appsmith.external.constants.Authentication.SNOWFLAKE_KEY_PAIR_AUTH;
@@ -55,6 +56,21 @@ public class SnowflakePlugin extends BasePlugin {
     private static final String SNOWFLAKE_DB_LOGIN_TIMEOUT_PROPERTY_KEY = "loginTimeout";
 
     private static final int SNOWFLAKE_DB_LOGIN_TIMEOUT_VALUE_SEC = 15;
+
+    /**
+     * Driver connection property for client-side file transfer. The plugin always turns it off. Database-user
+     * connections pass it to the driver as a connection property, which the driver applies after URL parameters.
+     * Key-pair connections set it on {@code SnowflakeBasicDataSource}, because the pool ignores connection properties
+     * when it receives a data source.
+     */
+    private static final String ENABLE_PUT_GET_PROPERTY_KEY = "enablePutGet";
+
+    /**
+     * A Snowflake account identifier: letters, digits, periods, hyphens and underscores. This covers organization
+     * account names, account locators with region and cloud, and privatelink names. The identifier becomes the host
+     * of the JDBC URL.
+     */
+    private static final Pattern ACCOUNT_IDENTIFIER_PATTERN = Pattern.compile("[A-Za-z0-9._-]+");
 
     public SnowflakePlugin(PluginWrapper wrapper) {
         super(wrapper);
@@ -163,6 +179,7 @@ public class SnowflakePlugin extends BasePlugin {
                                 String jdbcUrl = getJDBCUrl(datasourceConfiguration);
                                 config.setJdbcUrl(jdbcUrl);
 
+                                properties.setProperty(ENABLE_PUT_GET_PROPERTY_KEY, "false");
                                 config.setDataSourceProperties(properties);
 
                                 // Now create the connection pool from the configuration
@@ -244,6 +261,8 @@ public class SnowflakePlugin extends BasePlugin {
 
             if (StringUtils.isEmpty(datasourceConfiguration.getUrl())) {
                 invalids.add(SnowflakeErrorMessages.DS_MISSING_ENDPOINT_ERROR_MSG);
+            } else if (!isValidAccountIdentifier(datasourceConfiguration.getUrl())) {
+                invalids.add(SnowflakeErrorMessages.DS_INVALID_ACCOUNT_NAME_ERROR_MSG);
             }
 
             if (datasourceConfiguration.getProperties() != null
@@ -488,6 +507,7 @@ public class SnowflakePlugin extends BasePlugin {
                         ds.setPrivateKey(privateKey);
                         ds.setUser(keyPairAuthConfig.getUsername());
                         ds.setUrl(jdbcUrl);
+                        ds.setEnablePutGet(false);
                         ds.setWarehouse(String.valueOf(
                                 datasourceConfiguration.getProperties().get(0).getValue()));
                         ds.setDatabaseName(String.valueOf(
@@ -556,9 +576,19 @@ public class SnowflakePlugin extends BasePlugin {
         }
 
         private String getJDBCUrl(DatasourceConfiguration dsConfig) {
+            if (!isValidAccountIdentifier(dsConfig.getUrl())) {
+                throw new AppsmithPluginException(
+                        AppsmithPluginError.PLUGIN_DATASOURCE_ARGUMENT_ERROR,
+                        SnowflakeErrorMessages.DS_INVALID_ACCOUNT_NAME_ERROR_MSG);
+            }
             StringBuilder urlBuilder =
                     new StringBuilder("jdbc:snowflake://" + dsConfig.getUrl() + ".snowflakecomputing.com?");
             return urlBuilder.toString();
+        }
+
+        private static boolean isValidAccountIdentifier(String accountName) {
+            return accountName != null
+                    && ACCOUNT_IDENTIFIER_PATTERN.matcher(accountName).matches();
         }
 
         private String getAuthenticationType(AuthenticationDTO authentication) {
