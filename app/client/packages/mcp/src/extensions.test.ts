@@ -1426,11 +1426,13 @@ describe("edition extension seam", () => {
           });
 
           try {
-            // When it is confirmed without a branch
+            // When it is confirmed with a branch the gate never checks
             const prepared = await prepare(client);
-            const confirmed = await confirm(client, prepared.confirmationId);
+            const confirmed = await confirm(client, prepared.confirmationId, {
+              branch: "unchecked",
+            });
 
-            // Then it runs, the host never reads an application, and there is no git warning
+            // Then it runs without that branch, the host never reads an application, and there is no git warning
             expect(confirmed).toEqual({ removed: ["a", "b"] });
             expect(edition.executed).toEqual([
               { rows: ["a", "b"], branch: undefined, revision: "r1" },

@@ -10866,7 +10866,8 @@ export function buildMcpServer(
         // target.revision as the expected revision and a page changed during the prompt is refused.
         try {
           return await operation.execute(parsed.data, {
-            branch,
+            // Only a branch the gate checked reaches execute.
+            branch: approvedTarget.applicationId === null ? undefined : branch,
             target: approvedTarget,
             gitWarning,
           });
