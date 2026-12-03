@@ -6,6 +6,7 @@ import com.appsmith.external.dtos.GitStatusDTO;
 import com.appsmith.external.dtos.MergeStatusDTO;
 import com.appsmith.external.git.dtos.FetchRemoteDTO;
 import com.appsmith.git.dto.CommitDTO;
+import com.appsmith.git.dto.GitCommitResult;
 import com.appsmith.server.constants.ArtifactType;
 import com.appsmith.server.domains.Artifact;
 import com.appsmith.server.domains.GitArtifactMetadata;
@@ -98,7 +99,7 @@ public interface GitHandlingServiceCE {
     Mono<Boolean> prepareChangesToBeCommitted(
             ArtifactJsonTransformationDTO jsonTransformationDTO, ArtifactExchangeJson artifactExchangeJson);
 
-    Mono<Tuple2<? extends Artifact, String>> commitArtifact(
+    Mono<Tuple2<? extends Artifact, GitCommitResult>> commitArtifact(
             Artifact branchedArtifact, CommitDTO commitDTO, ArtifactJsonTransformationDTO jsonTransformationDTO);
 
     Mono<String> fetchRemoteReferences(

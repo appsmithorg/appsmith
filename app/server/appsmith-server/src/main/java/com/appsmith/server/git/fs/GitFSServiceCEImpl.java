@@ -13,6 +13,7 @@ import com.appsmith.external.git.handler.FSGitHandler;
 import com.appsmith.git.configurations.GitServiceConfig;
 import com.appsmith.git.constants.CommonConstants;
 import com.appsmith.git.dto.CommitDTO;
+import com.appsmith.git.dto.GitCommitResult;
 import com.appsmith.server.constants.ArtifactType;
 import com.appsmith.server.domains.Artifact;
 import com.appsmith.server.domains.GitArtifactMetadata;
@@ -501,7 +502,7 @@ public class GitFSServiceCEImpl implements GitHandlingServiceCE {
     }
 
     @Override
-    public Mono<Tuple2<? extends Artifact, String>> commitArtifact(
+    public Mono<Tuple2<? extends Artifact, GitCommitResult>> commitArtifact(
             Artifact branchedArtifact, CommitDTO commitDTO, ArtifactJsonTransformationDTO jsonTransformationDTO) {
         String workspaceId = jsonTransformationDTO.getWorkspaceId();
         String baseArtifactId = jsonTransformationDTO.getBaseArtifactId();
@@ -514,7 +515,7 @@ public class GitFSServiceCEImpl implements GitHandlingServiceCE {
         StringBuilder result = new StringBuilder();
         result.append("Commit Result : ");
 
-        Mono<String> gitCommitMono = fsGitHandler
+        Mono<GitCommitResult> gitCommitMono = fsGitHandler
                 .commitArtifact(
                         repoSuffix,
                         commitDTO.getMessage(),
@@ -522,9 +523,10 @@ public class GitFSServiceCEImpl implements GitHandlingServiceCE {
                         commitDTO.getAuthor().getEmail(),
                         true,
                         false)
+                .map(GitCommitResult::created)
                 .onErrorResume(error -> {
                     if (error instanceof EmptyCommitException) {
-                        return Mono.just(EMPTY_COMMIT_ERROR_MESSAGE);
+                        return Mono.just(GitCommitResult.empty(EMPTY_COMMIT_ERROR_MESSAGE));
                     }
 
                     return Mono.error(error);
@@ -532,14 +534,15 @@ public class GitFSServiceCEImpl implements GitHandlingServiceCE {
 
         return Mono.zip(gitCommitMono, gitArtifactHelper.getArtifactById(branchedArtifact.getId(), null))
                 .flatMap(tuple -> {
-                    String commitStatus = tuple.getT1();
-                    result.append(commitStatus);
+                    GitCommitResult commitResult = tuple.getT1();
+                    result.append(commitResult.message());
 
                     result.append(".\nPush Result : ");
                     return Mono.zip(
                             Mono.just(tuple.getT2()),
                             pushArtifact(tuple.getT2())
-                                    .map(pushResult -> result.append(pushResult).toString()));
+                                    .map(pushResult -> commitResult.withMessage(
+                                            result.append(pushResult).toString())));
                 });
     }
 

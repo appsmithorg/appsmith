@@ -15,6 +15,7 @@ import com.appsmith.external.models.BaseDomain;
 import com.appsmith.external.models.Datasource;
 import com.appsmith.external.models.DatasourceStorage;
 import com.appsmith.git.dto.CommitDTO;
+import com.appsmith.git.dto.GitCommitResult;
 import com.appsmith.git.dto.GitUser;
 import com.appsmith.server.acl.AclPermission;
 import com.appsmith.server.constants.ArtifactType;
@@ -1638,11 +1639,12 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
                             });
                 })
                 .flatMap(tuple2 -> {
+                    GitCommitResult commitResult = tuple2.getT2();
                     return Mono.zip(
-                            Mono.just(tuple2.getT2()), gitArtifactHelper.publishArtifactPostCommit(tuple2.getT1()));
+                            Mono.just(commitResult), gitArtifactHelper.publishArtifactPostCommit(tuple2.getT1()));
                 })
                 .flatMap(tuple -> {
-                    String status = tuple.getT1();
+                    GitCommitResult commitResult = tuple.getT1();
                     Artifact artifactFromBranch = tuple.getT2();
                     Mono<Boolean> releaseFileLockMono = gitRedisUtils.releaseFileLock(
                             artifactType,
@@ -1659,8 +1661,11 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
                                     "",
                                     "",
                                     artifactFromBranch.getGitArtifactMetadata().getIsRepoPrivate(),
-                                    isSystemGenerated))
-                            .thenReturn(status)
+                                    isSystemGenerated,
+                                    null,
+                                    artifactFromBranch.getGitArtifactMetadata().getRefName(),
+                                    commitResult.created()))
+                            .thenReturn(commitResult.message())
                             .name(OPS_COMMIT)
                             .tap(Micrometer.observation(observationRegistry));
                 })
