@@ -726,9 +726,16 @@ describe("edition extension seam", () => {
       interface Edition {
         // The table's live revision. A test changes it to simulate an edit by someone else.
         revision: string;
-        executed: { rows: string[]; branch: unknown; revision: string }[];
+        executed: {
+          rows: string[];
+          branch: unknown;
+          revision: string;
+          gitWarning?: unknown;
+        }[];
         planThrows?: boolean;
         executeThrows?: boolean;
+        // Plans a target outside any application (applicationId null), such as an EE workflow.
+        noApplication?: boolean;
       }
 
       interface Spec {
@@ -775,7 +782,9 @@ describe("edition extension seam", () => {
             return {
               ok: true,
               target: {
-                applicationId: spec.applicationId,
+                applicationId: edition.noApplication
+                  ? null
+                  : spec.applicationId,
                 entityKey: `table:${spec.applicationId}`,
                 revision: edition.revision,
                 digest: [...spec.rows].sort().join(","),
@@ -787,7 +796,11 @@ describe("edition extension seam", () => {
           },
           execute: async (
             spec: Spec,
-            context: { branch: unknown; target: { revision: string } },
+            context: {
+              branch: unknown;
+              gitWarning: unknown;
+              target: { revision: string };
+            },
           ) => {
             if (edition.executeThrows) throw new Error("disk full");
 
@@ -802,6 +815,9 @@ describe("edition extension seam", () => {
               rows: spec.rows,
               branch: context.branch,
               revision: context.target.revision,
+              ...(context.gitWarning === undefined
+                ? {}
+                : { gitWarning: context.gitWarning }),
             });
 
             return host.result({ removed: spec.rows });
@@ -847,6 +863,8 @@ describe("edition extension seam", () => {
           governance?: boolean;
           gitBranch?: string;
           extensionGates?: Record<string, boolean>;
+          // Counts the host's application reads, which the git branch gate makes.
+          applicationReads?: { count: number };
         } = {},
       ) {
         let app: IsolatedApp | undefined;
@@ -863,13 +881,16 @@ describe("edition extension seam", () => {
 
         const store = new MemoryStore();
         const api = {
-          getApplication: async () =>
-            options.gitBranch === undefined
+          getApplication: async () => {
+            if (options.applicationReads) options.applicationReads.count += 1;
+
+            return options.gitBranch === undefined
               ? { id: "app1" }
               : {
                   id: "app1",
                   gitApplicationMetadata: { branchName: options.gitBranch },
-                },
+                };
+          },
         };
         const build = (actorId = "user@appsmith.com") =>
           app!.buildMcpServer(api, {
@@ -1380,8 +1401,41 @@ describe("edition extension seam", () => {
               }),
             ).toEqual({ removed: ["a", "b"] });
             expect(edition.executed).toEqual([
-              { rows: ["a", "b"], branch: "main", revision: "r1" },
+              {
+                rows: ["a", "b"],
+                branch: "main",
+                revision: "r1",
+                gitWarning: expect.stringContaining("connected to git"),
+              },
             ]);
+          } finally {
+            await client.close();
+          }
+        });
+
+        it("skips the git branch gate for a target outside any application", async () => {
+          // Given an operation whose target has no application, on a host whose applications are git-connected
+          const edition = { ...newEdition(), noApplication: true };
+          const applicationReads = { count: 0 };
+
+          mockPair(edition);
+
+          const { client } = await governedClient({
+            gitBranch: "main",
+            applicationReads,
+          });
+
+          try {
+            // When it is confirmed without a branch
+            const prepared = await prepare(client);
+            const confirmed = await confirm(client, prepared.confirmationId);
+
+            // Then it runs, the host never reads an application, and there is no git warning
+            expect(confirmed).toEqual({ removed: ["a", "b"] });
+            expect(edition.executed).toEqual([
+              { rows: ["a", "b"], branch: undefined, revision: "r1" },
+            ]);
+            expect(applicationReads.count).toBe(0);
           } finally {
             await client.close();
           }

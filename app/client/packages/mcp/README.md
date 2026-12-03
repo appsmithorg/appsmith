@@ -467,6 +467,9 @@ files. Checklist:
    - Annotate the prepare tool as a non-destructive write and the confirm tool `destructiveHint: true` (not
      read-only).
    - In `execute`, write through `ctx.governance.execute` with `expectedRevision: target.revision`.
+   - Set `target.applicationId` to the application the operation changes, so confirm runs the git branch gate.
+     Set it to `null` only for a target that belongs to no application, such as an EE workflow. Confirm then skips
+     the gate and ignores `branch`.
 
    **Labelling rule for reviewers:** any tool that triggers, runs or publishes a workflow, or has any other external
    side effect, must be annotated `destructiveHint: true`, so it must be a governed pair. Annotations are not access
