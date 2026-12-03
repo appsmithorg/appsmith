@@ -219,6 +219,119 @@ describe("RedisSessionRelay hardening", () => {
     expect(server.subscribers.size).toBe(0);
   });
 
+  it("close() closes a subscriber whose connect() has not finished, so a retried startup leaks none", async () => {
+    const server = new FakeRedisServer();
+    const client = server.client();
+    const subscriber = client.duplicate();
+
+    // An unreachable Redis: node-redis keeps retrying, so connect() never settles.
+    jest
+      .spyOn(subscriber, "connect")
+      .mockReturnValue(new Promise<void>(() => {}));
+    jest.spyOn(client, "duplicate").mockReturnValue(subscriber);
+
+    const relay = new RedisSessionRelay(client, "pod-a", () => {});
+
+    void relay.connect();
+    await relay.close();
+
+    expect(subscriber.closed).toBe(true);
+  });
+
+  it("closes the subscriber when its connect() fails", async () => {
+    const server = new FakeRedisServer();
+    const client = server.client();
+    const subscriber = client.duplicate();
+
+    subscriber.connectError = new Error("getaddrinfo ENOTFOUND redis-host");
+    jest.spyOn(client, "duplicate").mockReturnValue(subscriber);
+
+    const relay = new RedisSessionRelay(client, "pod-a", () => {});
+
+    await expect(relay.connect()).rejects.toThrow("ENOTFOUND");
+    expect(subscriber.closed).toBe(true);
+  });
+
+  it("connect() fails and drops the subscriber when abandon() runs while it is still connecting", async () => {
+    const server = new FakeRedisServer();
+    const client = server.client();
+    const subscriber = client.duplicate();
+    let finishConnect: () => void = () => {};
+
+    jest.spyOn(subscriber, "connect").mockReturnValue(
+      new Promise<void>((resolve) => {
+        finishConnect = resolve;
+      }),
+    );
+    jest.spyOn(client, "duplicate").mockReturnValue(subscriber);
+
+    const relay = new RedisSessionRelay(client, "pod-a", () => {});
+    const connecting = relay.connect();
+
+    await relay.abandon();
+    finishConnect();
+
+    await expect(connecting).rejects.toThrow(
+      "session relay closed while connecting",
+    );
+    expect(subscriber.closed).toBe(true);
+    expect(server.subscribers.get(relayChannel("pod-a"))?.size ?? 0).toBe(0);
+  });
+
+  it("abandon() destroys a connected subscriber without waiting for close()", async () => {
+    const server = new FakeRedisServer();
+    const client = server.client();
+    const subscriber = client.duplicate();
+    // FakeRedisClient has no destroy(). Give this one a spy, so the test can tell destroy() from close().
+    const destroy = jest.fn();
+    const close = jest.spyOn(subscriber, "close");
+
+    Object.assign(subscriber, { destroy });
+    jest.spyOn(client, "duplicate").mockReturnValue(subscriber);
+
+    const relay = new RedisSessionRelay(client, "pod-a", () => {});
+
+    await relay.connect();
+    await relay.abandon();
+
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("keeps the subscriber's errors quiet while connecting, and remembers the last one", async () => {
+    const server = new FakeRedisServer();
+    const client = server.client();
+    const subscriber = client.duplicate();
+    const lines: string[] = [];
+    let finishConnect: () => void = () => {};
+
+    jest.spyOn(subscriber, "connect").mockReturnValue(
+      new Promise<void>((resolve) => {
+        finishConnect = resolve;
+      }),
+    );
+    jest.spyOn(client, "duplicate").mockReturnValue(subscriber);
+
+    const relay = new RedisSessionRelay(client, "pod-a", (line) =>
+      lines.push(line),
+    );
+    const connecting = relay.connect();
+
+    subscriber.emitError(new Error("connect ECONNREFUSED 10.0.0.1:6379"));
+    subscriber.emitError(new Error("bad redis://u:hunter2@10.0.0.1"));
+
+    expect(lines).toEqual([]);
+    expect(relay.lastError()).toBe("bad redis://***@10.0.0.1");
+
+    finishConnect();
+    await connecting;
+    subscriber.emitError(new Error("socket reset"));
+
+    expect(lines).toEqual([
+      "Appsmith MCP session relay subscriber error: socket reset\n",
+    ]);
+  });
+
   it("subscribes at connect() time and only starts delivering once start() installs the handler", async () => {
     const server = new FakeRedisServer();
     const relay = new RedisSessionRelay(server.client(), "pod-a", () => {});
