@@ -453,7 +453,6 @@
     "prismjs": "1.30.0",
     "undici": "^6.29.1",
     "formidable": "2.1.3",
-    "brace-expansion": "^1.1.21",
     "form-data": "4.0.6",
     "fast-xml-parser": "^5.12.0",
     "handlebars": "4.7.10",
@@ -487,9 +486,9 @@
     "yaml@^1.10.0": "1.10.3",
     "yaml@^2.3.4": "2.8.3",
     "yaml@2.3.1": "2.8.3",
-    "glob@^10.3.10": "10.5.0",
+    "glob@^10.0.0": "^14.0.7",
+    "glob@^10.3.10": "^14.0.7",
     "glob@^10.3.7": "10.5.0",
-    "glob@^11.0.0": "11.1.0",
     "shell-quote": "1.11.0",
     "joi": "^18.3.1",
     "ws@^6.1.0": "6.2.4",
@@ -522,6 +521,7 @@
     "body-parser@^2.2.1": "^2.4.0",
     "zod@^3.25 || ^4.0": "^4.6.6",
     "@hono/node-server": "^2.1.6",
-    "@opentelemetry/instrumentation-http": "^0.222.0"
+    "@opentelemetry/instrumentation-http": "^0.222.0",
+    "minimatch@^9.0.4": "^11.0.1"
   }
 }

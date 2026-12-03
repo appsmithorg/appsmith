@@ -603,11 +603,11 @@ mongodbCommunity:
   # @section -- MongoDB Community Operator
   name: "" # @schema maxLength: 60; pattern: ^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
   ## @param mongodbCommunity.version MongoDB version to deploy
-  ## On a private registry that only mirrors "-ubi8" tags, set this to
-  ## "8.0.20-ubi8": the operator consumes the CR spec.version verbatim, and the
-  ## init-container helper trims the duplicate suffix, so no
-  ## initContainer.mongodb.image override is needed. Leave it bare ("8.0.20")
-  ## for the official registry, where the operator auto-appends "-ubi8".
+  ## The operator builds the mongod image tag from this value. For quay.io/mongodb and
+  ## docker.io/mongodb it appends "-ubi8" ("8.0.20" becomes "8.0.20-ubi8"). For any other
+  ## registry set in mongodbOperator.community.mongodb.repo, it uses this value as the tag
+  ## verbatim, so the registry must carry the image under that tag. The Appsmith
+  ## init container uses the same image as mongod.
   # -- MongoDB version to deploy
   # @section -- MongoDB Community Operator
   version: "8.0.20"
@@ -685,6 +685,11 @@ mongodbCommunity:
 ## Set mongodbOperator.enabled=true to bundle the operator with this release — it installs in the same namespace
 ## and reconciles the MongoDBCommunity CR defined above. Leave it false only if you're managing the operator
 ## separately and accept responsibility for its RBAC in this namespace.
+##
+## Private registry: mongodbOperator.community.mongodb.repo sets the MongoDB server image for the
+## operator and for the Appsmith init container. mongodbOperator.registry.* and
+## mongodbOperator.community.registry.agent set the operator's own images. See
+## docs/install-mongodb-operator.md.
 ##
 ## Ref: https://github.com/mongodb/mongodb-kubernetes/tree/main/helm_chart
 ## Values are passed through to the upstream mongodb-kubernetes subchart; not validated by this schema.

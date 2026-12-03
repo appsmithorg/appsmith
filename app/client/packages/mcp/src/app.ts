@@ -10773,13 +10773,17 @@ export function buildMcpServer(
 
           const binding = bindingOf(plan.target, parsed.data);
 
-          // Gate BEFORE consuming the confirmation, so the one-time token is not spent on a refused mutation.
-          const gate = await gitBranchGate(plan.target.applicationId, branch);
+          // Gate BEFORE consuming the confirmation, so the one-time token is not spent on a refused mutation. A target
+          // outside any application (applicationId null) has no git state, so it has no gate.
+          if (plan.target.applicationId !== null) {
+            const gate = await gitBranchGate(plan.target.applicationId, branch);
 
-          if (!gate.ok) return gate.result;
+            if (!gate.ok) return gate.result;
+
+            gitWarning = gate.gitWarning;
+          }
 
           approvedTarget = plan.target;
-          gitWarning = gate.gitWarning;
 
           // Consuming checks the binding only after it spends the token. Compare it first, without spending, so a
           // target that changed since prepare is refused and the agent can re-read and prepare again.
@@ -10862,7 +10866,8 @@ export function buildMcpServer(
         // target.revision as the expected revision and a page changed during the prompt is refused.
         try {
           return await operation.execute(parsed.data, {
-            branch,
+            // Only a branch the gate checked reaches execute.
+            branch: approvedTarget.applicationId === null ? undefined : branch,
             target: approvedTarget,
             gitWarning,
           });
