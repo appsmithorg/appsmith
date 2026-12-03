@@ -179,7 +179,31 @@ Cypress.Commands.add("LogintoApp", (uname, pword) => {
   initLocalstorage();
 });
 
+// A usage pulse that the old page sent can reach the server after the new
+// login. It still carries the logged-out session id. The server answers a
+// request for an unknown session by expiring the SESSION cookie, and that ends
+// the new session. Answer those pulses here, so that they never reach the
+// server. Pulses that carry any other session pass through.
+const answerStaleSessionUsagePulses = () =>
+  cy.getCookie("SESSION", { log: false }).then((staleSession) => {
+    if (!staleSession) return;
+
+    const staleCookie = `SESSION=${staleSession.value}`;
+
+    return cy.intercept(
+      { method: "POST", url: "/api/v1/usage-pulse" },
+      (req) => {
+        const cookies = [].concat(req.headers.cookie || []).join(";");
+
+        if (cookies.split(";").some((c) => c.trim() === staleCookie)) {
+          req.reply({ statusCode: 201 });
+        }
+      },
+    );
+  });
+
 Cypress.Commands.add("LoginFromAPI", (uname, pword, redirectUrl) => {
+  answerStaleSessionUsagePulses();
   // Unload the open app page first. Its requests get a 401 after the logout,
   // and the client answers a 401 with its own logout, which can arrive after
   // the login below and end the new session. cy.visit resolves "about:blank"
