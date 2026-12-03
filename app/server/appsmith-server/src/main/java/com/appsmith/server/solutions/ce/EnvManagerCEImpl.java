@@ -1131,9 +1131,9 @@ public class EnvManagerCEImpl implements EnvManagerCE {
     public Mono<Void> restartWithoutAclCheck() {
         log.warn("Initiating restart via supervisor.");
         try {
-            // "mcp" is included so toggling the MCP env gates from Admin Settings takes effect on restart; its
-            // run script re-reads docker.env and parks itself when disabled. supervisorctl restarts the other
-            // programs even if one name is unknown (older images without the mcp program).
+            // "mcp" is included so toggling MCP from Admin Settings takes effect on restart: run-with-env.sh
+            // re-reads docker.env, and MCP stays idle while APPSMITH_MCP_INTERNAL_SECRET is empty. supervisorctl
+            // restarts the other programs even if one name is unknown (older images without the mcp program).
             Runtime.getRuntime().exec(new String[] {
                 "supervisorctl", "restart", "backend", "editor", "rts", "mcp",
             });
