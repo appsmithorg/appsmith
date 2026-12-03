@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import type { Server } from "node:http";
 import {
   createMcpHttpServer,
@@ -23,7 +24,11 @@ import {
 } from "./governance/store.js";
 import { RedisSessionRelay } from "./session/relay.js";
 import { RedisSessionStore, type McpSessionStore } from "./session/store.js";
-import { createIdleMcpHttpServer, startMcp } from "./idle.js";
+import {
+  createIdleMcpHttpServer,
+  startMcp,
+  watchForInternalSecret,
+} from "./idle.js";
 import {
   connectStartupClients,
   connectWithRetry,
@@ -110,13 +115,20 @@ let httpServer: Server | undefined;
 let governanceStore: MongoRedisGovernanceStore | undefined;
 let sessionRedis: RedisConnection | undefined;
 let sessionRelay: RedisSessionRelay | undefined;
+let stopSecretWatch: (() => void) | undefined;
 let shuttingDown = false;
 
-function shutdown(signal: string) {
+// reason is a signal name, or a sentence when MCP stops by itself.
+function shutdown(reason: string) {
   if (shuttingDown) return;
 
   shuttingDown = true;
-  process.stderr.write(`Appsmith MCP received ${signal}; draining requests\n`);
+  stopSecretWatch?.();
+  process.stderr.write(
+    reason.startsWith("SIG")
+      ? `Appsmith MCP received ${reason}; draining requests\n`
+      : `Appsmith MCP stopping: ${reason}; draining requests\n`,
+  );
 
   // Stop accepting connections immediately. Existing Streamable HTTP requests
   // are given a bounded window to finish before supervisord restarts us.
@@ -172,6 +184,12 @@ function startIdle(): void {
     process.stderr.write(
       `Appsmith MCP listening on 127.0.0.1:${port} (idle)\n`,
     );
+  });
+  stopSecretWatch = watchForInternalSecret({
+    readFile: async (path) => readFile(path, "utf8"),
+    log: (line) => process.stderr.write(line),
+    // MCP has run longer than startsecs, so supervisord restarts it, and run-with-env.sh loads the secret.
+    onSecretSet: () => shutdown("restart to load APPSMITH_MCP_INTERNAL_SECRET"),
   });
 }
 
