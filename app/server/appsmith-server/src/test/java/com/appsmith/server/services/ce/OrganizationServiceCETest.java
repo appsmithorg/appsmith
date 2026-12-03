@@ -120,6 +120,7 @@ class OrganizationServiceCETest {
                 .block();
         originalMcpInternalSecret = commonConfig.getMcpInternalSecret();
         Mockito.when(envManager.persistMcpInternalSecret(anyString())).thenReturn(Mono.empty());
+        Mockito.when(envManager.getOrCreateMcpInternalSecretOnFile()).thenReturn(Mono.just("secret-on-file"));
         doReturn(Mono.empty()).when(cacheManager).get(anyString(), anyString());
     }
 
@@ -274,10 +275,10 @@ class OrganizationServiceCETest {
                             .as("organizationConfiguration must be present")
                             .isNotNull();
 
-                    // Fields that must be stripped for anonymous users
-                    assertThat(config.getGoogleMapsKey())
-                            .as("googleMapsKey must not be exposed to anonymous users")
-                            .isNull();
+                    // Fields that must be stripped for anonymous users.
+                    // googleMapsKey is intentionally NOT stripped — public apps need it for
+                    // the Map widget. Positive preservation is verified in
+                    // should_preserveGoogleMapsKey_when_strippingForAnonymousUser.
                     assertThat(config.getIsStrongPasswordPolicyEnabled())
                             .as("isStrongPasswordPolicyEnabled must not be exposed")
                             .isNull();
@@ -311,6 +312,25 @@ class OrganizationServiceCETest {
                             .isNull();
                 })
                 .verifyComplete();
+    }
+
+    @Test
+    void should_preserveGoogleMapsKey_when_strippingForAnonymousUser() {
+        // Given
+        OrganizationConfiguration config = new OrganizationConfiguration();
+        config.setGoogleMapsKey("test-maps-key");
+        config.setIsStrongPasswordPolicyEnabled(TRUE);
+
+        // When
+        config.stripFieldsForAnonymousUser();
+
+        // Then
+        assertThat(config.getGoogleMapsKey())
+                .as("googleMapsKey must survive stripping — public Map widget needs it")
+                .isEqualTo("test-maps-key");
+        assertThat(config.getIsStrongPasswordPolicyEnabled())
+                .as("isStrongPasswordPolicyEnabled must be stripped")
+                .isNull();
     }
 
     @Test
@@ -605,11 +625,12 @@ class OrganizationServiceCETest {
                 .assertNext(organizationConfiguration -> {
                     assertThat(organizationConfiguration.getMcpConfig().getEnabled())
                             .isTrue();
-                    assertThat(commonConfig.getMcpInternalSecret()).isNotBlank();
+                    // The backend takes the value that is on the env file.
+                    assertThat(commonConfig.getMcpInternalSecret()).isEqualTo("secret-on-file");
                 })
                 .verifyComplete();
 
-        verify(envManager).persistMcpInternalSecret(commonConfig.getMcpInternalSecret());
+        verify(envManager).getOrCreateMcpInternalSecretOnFile();
     }
 
     @Test
@@ -628,6 +649,7 @@ class OrganizationServiceCETest {
                 .verifyComplete();
 
         verify(envManager, never()).persistMcpInternalSecret(anyString());
+        verify(envManager, never()).getOrCreateMcpInternalSecretOnFile();
     }
 
     @Test
@@ -683,6 +705,7 @@ class OrganizationServiceCETest {
                 .verifyComplete();
 
         verify(envManager, never()).persistMcpInternalSecret(anyString());
+        verify(envManager, never()).getOrCreateMcpInternalSecretOnFile();
     }
 
     /**

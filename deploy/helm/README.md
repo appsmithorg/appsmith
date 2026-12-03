@@ -16,7 +16,7 @@ for prerequisites, step-by-step setup, and platform-specific instructions (EKS, 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | secretName | string | `""` | Name of an existing Secret for APPSMITH_* env vars (empty = chart creates one) |
-| applicationConfig | object | `{"APPSMITH_CLIENT_LOG_LEVEL":"","APPSMITH_CUSTOM_DOMAIN":"","APPSMITH_DB_URL":"","APPSMITH_DISABLE_IFRAME_WIDGET_SANDBOX":"false","APPSMITH_DISABLE_TELEMETRY":"","APPSMITH_ENCRYPTION_PASSWORD":"","APPSMITH_ENCRYPTION_SALT":"","APPSMITH_FORM_LOGIN_DISABLED":"","APPSMITH_KEYCLOAK_DB_DRIVER":"","APPSMITH_KEYCLOAK_DB_PASSWORD":"","APPSMITH_KEYCLOAK_DB_URL":"","APPSMITH_KEYCLOAK_DB_USERNAME":"","APPSMITH_LICENSE_KEY":"","APPSMITH_MAIL_ENABLED":"","APPSMITH_MAIL_FROM":"","APPSMITH_MAIL_HOST":"","APPSMITH_MAIL_PASSWORD":"","APPSMITH_MAIL_PORT":"","APPSMITH_MAIL_SMTP_AUTH":"","APPSMITH_MAIL_SMTP_TLS_ENABLED":"","APPSMITH_MAIL_USERNAME":"","APPSMITH_OAUTH2_GITHUB_CLIENT_ID":"","APPSMITH_OAUTH2_GITHUB_CLIENT_SECRET":"","APPSMITH_OAUTH2_GOOGLE_CLIENT_ID":"","APPSMITH_OAUTH2_GOOGLE_CLIENT_SECRET":"","APPSMITH_RECAPTCHA_ENABLED":"","APPSMITH_RECAPTCHA_SECRET_KEY":"","APPSMITH_RECAPTCHA_SITE_KEY":"","APPSMITH_REDIS_URL":"","APPSMITH_REPLY_TO":"","APPSMITH_SIGNUP_DISABLED":""}` | Map of APPSMITH_* environment variables for the application container |
+| applicationConfig | object | `{"APPSMITH_CLIENT_LOG_LEVEL":"","APPSMITH_CUSTOM_DOMAIN":"","APPSMITH_DB_URL":"","APPSMITH_DISABLE_IFRAME_WIDGET_SANDBOX":"false","APPSMITH_DISABLE_MONGODB_SSRF_FILTER":"","APPSMITH_DISABLE_SSRF_FILTER":"","APPSMITH_DISABLE_TELEMETRY":"","APPSMITH_ENABLE_OTEL":"false","APPSMITH_ENCRYPTION_PASSWORD":"","APPSMITH_ENCRYPTION_SALT":"","APPSMITH_FORM_LOGIN_DISABLED":"","APPSMITH_KEYCLOAK_DB_DRIVER":"","APPSMITH_KEYCLOAK_DB_PASSWORD":"","APPSMITH_KEYCLOAK_DB_URL":"","APPSMITH_KEYCLOAK_DB_USERNAME":"","APPSMITH_LICENSE_KEY":"","APPSMITH_MAIL_ENABLED":"","APPSMITH_MAIL_FROM":"","APPSMITH_MAIL_HOST":"","APPSMITH_MAIL_PASSWORD":"","APPSMITH_MAIL_PORT":"","APPSMITH_MAIL_SMTP_AUTH":"","APPSMITH_MAIL_SMTP_TLS_ENABLED":"","APPSMITH_MAIL_USERNAME":"","APPSMITH_OAUTH2_GITHUB_CLIENT_ID":"","APPSMITH_OAUTH2_GITHUB_CLIENT_SECRET":"","APPSMITH_OAUTH2_GOOGLE_CLIENT_ID":"","APPSMITH_OAUTH2_GOOGLE_CLIENT_SECRET":"","APPSMITH_OTEL_HTTP_ENDPOINT":"","APPSMITH_OTEL_TRACING_SAMPLING_PROBABILITY":"1","APPSMITH_RECAPTCHA_ENABLED":"","APPSMITH_RECAPTCHA_SECRET_KEY":"","APPSMITH_RECAPTCHA_SITE_KEY":"","APPSMITH_REDIS_URL":"","APPSMITH_REPLY_TO":"","APPSMITH_SAML_ENGINE":"","APPSMITH_SIGNUP_DISABLED":""}` | Map of APPSMITH_* environment variables for the application container (APPSMITH_ENABLE_OTEL accepts true/1/yes/on and false/0/no/off case-insensitively; APPSMITH_OTEL_HTTP_ENDPOINT and APPSMITH_OTEL_TRACING_SAMPLING_PROBABILITY apply to Caddy, Java server, and RTS tracing) |
 | image | object | `{"pullPolicy":"IfNotPresent","pullSecrets":"","registry":"index.docker.io","repository":"appsmith/appsmith-ee","tag":"latest"}` | Appsmith container image configuration |
 | _image | object | `{}` | DEPRECATED: use image instead. Backwards-compatible override merged on top of image. |
 
@@ -47,6 +47,9 @@ for prerequisites, step-by-step setup, and platform-specific instructions (EKS, 
 | customCAcert | string | `nil` | Custom CA certificates to trust at runtime (map of filename to PEM content) |
 | resources.limits | object | `{}` | Resource limits for the Appsmith container |
 | resources.requests | object | `{"cpu":"500m","memory":"3000Mi"}` | Resource requests for the Appsmith container |
+| probes.startupProbe | object | `{"api":"/api/v1/health","failureThreshold":60,"periodSeconds":10,"port":"80","timeoutSeconds":5}` | Startup probe. Liveness and readiness checks start only after it succeeds. Defaults allow 600 seconds to boot. |
+| probes.livenessProbe | object | `{"api":"/api/v1/health","failureThreshold":18,"periodSeconds":10,"port":"80","timeoutSeconds":5}` | Liveness probe. Kubernetes restarts the container when it fails failureThreshold times in a row. Defaults tolerate 180 seconds of continuous failure. |
+| probes.readinessProbe | object | `{"api":"/api/v1/health","failureThreshold":3,"periodSeconds":10,"port":"80","timeoutSeconds":5}` | Readiness probe. Kubernetes stops sending traffic to the pod while it fails. Defaults mark the pod unready after 30 seconds of failure. |
 | workload | object | `{"kind":"StatefulSet"}` | Select workload resource type: Deployment or StatefulSet |
 | replicas | int | `1` | Number of replicas when autoscaling is disabled |
 | autoscaling.enabled | bool | `false` | Enable the HorizontalPodAutoscaler |
@@ -162,7 +165,12 @@ for prerequisites, step-by-step setup, and platform-specific instructions (EKS, 
 |-----|------|---------|-------------|
 | externalSecrets.enabled | bool | `false` | Enable External Secrets Operator integration |
 | externalSecrets.refreshInterval | string | `"1m"` | How often to refresh secrets from the remote provider |
-| externalSecrets.remoteNameSecret | string | `""` | Name of the secret in the external provider |
+| externalSecrets.remoteSecretName | string | `""` | Name of the secret in the external provider, pulled verbatim via dataFrom.extract |
+| externalSecrets.secretStoreRef | object | `{"kind":"SecretStore","name":"secretstore"}` | Default SecretStore reference for the generated ExternalSecret resources |
+| externalSecrets.secretStoreRef.name | string | `"secretstore"` | Name of the SecretStore/ClusterSecretStore |
+| externalSecrets.secretStoreRef.kind | string | `"SecretStore"` | Kind of the store (SecretStore or ClusterSecretStore) |
+| externalSecrets.additionalSecrets | list | `[]` | Additional ExternalSecret resources with optional per-key mapping (see "External Secrets: per-key mapping" below for an example) |
+| externalSecrets.remoteNameSecret | string | `""` | [Deprecated] Use externalSecrets.remoteSecretName instead |
 
 ### Monitoring
 
@@ -249,6 +257,36 @@ for prerequisites, step-by-step setup, and platform-specific instructions (EKS, 
 | keda.triggers | list | `[]` | KEDA trigger definitions (passed through to ScaledObject) |
 | autoupdate.enabled | bool | `false` | Enable the auto-update CronJob |
 | autoupdate.scheduler | string | `"0 * * * *"` | CronJob schedule expression for auto-update |
+
+## External Secrets: per-key mapping
+
+`externalSecrets.additionalSecrets` creates extra `ExternalSecret` resources. Each generated Secret is loaded into the pod via `envFrom`.
+An entry's `secretStoreRef` is merged field by field over `externalSecrets.secretStoreRef`: a `name` or `kind` the entry leaves out is taken from the shared reference (then `secretstore` / `SecretStore`).
+This example renames the AWS Secrets Manager keys `host`/`port`/`password` to the env vars Appsmith expects:
+
+```yaml
+redis:
+  enabled: false   # use the remote Redis below instead of the bundled one
+externalSecrets:
+  additionalSecrets:
+    - name: redis
+      # secretStoreRef:            # optional, merged field by field over externalSecrets.secretStoreRef
+      #   name: aws-secretstore
+      #   kind: ClusterSecretStore
+      data:
+        - secretKey: APPSMITH_REDIS_HOST
+          remoteRef:
+            key: redis-prd-appsmith   # name of the secret in AWS Secrets Manager
+            property: host            # JSON property within that secret
+        - secretKey: APPSMITH_REDIS_PORT
+          remoteRef:
+            key: redis-prd-appsmith
+            property: port
+        - secretKey: APPSMITH_REDIS_PASSWORD
+          remoteRef:
+            key: redis-prd-appsmith
+            property: password
+```
 
 ## Testing
 

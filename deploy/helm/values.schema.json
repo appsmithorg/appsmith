@@ -17,7 +17,7 @@
             "type": "object"
         },
         "applicationConfig": {
-            "description": "Map of APPSMITH_* environment variables passed to the application container. Helm and the Kubernetes API stringify scalar values when rendering env vars, so writing booleans (true/false) or integers (1/0) is fine — the schema accepts any scalar. See https://docs.appsmith.com/getting-started/setup/environment-variables for the full list of recognized keys. The keys enumerated here are common starting points and are not exhaustive.",
+            "description": "Map of APPSMITH_* environment variables passed to the application container. Helm and the Kubernetes API stringify scalar values when rendering env vars, so writing booleans (true/false) or integers (1/0) is fine — the schema accepts any scalar. See https://docs.appsmith.com/getting-started/setup/environment-variables for the full list of recognized keys. The keys enumerated here are common starting points and are not exhaustive. APPSMITH_OTEL_HTTP_ENDPOINT configures Caddy, Java server, and RTS tracing. Runtime precedence is APPSMITH_OTEL_HTTP_ENDPOINT, then OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, then OTEL_EXPORTER_OTLP_ENDPOINT (auto-appended with /v1/traces), then http://localhost:4318/v1/traces. APPSMITH_ENABLE_OTEL accepts case-insensitive enabled forms true, 1, yes, on and disabled forms false, 0, no, off, empty, unset. Any other value fails startup fast. APPSMITH_OTEL_TRACING_SAMPLING_PROBABILITY controls root-span head sampling for those services with a valid range of 0..1 and default 1. Invalid values fail startup fast.",
             "type": "object",
             "additionalProperties": {
                 "type": [
@@ -94,6 +94,10 @@
             "description": "External Secrets Operator integration configuration.",
             "type": "object",
             "properties": {
+                "additionalSecrets": {
+                    "description": "List of extra ExternalSecret resources. Each entry renames remote keys via `data` (per-key mapping) or pulls all keys via `dataFrom`. Every generated Secret is loaded into the pod via envFrom. An entry-level secretStoreRef is merged field by field over externalSecrets.secretStoreRef, so a missing name or kind is taken from the shared reference.",
+                    "type": "array"
+                },
                 "enabled": {
                     "description": "Enable External Secrets integration to source secrets from a remote provider.",
                     "type": "boolean"
@@ -103,8 +107,24 @@
                     "type": "string"
                 },
                 "remoteNameSecret": {
-                    "description": "Name of the secret in the external Secret provider.",
+                    "description": "Deprecated alias for externalSecrets.remoteSecretName. Used only when remoteSecretName is empty.",
                     "type": "string"
+                },
+                "remoteSecretName": {
+                    "description": "Name of the secret in the external Secret provider (legacy single-secret path, dataFrom.extract).",
+                    "type": "string"
+                },
+                "secretStoreRef": {
+                    "description": "Default SecretStore reference (name/kind) applied to every generated ExternalSecret unless overridden per entry.",
+                    "type": "object",
+                    "properties": {
+                        "kind": {
+                            "type": "string"
+                        },
+                        "name": {
+                            "type": "string"
+                        }
+                    }
                 }
             }
         },
@@ -542,6 +562,129 @@
                 }
             },
             "additionalProperties": true
+        },
+        "probes": {
+            "description": "Health probes for the Appsmith container. Each probe accepts port, api (HTTP path), periodSeconds, timeoutSeconds and failureThreshold.",
+            "type": "object",
+            "properties": {
+                "livenessProbe": {
+                    "description": "Liveness probe. Kubernetes restarts the container when it fails failureThreshold times in a row.",
+                    "type": "object",
+                    "properties": {
+                        "api": {
+                            "type": "string"
+                        },
+                        "failureThreshold": {
+                            "type": [
+                                "integer",
+                                "string"
+                            ],
+                            "minimum": 1,
+                            "pattern": "^[1-9][0-9]*$"
+                        },
+                        "periodSeconds": {
+                            "type": [
+                                "integer",
+                                "string"
+                            ],
+                            "minimum": 1,
+                            "pattern": "^[1-9][0-9]*$"
+                        },
+                        "port": {
+                            "type": [
+                                "string",
+                                "integer"
+                            ]
+                        },
+                        "timeoutSeconds": {
+                            "type": [
+                                "integer",
+                                "string"
+                            ],
+                            "minimum": 1,
+                            "pattern": "^[1-9][0-9]*$"
+                        }
+                    }
+                },
+                "readinessProbe": {
+                    "description": "Readiness probe. Kubernetes stops sending traffic to the pod while it fails.",
+                    "type": "object",
+                    "properties": {
+                        "api": {
+                            "type": "string"
+                        },
+                        "failureThreshold": {
+                            "type": [
+                                "integer",
+                                "string"
+                            ],
+                            "minimum": 1,
+                            "pattern": "^[1-9][0-9]*$"
+                        },
+                        "periodSeconds": {
+                            "type": [
+                                "integer",
+                                "string"
+                            ],
+                            "minimum": 1,
+                            "pattern": "^[1-9][0-9]*$"
+                        },
+                        "port": {
+                            "type": [
+                                "string",
+                                "integer"
+                            ]
+                        },
+                        "timeoutSeconds": {
+                            "type": [
+                                "integer",
+                                "string"
+                            ],
+                            "minimum": 1,
+                            "pattern": "^[1-9][0-9]*$"
+                        }
+                    }
+                },
+                "startupProbe": {
+                    "description": "Startup probe. Liveness and readiness checks start only after it succeeds.",
+                    "type": "object",
+                    "properties": {
+                        "api": {
+                            "type": "string"
+                        },
+                        "failureThreshold": {
+                            "type": [
+                                "integer",
+                                "string"
+                            ],
+                            "minimum": 1,
+                            "pattern": "^[1-9][0-9]*$"
+                        },
+                        "periodSeconds": {
+                            "type": [
+                                "integer",
+                                "string"
+                            ],
+                            "minimum": 1,
+                            "pattern": "^[1-9][0-9]*$"
+                        },
+                        "port": {
+                            "type": [
+                                "string",
+                                "integer"
+                            ]
+                        },
+                        "timeoutSeconds": {
+                            "type": [
+                                "integer",
+                                "string"
+                            ],
+                            "minimum": 1,
+                            "pattern": "^[1-9][0-9]*$"
+                        }
+                    }
+                }
+            }
         },
         "prometheus": {
             "type": "object",

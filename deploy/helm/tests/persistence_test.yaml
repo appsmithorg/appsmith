@@ -3,7 +3,7 @@ templates:
   - persistentVolumeClaim.yaml
 tests:
   # Test PersistentVolume creation
-  - name: PV and PVC should be created when persistence enabled, no existing claim, and autoscaling enabled
+  - it: PV and PVC should be created when persistence enabled, no existing claim, and autoscaling enabled
     set:
       persistence:
         enabled: true
@@ -19,7 +19,7 @@ tests:
           of: PersistentVolume
         template: persistentVolume.yaml
 
-  - name: PVC should NOT be created when persistence is disabled
+  - it: PVC should NOT be created when persistence is disabled
     set:
       persistence:
         enabled: false
@@ -31,7 +31,7 @@ tests:
       - hasDocuments:
           count: 0
 
-  - name: PV and PVC should not be created when using existing claim
+  - it: PV and PVC should not be created when using existing claim
     set:
       persistence:
         enabled: true
@@ -43,7 +43,7 @@ tests:
       - hasDocuments:
           count: 0
 
-  - name: PV and PVC should be created when setting workload kind to Deployment
+  - it: PV and PVC should be created when setting workload kind to Deployment
     set:
       workload:
         kind: Deployment
@@ -55,7 +55,7 @@ tests:
           of: PersistentVolume
         template: persistentVolume.yaml
 
-  - name: PV and PVC should not be created when autoscaling is disabled and workload kind not set
+  - it: PV and PVC should not be created when autoscaling is disabled and workload kind not set
     set:
       autoscaling:
         enabled: false
