@@ -135,7 +135,9 @@ compose_redis_url_from_parts() {
 
 # Services start through run-with-env.sh, which reloads docker.env (with its localhost
 # default) and then pre-define.json. Store the composed URL in pre-define.json so it
-# survives that reload, exactly like an externally supplied URL would.
+# survives that reload, exactly like an externally supplied URL would. appsmithctl does
+# not start through run-with-env.sh; readPreDefinedRedisUrl() in the ctl utils.ts reads
+# APPSMITH_REDIS_URL from this file, so keep the file name and key in step with it.
 persist_composed_redis_url() {
   [[ "${REDIS_URL_COMPOSED:-}" == "true" ]] || return 0
   REDIS_URL_VALUE="$APPSMITH_REDIS_URL" /usr/bin/python3 -c \

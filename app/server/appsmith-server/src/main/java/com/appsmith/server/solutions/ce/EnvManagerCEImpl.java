@@ -15,7 +15,9 @@ import com.appsmith.server.exceptions.AppsmithError;
 import com.appsmith.server.exceptions.AppsmithException;
 import com.appsmith.server.helpers.BlacklistedEnvVariableHelper;
 import com.appsmith.server.helpers.CollectionUtils;
+import com.appsmith.server.helpers.EnvFileLock;
 import com.appsmith.server.helpers.FileUtils;
+import com.appsmith.server.helpers.McpTokenUtils;
 import com.appsmith.server.helpers.TextUtils;
 import com.appsmith.server.helpers.UserUtils;
 import com.appsmith.server.helpers.ValidationUtils;
@@ -48,6 +50,8 @@ import org.springframework.util.StringUtils;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
+import reactor.util.context.Context;
+import reactor.util.context.ContextView;
 import reactor.util.function.Tuple2;
 import reactor.util.function.Tuples;
 
@@ -71,6 +75,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -564,21 +569,69 @@ public class EnvManagerCEImpl implements EnvManagerCE {
                 });
     }
 
+    /** How long a writer waits for another process to finish its env file write. */
+    private static final long DEFAULT_ENV_FILE_LOCK_WAIT_MILLIS = 30_000;
+
+    private long envFileLockWaitMillis = DEFAULT_ENV_FILE_LOCK_WAIT_MILLIS;
+
+    /** Lets tests wait less than the default when another process holds the env file lock. */
+    public void setEnvFileLockWaitMillisForTesting(long waitMillis) {
+        this.envFileLockWaitMillis = waitMillis;
+    }
+
     /**
      * This method applies the changes to the env file and should be called internally within the server as the ACL
      * checks are skipped. For client side calls please use {@link EnvManagerCEImpl#applyChanges(Map, String)}.
+     *
+     * <p>The read, the change and the write run under {@link EnvFileLock}, so a write by another thread or pod cannot
+     * land between them and be lost. If the lock is not taken, this fails and changes nothing:
+     *
+     * <ul>
+     *   <li>Another process holds the lock for the whole wait.
+     *   <li>The lock file cannot be opened or locked. For example, the directory is not writable, or the file system
+     *       does not support locks. An unlocked write here could still overwrite a secret that another pod wrote
+     *       under the lock, because pods that share the env file can differ in lock access.
+     * </ul>
      *
      * @param changes       Map of changes to be applied to the env file
      * @return              Map of original variables before the changes were applied
      */
     private Mono<Map<String, String>> applyChangesToEnvFileWithoutAclCheck(Map<String, String> changes) {
         final Path envFilePath = Path.of(commonConfig.getEnvFilePath());
+        return Mono.deferContextual(context -> Mono.fromCallable(() -> EnvFileLock.withLock(
+                        envFilePath,
+                        envFileLockWaitMillis,
+                        () -> writeChangesToEnvFile(envFilePath, changes, context),
+                        (reason, cause) -> {
+                            if (reason == EnvFileLock.Unavailable.TIMED_OUT) {
+                                log.error("Timed out waiting for {}. The env file was not changed.", envFileLockFor());
+                                throw new AppsmithException(
+                                        AppsmithError.IO_ERROR,
+                                        "Another process is writing the env file. Try again in a moment.");
+                            }
+                            log.error(
+                                    "Could not lock {}. The env file was not changed. Make the env file's directory"
+                                            + " writable, on a file system that supports file locks.",
+                                    envFileLockFor(),
+                                    cause);
+                            throw new AppsmithException(
+                                    AppsmithError.IO_ERROR,
+                                    "Could not lock the env file, so it was not changed. Check the server logs.");
+                        })))
+                .subscribeOn(Schedulers.boundedElastic());
+    }
+
+    /**
+     * Reads the env file, applies {@code changes} and writes the result. The caller must hold {@link EnvFileLock}.
+     */
+    private Map<String, String> writeChangesToEnvFile(
+            Path envFilePath, Map<String, String> changes, ContextView context) throws IOException {
         String originalContent;
         try {
             originalContent = Files.readString(envFilePath);
         } catch (IOException e) {
             log.error("Unable to read env file " + envFilePath, e);
-            return Mono.error(e);
+            throw e;
         }
         Map<String, String> originalVariables = parseToMap(originalContent);
 
@@ -589,17 +642,20 @@ public class EnvManagerCEImpl implements EnvManagerCE {
                 envFileChanges.remove(key);
             }
         }
-        return transformEnvContent(originalContent, envFileChanges)
-                .publishOn(Schedulers.boundedElastic())
-                .map(changedContent -> {
-                    try {
-                        Files.write(envFilePath, changedContent);
-                    } catch (IOException e) {
-                        log.error("Unable to write to env file " + envFilePath, e);
-                        throw new AppsmithException(AppsmithError.IO_ERROR, "Unable to write to env file");
-                    }
-                    return originalVariables;
-                });
+        List<String> changedContent = transformEnvContent(originalContent, envFileChanges)
+                .contextWrite(context)
+                .block();
+        try {
+            Files.write(envFilePath, changedContent);
+        } catch (IOException e) {
+            log.error("Unable to write to env file " + envFilePath, e);
+            throw new AppsmithException(AppsmithError.IO_ERROR, "Unable to write to env file");
+        }
+        return originalVariables;
+    }
+
+    private Path envFileLockFor() {
+        return EnvFileLock.lockFileFor(Path.of(commonConfig.getEnvFilePath()));
     }
 
     @Override
@@ -613,6 +669,100 @@ public class EnvManagerCEImpl implements EnvManagerCE {
             log.error("Unable to persist APPSMITH_MCP_INTERNAL_SECRET to the env file", error);
             return Mono.empty();
         });
+    }
+
+    @Override
+    public Mono<String> getOrCreateMcpInternalSecretOnFile() {
+        if (!StringUtils.hasText(commonConfig.getEnvFilePath())) {
+            return Mono.just("");
+        }
+        return Mono.fromCallable(this::getOrCreateMcpInternalSecretUnderLock).subscribeOn(Schedulers.boundedElastic());
+    }
+
+    /**
+     * Pods that share one env file can start at the same time. Each one runs this check and write under
+     * {@link EnvFileLock}, so the second pod finds the first pod's secret and uses it instead of writing its own.
+     *
+     * <p>If the lock is not taken, this returns an empty string and neither reads nor writes the env file:
+     *
+     * <ul>
+     *   <li>A write without the lock could race another pod's write, so the pods could hold different secrets.
+     *   <li>A read without the lock could see another pod's write half done and return part of a secret.
+     * </ul>
+     *
+     * The lock is not taken when the file system does not support locks, the lock file cannot be opened, or another
+     * process holds the lock for the whole wait.
+     */
+    private String getOrCreateMcpInternalSecretUnderLock() throws IOException {
+        Path envFile = Path.of(commonConfig.getEnvFilePath());
+        return EnvFileLock.withLock(
+                envFile,
+                envFileLockWaitMillis,
+                () -> getOrCreateMcpInternalSecretHoldingLock(envFile),
+                (reason, cause) -> {
+                    log.error(
+                            "Could not lock {} ({}), so APPSMITH_MCP_INTERNAL_SECRET was not read or created. Without"
+                                    + " the lock, pods that share this env file could write different secrets, or read"
+                                    + " part of one. Make the env file's directory writable, on a file system that"
+                                    + " supports file locks, then restart.",
+                            envFileLockFor(),
+                            reason,
+                            cause);
+                    return "";
+                });
+    }
+
+    /**
+     * Returns the secret on the env file, writing one first if there is none. The caller holds {@link EnvFileLock}.
+     * Running it twice is safe: the second run finds the first run's secret.
+     *
+     * <p>After a write, this returns the secret only if the file holds the whole generated value:
+     *
+     * <ul>
+     *   <li>If the file holds no secret, the write failed. This returns an empty string.
+     *   <li>If the file holds a different value, a failed write may have left part of the secret. This clears that
+     *       value, so the next start writes a new secret instead of reusing the partial one, and returns an empty
+     *       string.
+     * </ul>
+     */
+    private String getOrCreateMcpInternalSecretHoldingLock(Path envFile) {
+        String onFile = readMcpInternalSecretFromEnvFile();
+        if (StringUtils.hasText(onFile)) {
+            return onFile;
+        }
+        String generated = McpTokenUtils.generateSecret();
+        try {
+            writeChangesToEnvFile(envFile, Map.of(APPSMITH_MCP_INTERNAL_SECRET.name(), generated), Context.empty());
+        } catch (IOException | RuntimeException e) {
+            // Checked below: the read-back value shows whether the write finished.
+            log.error("Unable to persist APPSMITH_MCP_INTERNAL_SECRET to the env file", e);
+        }
+        String written = readMcpInternalSecretFromEnvFile();
+        if (generated.equals(written)) {
+            return generated;
+        }
+        if (StringUtils.hasText(written)) {
+            clearPartialMcpInternalSecret(envFile);
+        }
+        return "";
+    }
+
+    private void clearPartialMcpInternalSecret(Path envFile) {
+        log.error(
+                "APPSMITH_MCP_INTERNAL_SECRET on {} does not match the secret just written, so it may be only part"
+                        + " of it. Clearing it so the next start writes a new secret.",
+                envFile);
+        try {
+            writeChangesToEnvFile(envFile, Map.of(APPSMITH_MCP_INTERNAL_SECRET.name(), ""), Context.empty());
+        } catch (IOException | RuntimeException e) {
+            log.error(
+                    "Unable to clear APPSMITH_MCP_INTERNAL_SECRET. Remove its line from {}, then restart.", envFile, e);
+        }
+    }
+
+    private String readMcpInternalSecretFromEnvFile() {
+        Map<String, String> env = getAllWithoutAclCheck().block();
+        return env == null ? "" : env.getOrDefault(APPSMITH_MCP_INTERNAL_SECRET.name(), "");
     }
 
     @Override
@@ -992,6 +1142,60 @@ public class EnvManagerCEImpl implements EnvManagerCE {
             return Mono.error(new AppsmithException(AppsmithError.INTERNAL_SERVER_ERROR));
         }
         return Mono.empty();
+    }
+
+    @Override
+    public Mono<Void> restartMcpWithoutAclCheck() {
+        return Mono.fromRunnable(this::restartMcpProcess)
+                .subscribeOn(Schedulers.boundedElastic())
+                .then();
+    }
+
+    private void restartMcpProcess() {
+        log.warn("Restarting the MCP process via supervisor so it loads APPSMITH_MCP_INTERNAL_SECRET.");
+        Process process = null;
+        try {
+            // Discard the output so a full pipe buffer cannot stall supervisorctl. It reads no input.
+            process = new ProcessBuilder("supervisorctl", "restart", "mcp")
+                    .redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .start();
+            process.getOutputStream().close();
+            if (!process.waitFor(60, TimeUnit.SECONDS)) {
+                log.error("supervisorctl did not finish restarting the MCP process within 60 seconds."
+                        + " Restart the container.");
+            } else if (process.exitValue() != 0) {
+                log.error(
+                        "supervisorctl exited with code {} while restarting the MCP process. Restart the container.",
+                        process.exitValue());
+            }
+        } catch (IOException e) {
+            log.error("Error invoking supervisorctl to restart the MCP process. Restart the container.", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.error("Interrupted while restarting the MCP process. Restart the container.", e);
+        } finally {
+            stopProcess(process);
+        }
+    }
+
+    /**
+     * Stops a child process that is still running after a timeout or an interrupt. Asks it to stop, waits up to five
+     * seconds, then kills it.
+     */
+    private static void stopProcess(Process process) {
+        if (process == null || !process.isAlive()) {
+            return;
+        }
+        process.destroy();
+        try {
+            if (!process.waitFor(5, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            process.destroyForcibly();
+        }
     }
 
     private static final Set<Integer> DEFAULT_SMTP_PORTS = Set.of(25, 465, 587, 2525);
