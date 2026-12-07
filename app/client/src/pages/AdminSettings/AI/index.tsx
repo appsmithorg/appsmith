@@ -13,7 +13,7 @@ const DEFAULT_AZURE_API_VERSION = "2024-12-01-preview";
 const DEFAULT_AZURE_MAX_COMPLETION_TOKENS = "16384";
 const DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-6";
 const DEFAULT_CLAUDE_BASE_URL = "https://api.anthropic.com";
-const DEFAULT_OPENAI_MODEL = "gpt-4";
+const DEFAULT_OPENAI_MODEL = "gpt-4o";
 const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com";
 
 // Response types (unwrapped by axios interceptors)
@@ -1081,7 +1081,7 @@ function AISettings() {
                 value={openaiModel}
               />
               <HintText color="var(--ads-v2-color-fg-muted)" kind="body-s">
-                OpenAI model to use (e.g. gpt-4, gpt-4o, gpt-3.5-turbo)
+                OpenAI model to use (e.g. gpt-4o, gpt-4o-mini)
               </HintText>
             </FieldWrapper>
 

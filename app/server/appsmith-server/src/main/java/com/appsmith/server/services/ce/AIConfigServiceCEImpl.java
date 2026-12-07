@@ -920,7 +920,7 @@ public class AIConfigServiceCEImpl implements AIConfigServiceCE {
         if ("OPENAI".equalsIgnoreCase(provider)) {
             String effectiveBaseUrl = hasValue(baseUrl) ? baseUrl.trim() : DEFAULT_OPENAI_BASE_URL;
             String effectiveModel = hasValue(model) ? model.trim() : DEFAULT_OPENAI_MODEL;
-            String testModel = DEFAULT_OPENAI_BASE_URL.equals(effectiveBaseUrl) ? "gpt-3.5-turbo" : effectiveModel;
+            String testModel = DEFAULT_OPENAI_BASE_URL.equals(effectiveBaseUrl) ? "gpt-4o-mini" : effectiveModel;
             return testOpenAIKey(webClient, apiKey, startTime, steps, effectiveBaseUrl, testModel);
         } else if ("CLAUDE".equalsIgnoreCase(provider)) {
             String effectiveBaseUrl = hasValue(baseUrl) ? baseUrl.trim() : DEFAULT_CLAUDE_BASE_URL;
