@@ -31,6 +31,7 @@ import com.appsmith.external.models.RequestParamDTO;
 import com.appsmith.external.plugins.BasePlugin;
 import com.appsmith.external.plugins.PluginExecutor;
 import com.appsmith.external.plugins.SmartSubstitutionInterface;
+import com.appsmith.util.PlatformDatastore;
 import com.appsmith.util.RestrictedHostFilter;
 import com.external.plugins.constants.MongoSpecialDataTypes;
 import com.external.plugins.datatypes.MongoSpecificDataTypes;
@@ -1154,9 +1155,10 @@ public class MongoPlugin extends BasePlugin {
         }
 
         /**
-         * Create-time check of every host the datasource names. A configuration that names a destination from which
-         * the plugin can read no host is refused. A configuration that names no host at all has nothing to judge and
-         * keeps its existing validation and driver errors.
+         * Create-time check of every host the datasource names, which also refuses the hosts of the platform's own
+         * MongoDB. A configuration that names a destination from which the plugin can read no host is refused. A
+         * configuration that names no host at all has nothing to judge and keeps its existing validation and driver
+         * errors.
          */
         private static void assertHostsAllowed(DatasourceConfiguration datasourceConfiguration) {
             final List<String> hosts = hostsFromDatasourceConfiguration(datasourceConfiguration);
@@ -1169,7 +1171,7 @@ public class MongoPlugin extends BasePlugin {
                 return;
             }
             for (String host : hosts) {
-                RestrictedHostFilter.assertHostAllowed(host);
+                RestrictedHostFilter.assertHostAllowed(host, PlatformDatastore.MONGODB);
             }
         }
 
@@ -1184,7 +1186,8 @@ public class MongoPlugin extends BasePlugin {
                 RestrictedHostFilter.assertHostAllowed(
                         StringUtils.hasText(driverHost)
                                 ? driverHost
-                                : InetAddress.getLoopbackAddress().getHostAddress());
+                                : InetAddress.getLoopbackAddress().getHostAddress(),
+                        PlatformDatastore.MONGODB);
             }
         }
 
