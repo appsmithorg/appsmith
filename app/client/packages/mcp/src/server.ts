@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import type { Server } from "node:http";
 import {
   createMcpHttpServer,
@@ -23,6 +24,11 @@ import {
 } from "./governance/store.js";
 import { RedisSessionRelay } from "./session/relay.js";
 import { RedisSessionStore, type McpSessionStore } from "./session/store.js";
+import {
+  createIdleMcpHttpServer,
+  startMcp,
+  watchForInternalSecret,
+} from "./idle.js";
 import {
   connectStartupClients,
   connectWithRetry,
@@ -109,13 +115,20 @@ let httpServer: Server | undefined;
 let governanceStore: MongoRedisGovernanceStore | undefined;
 let sessionRedis: RedisConnection | undefined;
 let sessionRelay: RedisSessionRelay | undefined;
+let stopSecretWatch: (() => void) | undefined;
 let shuttingDown = false;
 
-function shutdown(signal: string) {
+// reason is a signal name, or a sentence when MCP stops by itself.
+function shutdown(reason: string) {
   if (shuttingDown) return;
 
   shuttingDown = true;
-  process.stderr.write(`Appsmith MCP received ${signal}; draining requests\n`);
+  stopSecretWatch?.();
+  process.stderr.write(
+    reason.startsWith("SIG")
+      ? `Appsmith MCP received ${reason}; draining requests\n`
+      : `Appsmith MCP stopping: ${reason}; draining requests\n`,
+  );
 
   // Stop accepting connections immediately. Existing Streamable HTTP requests
   // are given a bounded window to finish before supervisord restarts us.
@@ -156,7 +169,31 @@ function shutdown(signal: string) {
   });
 }
 
+// See startMcp in idle.ts. It decides between idle and active before any setting is read or connection opened.
 async function main(): Promise<void> {
+  await startMcp(process.env.APPSMITH_MCP_INTERNAL_SECRET, {
+    log: (line) => process.stderr.write(line),
+    startIdle,
+    startActive,
+  });
+}
+
+function startIdle(): void {
+  httpServer = createIdleMcpHttpServer();
+  httpServer.listen(port, "127.0.0.1", () => {
+    process.stderr.write(
+      `Appsmith MCP listening on 127.0.0.1:${port} (idle)\n`,
+    );
+  });
+  stopSecretWatch = watchForInternalSecret({
+    readFile: async (path) => readFile(path, "utf8"),
+    log: (line) => process.stderr.write(line),
+    // MCP has run longer than startsecs, so supervisord restarts it, and run-with-env.sh loads the secret.
+    onSecretSet: () => shutdown("restart to load APPSMITH_MCP_INTERNAL_SECRET"),
+  });
+}
+
+async function startActive(): Promise<void> {
   // Governance is available only when Mongo AND Redis are configured. If they are configured but unreachable, MCP
   // does not start without them: governed and destructive safety must not vanish unnoticed. It retries instead.
   const governanceConfigured = createGovernanceStoreFromEnv() !== undefined;
@@ -237,14 +274,9 @@ async function main(): Promise<void> {
   httpServer.listen(port, "127.0.0.1", () => {
     process.stderr.write(`Appsmith MCP listening on 127.0.0.1:${port}\n`);
   });
-  // This process runs even when MCP is off, so an empty secret is not always an error. Log the state once, and never
-  // the value, so support can tell "secret missing" from "secret mismatch".
-  process.stderr.write(
-    process.env.APPSMITH_MCP_INTERNAL_SECRET
-      ? "Appsmith MCP internal secret: set\n"
-      : "Appsmith MCP internal secret: not set. This is expected while MCP Server is off in Admin Settings." +
-          " When it is on, the backend refuses every MCP call until the secret is set; check the backend log.\n",
-  );
+  // Log the state once, and never the value, so support can tell "secret missing" (MCP is idle, see above) from
+  // "secret mismatch".
+  process.stderr.write("Appsmith MCP internal secret: set\n");
 }
 
 // A truly uncaught exception leaves the process in an undefined state — exit so supervisord restarts it cleanly.
