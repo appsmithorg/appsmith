@@ -10,41 +10,41 @@ templates:
 tests:
   # ---- Negative tests: schema should reject these ----
 
-  - name: rejects invalid service.type (not in enum)
+  - it: rejects invalid service.type (not in enum)
     set:
       service:
         type: NotARealType
     asserts:
       - failedTemplate: {}
 
-  - name: rejects negative replicas
+  - it: rejects negative replicas
     set:
       replicas: -5
     asserts:
       - failedTemplate: {}
 
-  - name: rejects workload.kind outside enum
+  - it: rejects workload.kind outside enum
     set:
       workload:
         kind: DaemonSet
     asserts:
       - failedTemplate: {}
 
-  - name: rejects invalid image.pullPolicy
+  - it: rejects invalid image.pullPolicy
     set:
       image:
         pullPolicy: Sometimes
     asserts:
       - failedTemplate: {}
 
-  - name: rejects out-of-range service.port
+  - it: rejects out-of-range service.port
     set:
       service:
         port: 99999
     asserts:
       - failedTemplate: {}
 
-  - name: rejects mongodbCommunity.name with invalid chars
+  - it: rejects mongodbCommunity.name with invalid chars
     set:
       mongodbCommunity:
         enabled: true
@@ -52,7 +52,7 @@ tests:
     asserts:
       - failedTemplate: {}
 
-  - name: rejects mongodbCommunity.members below minimum
+  - it: rejects mongodbCommunity.members below minimum
     set:
       mongodbCommunity:
         enabled: true
@@ -60,7 +60,7 @@ tests:
     asserts:
       - failedTemplate: {}
 
-  - name: rejects non-boolean redis.enabled
+  - it: rejects non-boolean redis.enabled
     set:
       redis:
         enabled: "yes"
@@ -69,11 +69,11 @@ tests:
 
   # ---- Positive tests: schema should accept these ----
 
-  - name: accepts default values
+  - it: accepts default values
     asserts:
       - notFailedTemplate: {}
 
-  - name: accepts arbitrary applicationConfig keys
+  - it: accepts arbitrary applicationConfig keys
     set:
       applicationConfig:
         APPSMITH_CUSTOM_NEW_KEY: "value"
@@ -81,7 +81,7 @@ tests:
     asserts:
       - notFailedTemplate: {}
 
-  - name: accepts boolean and integer applicationConfig values
+  - it: accepts boolean and integer applicationConfig values
     # Users naturally write `true` rather than `"true"` in YAML; Helm/K8s
     # stringify scalars when rendering env vars, so the schema must accept
     # all scalar types here.
@@ -94,7 +94,7 @@ tests:
     asserts:
       - notFailedTemplate: {}
 
-  - name: accepts arbitrary redis pass-through keys
+  - it: accepts arbitrary redis pass-through keys
     set:
       redis:
         enabled: true
@@ -105,7 +105,7 @@ tests:
     asserts:
       - notFailedTemplate: {}
 
-  - name: accepts arbitrary mongodb pass-through keys
+  - it: accepts arbitrary mongodb pass-through keys
     set:
       mongodb:
         enabled: true
@@ -113,7 +113,7 @@ tests:
     asserts:
       - notFailedTemplate: {}
 
-  - name: accepts arbitrary mongodbOperator pass-through keys
+  - it: accepts arbitrary mongodbOperator pass-through keys
     set:
       mongodbOperator:
         enabled: true

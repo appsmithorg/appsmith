@@ -63,7 +63,10 @@ export interface ExtensionToolRegistrar {
 // the confirm tool's name and the whole validated spec, so a token confirms only the change it was prepared for.
 export interface GovernedTarget {
   // The application the operation changes. Confirm runs the git branch gate on it.
-  applicationId: string;
+  // null when the target belongs to no application, such as an EE workflow. Confirm then skips the git branch gate
+  // and does not pass `branch` to execute. The field is required, so an operation on an application cannot leave it
+  // out by mistake. Confirm compares with null exactly: undefined or "" still runs the gate, which then fails closed.
+  applicationId: string | null;
   // The lock and audit entity, such as pageEntityKey(applicationId, pageId) for a page layout.
   entityKey: string;
   // The entity's revision as the operation was planned.
@@ -88,7 +91,7 @@ export type GovernedPlan =
 
 // What execute receives besides the spec.
 export interface GovernedExecution {
-  // The confirm call's branch, already checked by the git branch gate.
+  // The confirm call's branch, already checked by the git branch gate. undefined when target.applicationId is null.
   branch: string | undefined;
   // The target the user approved, from the confirm-time plan.
   target: GovernedTarget;

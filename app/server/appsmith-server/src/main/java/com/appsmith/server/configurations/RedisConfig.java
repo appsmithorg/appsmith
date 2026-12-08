@@ -203,7 +203,7 @@ public class RedisConfig {
     @Bean
     public ClientResources clientResources(ObservationRegistry observationRegistry, MeterRegistry meterRegistry) {
         return ClientResources.builder()
-                .tracing(new MicrometerTracing(observationRegistry, "appsmith-redis"))
+                .tracing(new DeferredCompletionTracing(new MicrometerTracing(observationRegistry, "appsmith-redis")))
                 .commandLatencyRecorder(new MicrometerCommandLatencyRecorder(meterRegistry, MicrometerOptions.create()))
                 .build();
     }

@@ -41,7 +41,7 @@ public class BaseRestApiPluginExecutor implements PluginExecutor<APIConnection>,
     protected HeaderUtils headerUtils;
     protected HintMessageUtils hintMessageUtils;
 
-    // Setting max content length. This would've been coming from `spring.codec.max-in-memory-size` property if the
+    // Setting max content length. This would've been coming from `spring.http.codecs.max-in-memory-size` if the
     // `WebClient` instance was loaded as an auto-wired bean.
     protected ExchangeStrategies EXCHANGE_STRATEGIES;
 

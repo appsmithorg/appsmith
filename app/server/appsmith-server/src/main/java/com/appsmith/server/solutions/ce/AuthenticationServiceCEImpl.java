@@ -249,10 +249,10 @@ public class AuthenticationServiceCEImpl implements AuthenticationServiceCE {
                 .flatMap(datasourceStorage -> {
                     OAuth2 oAuth2 = (OAuth2)
                             datasourceStorage.getDatasourceConfiguration().getAuthentication();
-                    final HttpClient httpClient = HttpClient.create();
+                    HttpClient httpClient = HttpClient.create();
 
                     if (oAuth2.getUseSelfSignedCert()) {
-                        httpClient.secure(
+                        httpClient = httpClient.secure(
                                 SSLHelper.sslCheckForHttpClient(datasourceStorage.getDatasourceConfiguration()));
                     }
 
@@ -466,14 +466,10 @@ public class AuthenticationServiceCEImpl implements AuthenticationServiceCE {
                                                         .get()
                                                         .exchangeToMono(res -> {
                                                             if (res.statusCode().is2xxSuccessful()) {
-                                                                // After re-registering the instance, the appsmith token
-                                                                // request
-                                                                // is successful
+                                                                // The token request after re-registering succeeded
                                                                 return res.bodyToMono(Map.class);
                                                             } else {
-                                                                // After re-registering the instance, the appsmith token
-                                                                // request
-                                                                // has failed
+                                                                // The token request after re-registering failed
                                                                 log.debug(
                                                                         "Unable to retrieve appsmith token with error {}",
                                                                         res.statusCode());

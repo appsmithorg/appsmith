@@ -29,7 +29,7 @@
         </dependency>
 
         <!--
-            Jackson is bundled in the appsmith-server runtime classpath (managed by the parent jackson-bom.version).
+            Jackson is bundled in the appsmith-server runtime classpath (managed by the parent jackson-2-bom.version).
             Declare the jackson artifacts that arangodb-java-driver pulls transitively as 'provided' so they are NOT
             copied into this plugin's runtime lib/ directory. Without this, the PF4J PluginClassLoader and the Spring
             Boot LaunchedClassLoader both expose com.fasterxml.jackson.databind.ObjectMapper, which crashes the server

@@ -161,7 +161,7 @@
             <!-- remove after mongock-springboot-v3 brings v32.0.1-jre at least -->
             <groupId>com.google.guava</groupId>
             <artifactId>guava</artifactId>
-            <version>32.0.1-jre</version>
+            <version>33.7.2-jre</version>
         </dependency>
 
         <dependency>
@@ -227,10 +227,16 @@
             <artifactId>micrometer-registry-prometheus</artifactId>
         </dependency>
         <dependency>
-            <!-- Boot 4 moved tracing auto-configuration out of the actuator starter. This module brings
-                 micrometer-tracing-bridge-otel and the OpenTelemetry SDK setup, without OTLP metrics export. -->
+            <!-- Boot 4 moved tracing auto-configuration out of the actuator starter. This module brings the
+                 OpenTelemetry SDK setup, without OTLP metrics export. It does not bring the bridge below. -->
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-micrometer-tracing-opentelemetry</artifactId>
+        </dependency>
+        <dependency>
+            <!-- The Micrometer Tracing to OpenTelemetry bridge. Boot creates the tracer only when it is present;
+                 without it, observations make no spans. -->
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-tracing-bridge-otel</artifactId>
         </dependency>
         <dependency>
             <!-- OpenTelemetry 1.5x+ sends over okhttp 5 (artifact okhttp-jvm). That artifact holds the same
@@ -528,10 +534,6 @@
                 <configuration>
                     <compilerArgs>
                         <arg>-parameters</arg>
-                        <!-- PROBE ONLY -->
-                        <arg>-Xmaxerrs</arg>
-                        <arg>100000</arg>
-                        <arg>-XDshould-stop.ifError=FLOW</arg>
                     </compilerArgs>
                     <source>${java.version}</source>
                     <target>${java.version}</target>
