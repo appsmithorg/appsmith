@@ -29,6 +29,7 @@ import com.appsmith.server.solutions.DatasourcePermission;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -67,6 +68,15 @@ public class DatasourceStorageServiceCEImpl implements DatasourceStorageServiceC
     private final OrganizationService organizationService;
     private final ObjectMapper objectMapper;
     private DatasourceContextInvalidationPublisher datasourceContextInvalidationPublisher;
+
+    /**
+     * Google Sheets stores non-secret metadata in {@code datasourceConfiguration.properties}:
+     * the authorized Google account email and Selected-sheets file IDs. Updating only those keys
+     * after OAuth or the file picker must not clear managed OAuth tokens. Headers, query
+     * parameters, and any other property keys remain credential-binding relevant.
+     */
+    private static final Set<String> CREDENTIAL_BINDING_IRRELEVANT_PROPERTY_KEYS =
+            Set.of("emailAddress", "userAuthorizedSheetIds");
 
     public DatasourceStorageServiceCEImpl(
             DatasourceStorageRepository repository,
@@ -373,7 +383,8 @@ public class DatasourceStorageServiceCEImpl implements DatasourceStorageServiceC
     private boolean hasSamePublicConfiguration(
             DatasourceConfiguration datasourceConfiguration, DatasourceConfiguration storedDatasourceConfiguration) {
         return Objects.equals(
-                getPublicConfiguration(datasourceConfiguration), getPublicConfiguration(storedDatasourceConfiguration));
+                forCredentialBindingComparison(getPublicConfiguration(datasourceConfiguration)),
+                forCredentialBindingComparison(getPublicConfiguration(storedDatasourceConfiguration)));
     }
 
     private JsonNode getPublicConfiguration(DatasourceConfiguration datasourceConfiguration) {
@@ -393,8 +404,9 @@ public class DatasourceStorageServiceCEImpl implements DatasourceStorageServiceC
 
     private boolean hasSamePublicConfigurationExcludingAuthentication(
             DatasourceConfiguration datasourceConfiguration, DatasourceConfiguration storedDatasourceConfiguration) {
-        JsonNode requestConfiguration = getPublicConfiguration(datasourceConfiguration);
-        JsonNode storedConfiguration = getPublicConfiguration(storedDatasourceConfiguration);
+        JsonNode requestConfiguration = forCredentialBindingComparison(getPublicConfiguration(datasourceConfiguration));
+        JsonNode storedConfiguration =
+                forCredentialBindingComparison(getPublicConfiguration(storedDatasourceConfiguration));
         if (!(requestConfiguration instanceof ObjectNode requestObject)
                 || !(storedConfiguration instanceof ObjectNode storedObject)) {
             return false;
@@ -440,11 +452,46 @@ public class DatasourceStorageServiceCEImpl implements DatasourceStorageServiceC
             JsonNode storedConfiguration,
             String... fields) {
         for (String field : fields) {
-            if (!Objects.equals(requestConfiguration.get(field), storedConfiguration.get(field))) {
+            JsonNode requestField = requestConfiguration.get(field);
+            JsonNode storedField = storedConfiguration.get(field);
+            if ("properties".equals(field)) {
+                requestField = withoutCredentialIrrelevantPropertyKeys(requestField);
+                storedField = withoutCredentialIrrelevantPropertyKeys(storedField);
+            }
+            if (!Objects.equals(requestField, storedField)) {
                 changedGroups.add(group);
                 return;
             }
         }
+    }
+
+    private JsonNode forCredentialBindingComparison(JsonNode publicConfiguration) {
+        if (!(publicConfiguration instanceof ObjectNode publicConfigurationObject)) {
+            return publicConfiguration;
+        }
+
+        ObjectNode comparisonConfiguration = publicConfigurationObject.deepCopy();
+        comparisonConfiguration.set(
+                "properties", withoutCredentialIrrelevantPropertyKeys(comparisonConfiguration.get("properties")));
+        return comparisonConfiguration;
+    }
+
+    private JsonNode withoutCredentialIrrelevantPropertyKeys(JsonNode propertiesNode) {
+        ArrayNode filteredProperties = objectMapper.createArrayNode();
+        if (propertiesNode == null || !propertiesNode.isArray()) {
+            return filteredProperties;
+        }
+
+        for (JsonNode propertyNode : propertiesNode) {
+            JsonNode keyNode = propertyNode.get("key");
+            if (keyNode != null
+                    && keyNode.isTextual()
+                    && CREDENTIAL_BINDING_IRRELEVANT_PROPERTY_KEYS.contains(keyNode.asText())) {
+                continue;
+            }
+            filteredProperties.add(propertyNode);
+        }
+        return filteredProperties;
     }
 
     private boolean containsEncryptedValue(Object source) {
