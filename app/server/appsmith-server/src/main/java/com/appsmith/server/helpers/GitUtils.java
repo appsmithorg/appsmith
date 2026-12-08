@@ -31,7 +31,7 @@ public class GitUtils {
      * the port number could be not present as well. e.g. ssh://_ab-xy@domain.com:/v3/newJet/ai/zilla
      */
     public static final Pattern URL_PATTERN_WITH_SCHEME =
-            Pattern.compile("^ssh://([a-z_][\\w-]+@)?(?<host>[\\w-.]+)(:(?<port>\\d*))?/+(?<path>.+?)(\\.git)?$");
+            Pattern.compile("^ssh://([a-z_][\\w-]*@)?(?<host>[\\w-.]+)(:(?<port>\\d*))?/+(?<path>.+?)(\\.git)?$");
 
     /**
      * Pattern for validating the ssh address if it strictly doesn't start with a scheme
@@ -40,7 +40,7 @@ public class GitUtils {
      * the port number could be not present as well. e.g. ssh://_ab-xy@domain.com:/v3/newJet/ai/zilla
      */
     public static final Pattern URL_PATTERN_WITHOUT_SCHEME =
-            Pattern.compile("^[a-z_][\\w-]+@(?<host>[\\w-.]+):/*(?<path>.+?)(\\.git)?$");
+            Pattern.compile("^[a-z_][\\w-]*@(?<host>[\\w-.]+):/*(?<path>.+?)(\\.git)?$");
 
     /**
      * Sample repo urls :
@@ -67,7 +67,11 @@ public class GitUtils {
                     "Remote URL is incorrect. Please add a URL in standard format. Example: git@example.com:username/reponame.git");
         }
 
-        return "https://" + match.group("host") + "/" + match.group("path");
+        String host = match.group("host");
+        if ("ssh.bitbucket.org".equalsIgnoreCase(host)) {
+            host = "bitbucket.org";
+        }
+        return "https://" + host + "/" + match.group("path");
     }
 
     /**
@@ -139,6 +143,13 @@ public class GitUtils {
     public static String getGitProviderName(String sshUrl) {
         if (StringUtils.isEmptyOrNull(sshUrl)) {
             return "";
+        }
+        Matcher match = URL_PATTERN_WITH_SCHEME.matcher(sshUrl);
+        if (!match.matches()) {
+            match = URL_PATTERN_WITHOUT_SCHEME.matcher(sshUrl);
+        }
+        if (match.matches() && "ssh.bitbucket.org".equalsIgnoreCase(match.group("host"))) {
+            return "bitbucket";
         }
         return sshUrl.split("\\.")[0].replaceFirst("git@", "");
     }

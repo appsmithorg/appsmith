@@ -149,6 +149,69 @@ mongodbCommunity:
 
 Scaling from 1 to 3 after the fact is a value change on upgrade — the operator handles adding members to the replica set without downtime.
 
+### Install from a private registry
+
+Use this configuration when the cluster cannot pull from `quay.io` and `docker.io`, for example in an air-gapped network.
+
+The images must be in a registry that the nodes can reach. The operator sets `imagePullPolicy: Always` on some containers in the MongoDB pods. Images that you load directly onto the nodes do not work for those containers.
+
+1. List the images that the chart uses. Run this command with the values for your install:
+
+   ```bash
+   helm template appsmith appsmith/appsmith -n appsmith -f values.yaml \
+     | grep -E -A1 'image:|name: (MDB_COMMUNITY_AGENT_IMAGE|VERSION_UPGRADE_HOOK_IMAGE|READINESS_PROBE_IMAGE)$' \
+     | grep -E 'image:|value:' \
+     | sed -E 's/.*(image|value): *"?([^"]*)"?$/\2/' \
+     | sort -u
+   ```
+
+2. Copy each image to your registry. Keep the image path after `quay.io/` or `docker.io/`, and keep the tag. The MongoDB server image is different:
+   - The operator uses `mongodbCommunity.version` as the tag for any registry other than `quay.io/mongodb` and `docker.io/mongodb`.
+   - Copy `quay.io/mongodb/mongodb-community-server:<version>-ubi8` to `<your-registry>/mongodb/mongodb-community-server:<version>`, where `<version>` is the value of `mongodbCommunity.version`.
+
+3. Set the image values. The example uses `registry.example.com` as the registry and a pull Secret named `regcred`:
+
+   ```yaml
+   image:
+     registry: registry.example.com
+     pullSecrets: regcred
+   mongodb:
+     enabled: false
+   mongodbCommunity:
+     enabled: true
+     passwordInit:
+       image:
+         registry: registry.example.com
+         repository: alpine/kubectl
+         tag: "1.34.2"
+   mongodbOperator:
+     enabled: true
+     registry:
+       imagePullSecrets: regcred
+       operator: registry.example.com/mongodb
+       versionUpgradeHook: registry.example.com/mongodb
+       readinessProbe: registry.example.com/mongodb
+     community:
+       mongodb:
+         repo: registry.example.com/mongodb   # MongoDB server, for the operator and the Appsmith init container
+       registry:
+         agent: registry.example.com/mongodb
+   ```
+
+   | Value | Images it sets |
+   |---|---|
+   | `mongodbOperator.registry.operator` | Operator |
+   | `mongodbOperator.community.mongodb.repo` | MongoDB server, in the MongoDB pods and in the Appsmith `mongo-init-container` |
+   | `mongodbOperator.community.registry.agent` | MongoDB agent, in the MongoDB pods |
+   | `mongodbOperator.registry.versionUpgradeHook`, `mongodbOperator.registry.readinessProbe` | Init containers in the MongoDB pods |
+   | `mongodbCommunity.passwordInit.image.*` | Password init Job. The Job does not run when `mongodbCommunity.auth.passwordSecretName` is set. |
+   | `mongodbOperator.registry.imagePullSecrets` | Pull Secret for the operator and for the MongoDB pods |
+   | `image.pullSecrets` | Pull Secret for the Appsmith pod and the password init Job |
+
+   Create the pull Secret in the release namespace before you install. Redis, PostgreSQL and the Redis password Job have their own image values.
+
+4. Run the command from step 1 again. Make sure that no MongoDB or operator image points to `quay.io` or `docker.io`.
+
 ---
 
 ## Deploying with ArgoCD
