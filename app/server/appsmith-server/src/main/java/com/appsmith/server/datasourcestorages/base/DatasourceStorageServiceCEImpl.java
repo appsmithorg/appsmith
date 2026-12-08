@@ -76,7 +76,7 @@ public class DatasourceStorageServiceCEImpl implements DatasourceStorageServiceC
      * parameters, and any other property keys remain credential-binding relevant.
      */
     private static final Set<String> CREDENTIAL_BINDING_IRRELEVANT_PROPERTY_KEYS =
-            Set.of("emailAddress", "userAuthorizedSheetIds");
+            Set.of(FieldName.EMAIL_ADDRESS, FieldName.USER_AUTHORIZED_SHEET_IDS);
 
     public DatasourceStorageServiceCEImpl(
             DatasourceStorageRepository repository,

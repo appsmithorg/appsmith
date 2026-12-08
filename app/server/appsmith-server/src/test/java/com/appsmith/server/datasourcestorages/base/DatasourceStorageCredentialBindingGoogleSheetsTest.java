@@ -7,6 +7,7 @@ import com.appsmith.external.models.DatasourceStorage;
 import com.appsmith.external.models.Endpoint;
 import com.appsmith.external.models.OAuth2;
 import com.appsmith.external.models.Property;
+import com.appsmith.server.constants.FieldName;
 import com.appsmith.server.helpers.PluginExecutorHelper;
 import com.appsmith.server.plugins.base.PluginService;
 import com.appsmith.server.repositories.DatasourceStorageRepository;
@@ -71,13 +72,13 @@ class DatasourceStorageCredentialBindingGoogleSheetsTest {
         AuthenticationResponse authenticationResponse = managedOAuthTokens();
         DatasourceConfiguration storedConfiguration =
                 configurationWithManagedOAuth("https://www.googleapis.com/auth/drive.file", authenticationResponse);
-        storedConfiguration.setProperties(List.of(new Property("emailAddress", "sheets-user@example.com")));
+        storedConfiguration.setProperties(List.of(new Property(FieldName.EMAIL_ADDRESS, "sheets-user@example.com")));
 
         DatasourceConfiguration requestConfiguration =
                 configurationWithManagedOAuthRequest("https://www.googleapis.com/auth/drive.file");
         requestConfiguration.setProperties(List.of(
-                new Property("emailAddress", "sheets-user@example.com"),
-                new Property("userAuthorizedSheetIds", List.of("sheet-file-id-1"))));
+                new Property(FieldName.EMAIL_ADDRESS, "sheets-user@example.com"),
+                new Property(FieldName.USER_AUTHORIZED_SHEET_IDS, List.of("sheet-file-id-1"))));
 
         // When
         DatasourceCredentialBindingResult result = datasourceStorageService.bindStoredCredentials(
@@ -94,7 +95,7 @@ class DatasourceStorageCredentialBindingGoogleSheetsTest {
         assertThat(boundOAuth.getIsAuthorized()).isTrue();
         assertThat(boundConfiguration.getProperties())
                 .extracting(Property::getKey)
-                .containsExactly("emailAddress", "userAuthorizedSheetIds");
+                .containsExactly(FieldName.EMAIL_ADDRESS, FieldName.USER_AUTHORIZED_SHEET_IDS);
         assertThat(boundConfiguration.getProperties().get(1).getValue()).isEqualTo(List.of("sheet-file-id-1"));
     }
 
@@ -106,7 +107,7 @@ class DatasourceStorageCredentialBindingGoogleSheetsTest {
                 configurationWithManagedOAuth("https://www.googleapis.com/auth/drive.file", authenticationResponse);
         DatasourceConfiguration requestConfiguration =
                 configurationWithManagedOAuthRequest("https://www.googleapis.com/auth/drive.file");
-        requestConfiguration.setProperties(List.of(new Property("emailAddress", "sheets-user@example.com")));
+        requestConfiguration.setProperties(List.of(new Property(FieldName.EMAIL_ADDRESS, "sheets-user@example.com")));
 
         // When
         DatasourceCredentialBindingResult result = datasourceStorageService.bindStoredCredentials(
@@ -121,7 +122,7 @@ class DatasourceStorageCredentialBindingGoogleSheetsTest {
         assertThat(boundOAuth.getIsAuthorized()).isTrue();
         assertThat(result.datasourceStorage().getDatasourceConfiguration().getProperties())
                 .extracting(Property::getKey, Property::getValue)
-                .containsExactly(tuple("emailAddress", "sheets-user@example.com"));
+                .containsExactly(tuple(FieldName.EMAIL_ADDRESS, "sheets-user@example.com"));
     }
 
     @Test
@@ -130,13 +131,13 @@ class DatasourceStorageCredentialBindingGoogleSheetsTest {
         AuthenticationResponse authenticationResponse = managedOAuthTokens();
         DatasourceConfiguration storedConfiguration =
                 configurationWithManagedOAuth("https://www.googleapis.com/auth/drive.file", authenticationResponse);
-        storedConfiguration.setProperties(List.of(new Property("emailAddress", "sheets-user@example.com")));
+        storedConfiguration.setProperties(List.of(new Property(FieldName.EMAIL_ADDRESS, "sheets-user@example.com")));
 
         DatasourceConfiguration requestConfiguration =
                 configurationWithManagedOAuthRequest("https://www.googleapis.com/auth/spreadsheets.readonly");
         requestConfiguration.setProperties(List.of(
-                new Property("emailAddress", "sheets-user@example.com"),
-                new Property("userAuthorizedSheetIds", List.of("sheet-file-id-1"))));
+                new Property(FieldName.EMAIL_ADDRESS, "sheets-user@example.com"),
+                new Property(FieldName.USER_AUTHORIZED_SHEET_IDS, List.of("sheet-file-id-1"))));
 
         // When
         DatasourceCredentialBindingResult result = datasourceStorageService.bindStoredCredentials(
@@ -159,14 +160,43 @@ class DatasourceStorageCredentialBindingGoogleSheetsTest {
         DatasourceConfiguration storedConfiguration =
                 configurationWithManagedOAuth("https://www.googleapis.com/auth/drive.file", authenticationResponse);
         storedConfiguration.setHeaders(List.of(new Property("X-Tenant", "trusted")));
-        storedConfiguration.setProperties(List.of(new Property("emailAddress", "sheets-user@example.com")));
+        storedConfiguration.setProperties(List.of(new Property(FieldName.EMAIL_ADDRESS, "sheets-user@example.com")));
 
         DatasourceConfiguration requestConfiguration =
                 configurationWithManagedOAuthRequest("https://www.googleapis.com/auth/drive.file");
         requestConfiguration.setHeaders(List.of(new Property("X-Tenant", "changed")));
         requestConfiguration.setProperties(List.of(
-                new Property("emailAddress", "sheets-user@example.com"),
-                new Property("userAuthorizedSheetIds", List.of("sheet-file-id-1"))));
+                new Property(FieldName.EMAIL_ADDRESS, "sheets-user@example.com"),
+                new Property(FieldName.USER_AUTHORIZED_SHEET_IDS, List.of("sheet-file-id-1"))));
+
+        // When
+        DatasourceCredentialBindingResult result = datasourceStorageService.bindStoredCredentials(
+                storageWithConfiguration(requestConfiguration), storageWithConfiguration(storedConfiguration));
+        OAuth2 boundOAuth =
+                (OAuth2) result.datasourceStorage().getDatasourceConfiguration().getAuthentication();
+
+        // Then
+        assertThat(result.connectionConfigurationChanged()).isTrue();
+        assertThat(result.changedConnectionSettingGroups()).contains("properties");
+        assertThat(result.credentialSource()).isEqualTo(DatasourceCredentialBindingResult.CredentialSource.CLEARED);
+        assertThat(boundOAuth.getAuthenticationResponse()).isNull();
+        assertThat(boundOAuth.getAuthenticationStatus()).isEqualTo(AuthenticationDTO.AuthenticationStatus.NONE);
+        assertThat(boundOAuth.getIsAuthorized()).isFalse();
+    }
+
+    @Test
+    void should_clearStoredOAuthTokens_when_nonAllowlistedPropertyKeyChanges() {
+        // Given
+        AuthenticationResponse authenticationResponse = managedOAuthTokens();
+        DatasourceConfiguration storedConfiguration =
+                configurationWithManagedOAuth("https://www.googleapis.com/auth/drive.file", authenticationResponse);
+        storedConfiguration.setProperties(List.of(
+                new Property(FieldName.EMAIL_ADDRESS, "sheets-user@example.com"), new Property("account", "trusted")));
+
+        DatasourceConfiguration requestConfiguration =
+                configurationWithManagedOAuthRequest("https://www.googleapis.com/auth/drive.file");
+        requestConfiguration.setProperties(List.of(
+                new Property(FieldName.EMAIL_ADDRESS, "sheets-user@example.com"), new Property("account", "changed")));
 
         // When
         DatasourceCredentialBindingResult result = datasourceStorageService.bindStoredCredentials(
