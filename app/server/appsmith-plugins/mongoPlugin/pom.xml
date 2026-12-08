@@ -30,4 +30,20 @@
         </dependency>
     </dependencies>
 
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <environmentVariables>
+                        <!-- The platform database of the test JVM. The host policy tests expect Mongo datasources
+                             that name one of these hosts to be refused. -->
+                        <APPSMITH_DB_URL>mongodb://10.255.255.1:27017,platform-db.appsmith.test:27017/appsmith</APPSMITH_DB_URL>
+                    </environmentVariables>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
 </project>
