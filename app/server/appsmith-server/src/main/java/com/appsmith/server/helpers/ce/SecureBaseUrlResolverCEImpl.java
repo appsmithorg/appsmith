@@ -99,6 +99,11 @@ public class SecureBaseUrlResolverCEImpl implements SecureBaseUrlResolverCE {
     }
 
     @Override
+    public Mono<String> getConfiguredBaseUrl() {
+        return StringUtils.hasText(appsmithBaseUrl) ? Mono.just(appsmithBaseUrl) : Mono.empty();
+    }
+
+    @Override
     public Mono<Boolean> isBaseUrlConfigurationHealthy() {
         return Mono.just(StringUtils.hasText(appsmithBaseUrl));
     }

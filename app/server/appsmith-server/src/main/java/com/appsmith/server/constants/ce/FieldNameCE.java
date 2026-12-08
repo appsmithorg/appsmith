@@ -195,6 +195,10 @@ public class FieldNameCE {
     public static final String VIEW_MODE = "viewMode";
     public static final String USER_EMAILS = "userEmails";
     public static final String NUMBER_OF_USERS_INVITED = "numberOfUsersInvited";
+    public static final String ACCOUNT_RECOVERY_ISSUED_BY = "issuedBy";
+    public static final String ACCOUNT_RECOVERY_LINK_TYPE = "linkType";
+    // The issuer of a link that the emergency command appsmithctl recover-account asked for. It is not a user id.
+    public static final String ACCOUNT_RECOVERY_ISSUER_EMERGENCY_COMMAND = "appsmithctl";
 
     public static final String ASSIGNED_USERS_TO_PERMISSION_GROUPS = "assigned_users";
     public static final String UNASSIGNED_USERS_FROM_PERMISSION_GROUPS = "unassigned_users";

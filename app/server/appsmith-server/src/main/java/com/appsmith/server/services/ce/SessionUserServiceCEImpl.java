@@ -10,6 +10,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.data.redis.core.ReactiveRedisOperations;
 import org.springframework.data.redis.core.ScanOptions;
+import org.springframework.data.redis.serializer.SerializationException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
@@ -103,6 +104,10 @@ public class SessionUserServiceCEImpl implements SessionUserServiceCE {
     /**
      * This method returns a Flux of tuples, where the first element is the session key, and the second element is the
      * corresponding User object.
+     *
+     * <p>A session entry that holds no signed-in {@link User} is left out. So is an entry that cannot be
+     * deserialized. One such entry must not fail the scan for every caller. A failure to reach Redis still fails
+     * the scan.
      */
     public Flux<Tuple2<String, User>> getSessionKeysWithUserSessions() {
         return redisOperations
@@ -117,10 +122,22 @@ public class SessionUserServiceCEImpl implements SessionUserServiceCE {
                                 .filter(e -> e.getValue() != null
                                         && (SESSION_ATTRIBUTE + DEFAULT_SPRING_SECURITY_CONTEXT_ATTR_NAME)
                                                 .equals(e.getKey()))
-                                .map(e -> (User) ((SecurityContext) e.getValue())
-                                        .getAuthentication()
-                                        .getPrincipal())
-                                .next()));
+                                .flatMap(e -> Mono.justOrEmpty(signedInUser(e.getValue())))
+                                .next()
+                                // The session key is a credential, so it is not logged.
+                                .onErrorResume(SerializationException.class, error -> {
+                                    log.warn("Skipped a session entry that could not be deserialized");
+                                    return Mono.empty();
+                                })));
+    }
+
+    private static User signedInUser(Object securityContext) {
+        if (securityContext instanceof SecurityContext context
+                && context.getAuthentication() != null
+                && context.getAuthentication().getPrincipal() instanceof User user) {
+            return user;
+        }
+        return null;
     }
 
     @Override

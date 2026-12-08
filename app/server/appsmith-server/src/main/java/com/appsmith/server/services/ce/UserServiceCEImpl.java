@@ -1,10 +1,12 @@
 package com.appsmith.server.services.ce;
 
+import com.appsmith.external.constants.AnalyticsEvents;
 import com.appsmith.external.helpers.EncryptionHelper;
 import com.appsmith.server.acl.AclPermission;
 import com.appsmith.server.configurations.CommonConfig;
 import com.appsmith.server.constants.FieldName;
 import com.appsmith.server.constants.RateLimitConstants;
+import com.appsmith.server.domains.AccountRecoveryLinkType;
 import com.appsmith.server.domains.EmailVerificationToken;
 import com.appsmith.server.domains.LoginSource;
 import com.appsmith.server.domains.Organization;
@@ -15,6 +17,7 @@ import com.appsmith.server.domains.UserData;
 import com.appsmith.server.domains.Workspace;
 import com.appsmith.server.dtos.EmailTokenDTO;
 import com.appsmith.server.dtos.InviteUsersDTO;
+import com.appsmith.server.dtos.PasswordResetLink;
 import com.appsmith.server.dtos.ResendEmailVerificationDTO;
 import com.appsmith.server.dtos.ResetUserPasswordDTO;
 import com.appsmith.server.dtos.UserProfileDTO;
@@ -48,6 +51,8 @@ import org.apache.hc.core5.http.NameValuePair;
 import org.apache.hc.core5.http.message.BasicNameValuePair;
 import org.apache.hc.core5.net.WWWFormCodec;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.data.mongodb.core.query.UpdateDefinition;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
@@ -67,6 +72,7 @@ import org.springframework.web.server.WebSession;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
+import reactor.util.retry.Retry;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -116,6 +122,8 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
 
     protected static final WebFilterChain EMPTY_WEB_FILTER_CHAIN = serverWebExchange -> Mono.empty();
     private static final String FORGOT_PASSWORD_CLIENT_URL_FORMAT = "%s/user/resetPassword?token=%s";
+    private static final Duration PASSWORD_RESET_TOKEN_LIFETIME = Duration.ofMinutes(15);
+    private static final int CONCURRENT_TOKEN_SAVE_RETRIES = 3;
     private static final Pattern ALLOWED_ACCENTED_CHARACTERS_PATTERN = Pattern.compile("^[\\p{L} 0-9 .\'\\-]+$");
 
     private static final String EMAIL_VERIFICATION_CLIENT_URL_FORMAT =
@@ -181,7 +189,7 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
 
     /**
      * This function creates a one-time token for resetting the user's password. This token is stored in the `passwordResetToken`
-     * collection with an expiry time of 48 hours. The user must provide this one-time token when updating with the new password.
+     * collection and expires after 15 minutes. The user must provide this one-time token when updating with the new password.
      *
      * @param resetUserPasswordDTO DTO object containing the request params from form
      * @return True if email is sent successfully
@@ -237,16 +245,11 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
                             .flatMap(user -> {
                                 // an user found with the provided email address
                                 // Generate the password reset link for the user
-                                return passwordResetTokenRepository
-                                        .findByEmailAndOrganizationId(user.getEmail(), user.getOrganizationId())
-                                        .switchIfEmpty(Mono.defer(() -> {
-                                            PasswordResetToken passwordResetToken = new PasswordResetToken();
-                                            passwordResetToken.setEmail(user.getEmail());
-                                            passwordResetToken.setRequestCount(0);
-                                            passwordResetToken.setOrganizationId(organizationId);
-                                            passwordResetToken.setFirstRequestTime(Instant.now());
-                                            return Mono.just(passwordResetToken);
-                                        }))
+                                return findOrNewPasswordResetToken(user)
+                                        // A link from an instance administrator stays the only working link
+                                        // until it is used or expires. This request issues nothing, sends no
+                                        // email and is not counted. The caller gets the same generic success.
+                                        .filter(resetToken -> !holdsUnexpiredTokenWithIssuer(resetToken))
                                         .flatMap(resetToken -> {
                                             // Track this request and check the per-account reset limit.
                                             // Anti-enumeration (CWE-204, GHSA-fvrq-g89c-fgg6): when a known
@@ -261,29 +264,164 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
                                             if (!isWithinResetLimit(resetToken)) {
                                                 return Mono.empty();
                                             }
-                                            resetToken.setTokenHash(passwordEncoder.encode(token));
+                                            issueToken(resetToken, user, token, null, null);
                                             return Mono.just(resetToken);
                                         });
                             });
                 })
-                .flatMap(passwordResetTokenRepository::save)
+                // Another request saved a token for the account after this request read the document. That token
+                // stays. This request sends no email, and the caller gets the same generic success.
+                .flatMap(resetToken -> passwordResetTokenRepository
+                        .save(resetToken)
+                        .onErrorResume(UserServiceCEImpl::isConcurrentTokenSave, error -> {
+                            log.warn(
+                                    "Did not save the password reset token of user {}, because another request saved one first: {}",
+                                    resetToken.getUserId(),
+                                    error.getClass().getSimpleName());
+                            return Mono.empty();
+                        }))
                 .flatMap(passwordResetToken -> {
-                    log.debug("Password reset Token: {} for email: {}", token, passwordResetToken.getEmail());
-
-                    List<NameValuePair> nameValuePairs = new ArrayList<>(2);
-                    nameValuePairs.add(new BasicNameValuePair("email", passwordResetToken.getEmail()));
-                    nameValuePairs.add(new BasicNameValuePair("token", token));
-                    String urlParams = WWWFormCodec.format(nameValuePairs, StandardCharsets.UTF_8);
-                    String resetUrl = String.format(
-                            FORGOT_PASSWORD_CLIENT_URL_FORMAT,
-                            resetUserPasswordDTO.getBaseUrl(),
-                            EncryptionHelper.encrypt(urlParams));
-
-                    log.debug("Password reset url for email: {}: {}", passwordResetToken.getEmail(), resetUrl);
+                    String resetUrl =
+                            buildPasswordResetUrl(resetUserPasswordDTO.getBaseUrl(), passwordResetToken, token);
 
                     return emailService.sendForgotPasswordEmail(email, resetUrl, resetUserPasswordDTO.getBaseUrl());
                 })
                 .thenReturn(true);
+    }
+
+    /**
+     * Issues a reset token for the account and returns the link, without sending an email. The caller checks that
+     * the administrator may do this and that the account is eligible.
+     * <ul>
+     *   <li>The account decides the type of the link. An enabled account gets a
+     *       {@link AccountRecoveryLinkType#RECOVERY} link. An account that is not enabled gets an
+     *       {@link AccountRecoveryLinkType#ACTIVATION} link.</li>
+     *   <li>The link replaces any earlier link of the account.</li>
+     *   <li>The forgot-password limit does not block this link, and this link does not count against it.</li>
+     *   <li>The account is checked again when the link is used. See
+     *       {@code checkAccountCanBeActivatedByPasswordReset}.</li>
+     * </ul>
+     *
+     * @param issuedBy who generates the link: the user id of an instance administrator, or the marker of the
+     *                 emergency command. It is required.
+     */
+    @Override
+    public Mono<PasswordResetLink> createPasswordResetLink(User user, String baseUrl, String issuedBy) {
+        AccountRecoveryLinkType linkType =
+                user.isEnabled() ? AccountRecoveryLinkType.RECOVERY : AccountRecoveryLinkType.ACTIVATION;
+        return createLinkWithIssuer(user, baseUrl, issuedBy, linkType);
+    }
+
+    /**
+     * Issues a {@link AccountRecoveryLinkType#SSO_LOCAL_PASSWORD} link. The other rules are those of
+     * {@link #createPasswordResetLink}. The issuer is always the emergency command, so no caller can issue this
+     * type in the name of a user. When the link is used, {@code checkAccountCanBeActivatedByPasswordReset} checks
+     * the issuer, and that the account is still an enabled instance administrator.
+     */
+    @Override
+    public Mono<PasswordResetLink> createSsoLocalPasswordLink(User user, String baseUrl) {
+        return createLinkWithIssuer(
+                user,
+                baseUrl,
+                FieldName.ACCOUNT_RECOVERY_ISSUER_EMERGENCY_COMMAND,
+                AccountRecoveryLinkType.SSO_LOCAL_PASSWORD);
+    }
+
+    private Mono<PasswordResetLink> createLinkWithIssuer(
+            User user, String baseUrl, String issuedBy, AccountRecoveryLinkType linkType) {
+        if (!StringUtils.hasText(issuedBy)) {
+            return Mono.error(new AppsmithException(AppsmithError.INVALID_PARAMETER, FieldName.USER));
+        }
+        if (!StringUtils.hasText(baseUrl)) {
+            return Mono.error(new AppsmithException(AppsmithError.INVALID_PARAMETER, FieldName.ORIGIN));
+        }
+
+        final String token = UUID.randomUUID().toString();
+
+        return Mono.defer(() -> findOrNewPasswordResetToken(user))
+                .flatMap(resetToken -> {
+                    issueToken(resetToken, user, token, issuedBy, linkType);
+                    return passwordResetTokenRepository.save(resetToken);
+                })
+                // Another request saved a token for the account between the read and the save. This link replaces
+                // every earlier link, so read the document again and save.
+                .retryWhen(Retry.max(CONCURRENT_TOKEN_SAVE_RETRIES)
+                        .filter(UserServiceCEImpl::isConcurrentTokenSave)
+                        .onRetryExhaustedThrow((spec, signal) -> signal.failure()))
+                .map(resetToken -> new PasswordResetLink(
+                        buildPasswordResetUrl(baseUrl, resetToken, token),
+                        resetToken.getExpiresAt(),
+                        resetToken.getLinkType()));
+    }
+
+    /**
+     * Whether a save of a token document failed because another request saved a token for the same account first.
+     * <ul>
+     *   <li>{@link OptimisticLockingFailureException}: the document changed after this request read it.</li>
+     *   <li>{@link DuplicateKeyException}: the account had no document, and both requests tried to create one.</li>
+     * </ul>
+     */
+    private static boolean isConcurrentTokenSave(Throwable error) {
+        return error instanceof OptimisticLockingFailureException || error instanceof DuplicateKeyException;
+    }
+
+    /**
+     * Returns the token document of the account. An account that has none gets a new document that is not saved yet.
+     */
+    private Mono<PasswordResetToken> findOrNewPasswordResetToken(User user) {
+        return passwordResetTokenRepository
+                .findByEmailAndOrganizationId(user.getEmail(), user.getOrganizationId())
+                .switchIfEmpty(Mono.defer(() -> {
+                    PasswordResetToken passwordResetToken = new PasswordResetToken();
+                    passwordResetToken.setEmail(user.getEmail());
+                    passwordResetToken.setRequestCount(0);
+                    passwordResetToken.setOrganizationId(user.getOrganizationId());
+                    passwordResetToken.setFirstRequestTime(Instant.now());
+                    return Mono.just(passwordResetToken);
+                }));
+    }
+
+    /**
+     * Writes a new token onto the token document. Every token is issued here, so each one gets a hash, an expiry,
+     * the id of its account, its issuer and its link type. The request counter is not changed.
+     *
+     * @param user     the account the token is for
+     * @param issuedBy null for a forgot-password request, otherwise who issues the token
+     * @param linkType null for a forgot-password request, otherwise what the link does
+     */
+    private void issueToken(
+            PasswordResetToken resetToken, User user, String token, String issuedBy, AccountRecoveryLinkType linkType) {
+        resetToken.setUserId(user.getId());
+        resetToken.setTokenHash(passwordEncoder.encode(token));
+        resetToken.setExpiresAt(Instant.now().plus(PASSWORD_RESET_TOKEN_LIFETIME));
+        resetToken.setIssuedBy(issuedBy);
+        resetToken.setLinkType(linkType);
+    }
+
+    /** Builds the reset link. The token and the link are credentials. Never write either to a log. */
+    private static String buildPasswordResetUrl(String baseUrl, PasswordResetToken resetToken, String token) {
+        List<NameValuePair> nameValuePairs = new ArrayList<>(2);
+        nameValuePairs.add(new BasicNameValuePair("email", resetToken.getEmail()));
+        nameValuePairs.add(new BasicNameValuePair("token", token));
+        String urlParams = WWWFormCodec.format(nameValuePairs, StandardCharsets.UTF_8);
+        return String.format(FORGOT_PASSWORD_CLIENT_URL_FORMAT, baseUrl, EncryptionHelper.encrypt(urlParams));
+    }
+
+    /**
+     * A link from an instance administrator or from the emergency command has an issuer. A forgot-password token has
+     * none. The issuer is a user id or the marker of the emergency command, so it is never used to find a user.
+     */
+    private static boolean hasIssuer(PasswordResetToken resetToken) {
+        return resetToken.getIssuedBy() != null;
+    }
+
+    private static boolean holdsUnexpiredTokenWithIssuer(PasswordResetToken resetToken) {
+        return hasIssuer(resetToken) && !isExpired(resetToken);
+    }
+
+    /** A token with an issuer that was saved before the link type existed works as a recovery link. */
+    private static AccountRecoveryLinkType linkTypeOf(PasswordResetToken resetToken) {
+        return resetToken.getLinkType() == null ? AccountRecoveryLinkType.RECOVERY : resetToken.getLinkType();
     }
 
     /**
@@ -354,7 +492,16 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
                 .flatMap(organizationId -> passwordResetTokenRepository.findByEmailAndOrganizationId(
                         emailTokenDTO.getEmail(), organizationId))
                 .switchIfEmpty(Mono.error(new AppsmithException(AppsmithError.INVALID_PASSWORD_RESET)))
-                .map(obj -> this.passwordEncoder.matches(emailTokenDTO.getToken(), obj.getTokenHash()));
+                .map(resetToken -> !isExpired(resetToken)
+                        && this.passwordEncoder.matches(emailTokenDTO.getToken(), resetToken.getTokenHash()));
+    }
+
+    /**
+     * A reset token works until its expiry. A token with no expiry was issued before the expiry was checked here,
+     * and is treated as expired.
+     */
+    private static boolean isExpired(PasswordResetToken resetToken) {
+        return resetToken.getExpiresAt() == null || !Instant.now().isBefore(resetToken.getExpiresAt());
     }
 
     /**
@@ -385,98 +532,211 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
                 .flatMap(organization -> passwordResetTokenRepository.findByEmailAndOrganizationId(
                         emailTokenDTO.getEmail(), organization.getId()))
                 .switchIfEmpty(Mono.error(new AppsmithException(AppsmithError.INVALID_PASSWORD_RESET)))
-                .map(passwordResetToken -> {
-                    boolean matches =
-                            this.passwordEncoder.matches(emailTokenDTO.getToken(), passwordResetToken.getTokenHash());
-                    if (!matches) {
-                        throw new AppsmithException(AppsmithError.GENERIC_BAD_REQUEST, FieldName.TOKEN);
-                    } else {
-                        return emailTokenDTO.getEmail();
+                .flatMap(resetToken -> {
+                    if (!this.passwordEncoder.matches(emailTokenDTO.getToken(), resetToken.getTokenHash())) {
+                        return Mono.error(new AppsmithException(AppsmithError.GENERIC_BAD_REQUEST, FieldName.TOKEN));
                     }
-                })
-                .zipWith(orgIdMono)
-                .flatMap(tuple -> {
-                    String emailAddress = tuple.getT1();
-                    String orgId = tuple.getT2();
-                    return repository
-                            .findByEmailAndOrganizationId(emailAddress, orgId)
-                            .switchIfEmpty(Mono.error(new AppsmithException(
-                                    AppsmithError.NO_RESOURCE_FOUND, FieldName.USER, emailAddress)));
-                })
-                .flatMap(this::checkAccountCanBeActivatedByPasswordReset)
-                .zipWith(organizationMono)
-                .flatMap(tuple -> {
-                    User userFromDb = tuple.getT1();
-                    OrganizationConfiguration organizationConfiguration =
-                            tuple.getT2().getOrganizationConfiguration();
-                    boolean isStrongPasswordPolicyEnabled = organizationConfiguration != null
-                            && Boolean.TRUE.equals(organizationConfiguration.getIsStrongPasswordPolicyEnabled());
-
-                    if (!validateUserPassword(user.getPassword(), isStrongPasswordPolicyEnabled)) {
-                        return isStrongPasswordPolicyEnabled
-                                ? Mono.error(new AppsmithException(
-                                        AppsmithError.INSUFFICIENT_PASSWORD_STRENGTH,
-                                        LOGIN_PASSWORD_MIN_LENGTH,
-                                        LOGIN_PASSWORD_MAX_LENGTH))
-                                : Mono.error(new AppsmithException(
-                                        AppsmithError.INVALID_PASSWORD_LENGTH,
-                                        LOGIN_PASSWORD_MIN_LENGTH,
-                                        LOGIN_PASSWORD_MAX_LENGTH));
+                    if (isExpired(resetToken)) {
+                        return Mono.error(new AppsmithException(AppsmithError.INVALID_PASSWORD_RESET));
                     }
-
-                    // User has verified via the forgot password token verfication route. Allow the user to set
-                    // new password.
-                    userFromDb.setPasswordResetInitiated(false);
-                    userFromDb.setPassword(passwordEncoder.encode(user.getPassword()));
-
-                    // If the user has been invited but has not signed up yet, and is following the route of
-                    // reset
-                    // password flow to set up their password, enable the user's account as well
-                    userFromDb.setIsEnabled(true);
-
-                    return organizationService
-                            .getCurrentUserOrganizationId()
-                            .flatMap(organizationId -> passwordResetTokenRepository.findByEmailAndOrganizationId(
-                                    userFromDb.getEmail(), organizationId))
+                    return orgIdMono
+                            .flatMap(orgId -> repository.findByEmailAndOrganizationId(emailTokenDTO.getEmail(), orgId))
                             .switchIfEmpty(Mono.error(new AppsmithException(
-                                    AppsmithError.NO_RESOURCE_FOUND, FieldName.TOKEN, emailTokenDTO.getToken())))
-                            .flatMap(passwordResetTokenRepository::delete)
-                            .then(repository.save(userFromDb))
-                            .doOnSuccess(result -> {
-                                // In a separate thread, we delete all other sessions of this user.
-                                sessionUserService
-                                        .logoutAllSessions(userFromDb.getEmail())
-                                        .subscribeOn(Schedulers.boundedElastic())
-                                        .subscribe();
-
-                                // we reset the counter for user's login attempts once password is reset
-                                rateLimitService
-                                        .resetCounter(
-                                                RateLimitConstants.BUCKET_KEY_FOR_LOGIN_API, userFromDb.getEmail())
-                                        .subscribeOn(Schedulers.boundedElastic())
-                                        .subscribe();
-                            })
-                            .thenReturn(true);
+                                    AppsmithError.NO_RESOURCE_FOUND, FieldName.USER, emailTokenDTO.getEmail())))
+                            .flatMap(userFromDb -> checkAccountCanBeActivatedByPasswordReset(userFromDb, resetToken))
+                            .zipWith(organizationMono)
+                            .flatMap(
+                                    tuple -> setPasswordWithResetToken(tuple.getT1(), tuple.getT2(), user, resetToken));
                 });
     }
 
     /**
-     * A password reset also activates an account that is not yet enabled. A system-generated account is never
-     * activated, and an account that is not yet enabled is activated only when signup is allowed for it.
+     * Sets the new password for a reset token that was already checked. The steps run in this order:
+     * <ol>
+     *   <li>Check the new password against the password policy. A refused password leaves the token usable.</li>
+     *   <li>Use up the token, if it has not expired in the meantime. Of two requests that present the same token,
+     *       only one gets past this step.</li>
+     *   <li>Save the new password.</li>
+     *   <li>Record a used recovery link.</li>
+     *   <li>End the other sessions of the account. The reset reports success only after this is done.</li>
+     * </ol>
      */
-    private Mono<User> checkAccountCanBeActivatedByPasswordReset(User userFromDb) {
-        if (TRUE.equals(userFromDb.getIsSystemGenerated())) {
+    private Mono<Boolean> setPasswordWithResetToken(
+            User userFromDb, Organization organization, User newPasswordHolder, PasswordResetToken resetToken) {
+        OrganizationConfiguration organizationConfiguration = organization.getOrganizationConfiguration();
+        boolean isStrongPasswordPolicyEnabled = organizationConfiguration != null
+                && Boolean.TRUE.equals(organizationConfiguration.getIsStrongPasswordPolicyEnabled());
+
+        if (!validateUserPassword(newPasswordHolder.getPassword(), isStrongPasswordPolicyEnabled)) {
+            return isStrongPasswordPolicyEnabled
+                    ? Mono.error(new AppsmithException(
+                            AppsmithError.INSUFFICIENT_PASSWORD_STRENGTH,
+                            LOGIN_PASSWORD_MIN_LENGTH,
+                            LOGIN_PASSWORD_MAX_LENGTH))
+                    : Mono.error(new AppsmithException(
+                            AppsmithError.INVALID_PASSWORD_LENGTH,
+                            LOGIN_PASSWORD_MIN_LENGTH,
+                            LOGIN_PASSWORD_MAX_LENGTH));
+        }
+
+        userFromDb.setPasswordResetInitiated(false);
+        userFromDb.setPassword(passwordEncoder.encode(newPasswordHolder.getPassword()));
+
+        // A person who was invited sets their first password with a reset link. That also activates the account.
+        userFromDb.setIsEnabled(true);
+
+        return passwordResetTokenRepository
+                .deleteByIdAndTokenHashAndExpiresAtAfter(resetToken.getId(), resetToken.getTokenHash(), Instant.now())
+                .filter(deletedCount -> deletedCount == 1)
+                .switchIfEmpty(Mono.error(new AppsmithException(AppsmithError.INVALID_PASSWORD_RESET)))
+                .then(Mono.defer(() -> repository.save(userFromDb)))
+                // The password is changed now. A used link from an administrator is recorded here, before the
+                // sessions end, so the record exists even when a later step fails.
+                .flatMap(savedUser -> hasIssuer(resetToken)
+                        ? recordAccountRecoveryCompleted(savedUser, resetToken).thenReturn(savedUser)
+                        : Mono.just(savedUser))
+                .flatMap(savedUser -> sessionUserService
+                        .logoutAllSessions(savedUser.getEmail())
+                        .onErrorMap(error -> {
+                            // The password is already changed here. The error tells the caller that sessions
+                            // opened with the old password may still be active.
+                            log.error(
+                                    "Could not end the sessions of user {} after a password reset",
+                                    savedUser.getId(),
+                                    error);
+                            return new AppsmithException(AppsmithError.INTERNAL_SERVER_ERROR);
+                        })
+                        .thenReturn(savedUser))
+                .doOnSuccess(savedUser ->
+                        // Clearing the login attempt counter is best effort. It does not decide the result.
+                        rateLimitService
+                                .resetCounter(RateLimitConstants.BUCKET_KEY_FOR_LOGIN_API, savedUser.getEmail())
+                                .subscribeOn(Schedulers.boundedElastic())
+                                .subscribe(
+                                        counterWasReset -> {},
+                                        error -> log.warn(
+                                                "Could not reset the login attempt counter of user {}",
+                                                savedUser.getId(),
+                                                error)))
+                .thenReturn(true);
+    }
+
+    /**
+     * Records that a link from an instance administrator was used.
+     * <ul>
+     *   <li>The log line is the record that is always written. It holds user ids and the link type only.</li>
+     *   <li>The analytics event is best effort. In EE it also writes the audit log entry. The password is already
+     *       changed here, so a failure of the event is logged and the reset still reports success.</li>
+     * </ul>
+     */
+    private Mono<Void> recordAccountRecoveryCompleted(User savedUser, PasswordResetToken resetToken) {
+        String issuedBy = resetToken.getIssuedBy();
+        String linkType = linkTypeOf(resetToken).name();
+        log.info(
+                "Account recovery link used for user {}. Link type: {}. The link was issued by {}",
+                savedUser.getId(),
+                linkType,
+                issuedBy);
+        return Mono.defer(() -> analyticsService.sendObjectEvent(
+                        AnalyticsEvents.ACCOUNT_RECOVERY_COMPLETED,
+                        savedUser,
+                        Map.of(
+                                FieldName.ACCOUNT_RECOVERY_ISSUED_BY,
+                                issuedBy,
+                                FieldName.ACCOUNT_RECOVERY_LINK_TYPE,
+                                linkType)))
+                .onErrorResume(error -> {
+                    log.warn("Could not record the completed account recovery of user {}", savedUser.getId(), error);
+                    return Mono.empty();
+                })
+                .then();
+    }
+
+    /**
+     * A password reset also activates an account that is not yet enabled. The rules are:
+     * <ul>
+     *   <li>A system-generated account is never activated.</li>
+     *   <li>A token works only for the account it was issued for. An account that was deleted and created again
+     *       with the same email is another account.</li>
+     *   <li>A token from the emergency command works only while the account is an instance administrator,
+     *       whatever its link type.</li>
+     *   <li>A token with an issuer works only while the account signs in with a password. The issuer is an
+     *       instance administrator or the emergency command. The account is checked again here because it can
+     *       change after the token was issued.
+     *       <ul>
+     *         <li>The one exception is an {@link AccountRecoveryLinkType#SSO_LOCAL_PASSWORD} token, which only the
+     *             emergency command issues. It is refused when its issuer is not the emergency command. It
+     *             works for an account that signs in with single sign-on, and only while that account is enabled
+     *             and is an instance administrator. The password is set and the
+     *             sign-in source of the account stays as it is.</li>
+     *         <li>A recovery token never activates an account. It only resets the password of an account that is
+     *             enabled.</li>
+     *         <li>An activation token never resets the password of an account that is enabled. It only activates
+     *             an account that is not enabled, and only when signup is allowed for it.</li>
+     *       </ul>
+     *   </li>
+     *   <li>A token from a forgot-password request activates an account that is not yet enabled only when signup
+     *       is allowed for it.</li>
+     * </ul>
+     * In EE, the signup check also checks that a seat is free.
+     */
+    private Mono<User> checkAccountCanBeActivatedByPasswordReset(User userFromDb, PasswordResetToken resetToken) {
+        if (TRUE.equals(userFromDb.getIsSystemGenerated())
+                || !Objects.equals(userFromDb.getId(), resetToken.getUserId())) {
             return Mono.error(new AppsmithException(AppsmithError.INVALID_PASSWORD_RESET));
         }
-        if (userFromDb.isEnabled()) {
-            return Mono.just(userFromDb);
-        }
-        return isSignupAllowed(userFromDb).flatMap(isSignupAllowed -> {
-            if (TRUE.equals(isSignupAllowed)) {
-                return Mono.just(userFromDb);
+        Mono<User> accountMono = Mono.just(userFromDb);
+        if (hasIssuer(resetToken)) {
+            AccountRecoveryLinkType linkType = linkTypeOf(resetToken);
+            if (AccountRecoveryLinkType.SSO_LOCAL_PASSWORD.equals(linkType)) {
+                return checkSsoLocalPasswordTokenCanBeUsed(userFromDb, resetToken);
             }
-            return Mono.error(new AppsmithException(AppsmithError.SIGNUP_DISABLED, userFromDb.getUsername()));
+            boolean isActivation = AccountRecoveryLinkType.ACTIVATION.equals(linkType);
+            // A recovery token needs an enabled account. An activation token needs one that is not enabled.
+            if (!LoginSource.FORM.equals(userFromDb.getSource()) || userFromDb.isEnabled() == isActivation) {
+                return Mono.error(new AppsmithException(AppsmithError.INVALID_PASSWORD_RESET));
+            }
+            if (FieldName.ACCOUNT_RECOVERY_ISSUER_EMERGENCY_COMMAND.equals(resetToken.getIssuedBy())) {
+                accountMono = requireInstanceAdministrator(userFromDb);
+            }
+        }
+        return accountMono.flatMap(account -> {
+            if (account.isEnabled()) {
+                return Mono.just(account);
+            }
+            return isSignupAllowed(account).flatMap(isSignupAllowed -> {
+                if (TRUE.equals(isSignupAllowed)) {
+                    return Mono.just(account);
+                }
+                return Mono.error(new AppsmithException(AppsmithError.SIGNUP_DISABLED, account.getUsername()));
+            });
         });
+    }
+
+    /**
+     * The check for a {@link AccountRecoveryLinkType#SSO_LOCAL_PASSWORD} token.
+     * <ul>
+     *   <li>Only the emergency command issues this type. A token of this type with another issuer is refused.</li>
+     *   <li>The account can change after the token was issued. So the token works only while the account is
+     *       enabled and is an instance administrator.</li>
+     *   <li>A failed or empty administrator check refuses the token.</li>
+     * </ul>
+     */
+    private Mono<User> checkSsoLocalPasswordTokenCanBeUsed(User userFromDb, PasswordResetToken resetToken) {
+        if (!FieldName.ACCOUNT_RECOVERY_ISSUER_EMERGENCY_COMMAND.equals(resetToken.getIssuedBy())
+                || !userFromDb.isEnabled()) {
+            return Mono.error(new AppsmithException(AppsmithError.INVALID_PASSWORD_RESET));
+        }
+        return requireInstanceAdministrator(userFromDb);
+    }
+
+    /** Refuses the token when the account is not an instance administrator, or when that check fails or is empty. */
+    private Mono<User> requireInstanceAdministrator(User userFromDb) {
+        return userUtils
+                .isSuperUser(userFromDb)
+                .filter(TRUE::equals)
+                .switchIfEmpty(Mono.error(new AppsmithException(AppsmithError.INVALID_PASSWORD_RESET)))
+                .thenReturn(userFromDb);
     }
 
     @Override
