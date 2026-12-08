@@ -2,6 +2,9 @@ package com.appsmith.server.helpers.ce;
 
 import com.appsmith.server.exceptions.AppsmithException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.lang.reflect.Field;
@@ -254,6 +257,36 @@ class SecureBaseUrlResolverCEImplTest {
         StepVerifier.create(resolver.isBaseUrlConfigurationHealthy())
                 .expectNext(false)
                 .verifyComplete();
+    }
+
+    // endregion
+
+    // region getConfiguredBaseUrl — for a caller that has no request address to compare, such as the emergency
+    // account recovery route.
+
+    @Test
+    void should_returnConfiguredBaseUrlWithoutTrailingSlash_when_baseUrlIsSet() throws Exception {
+        // Given
+        SecureBaseUrlResolverCEImpl resolver = newResolver("https://appsmith.example/", false);
+
+        // When
+        Mono<String> baseUrl = resolver.getConfiguredBaseUrl();
+
+        // Then
+        StepVerifier.create(baseUrl).expectNext("https://appsmith.example").verifyComplete();
+    }
+
+    @ParameterizedTest(name = "insecure origin-based links allowed: {0}")
+    @ValueSource(booleans = {false, true})
+    void should_returnNoBaseUrl_when_baseUrlIsNotSet(boolean allowInsecureOriginBasedLinks) throws Exception {
+        // Given
+        SecureBaseUrlResolverCEImpl resolver = newResolver("", allowInsecureOriginBasedLinks);
+
+        // When
+        Mono<String> baseUrl = resolver.getConfiguredBaseUrl();
+
+        // Then
+        StepVerifier.create(baseUrl).verifyComplete();
     }
 
     // endregion
