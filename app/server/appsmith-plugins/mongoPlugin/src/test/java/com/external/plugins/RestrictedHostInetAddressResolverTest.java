@@ -54,6 +54,26 @@ class RestrictedHostInetAddressResolverTest {
 
     @Test
     @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_refuseLookup_when_addressBelongsToPlatformDatabase() {
+        // When / Then: the address is private, and it is a host of the platform database, see APPSMITH_DB_URL in
+        // pom.xml
+        assertThatThrownBy(() -> resolver.lookupByName("10.255.255.1"))
+                .isInstanceOf(UnknownHostException.class)
+                .hasMessage(RestrictedHostFilter.HOST_NOT_ALLOWED);
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_returnAddresses_when_privateAddressIsNotThePlatformDatabase() throws UnknownHostException {
+        // When
+        List<InetAddress> addresses = resolver.lookupByName("10.255.255.2");
+
+        // Then
+        assertThat(addresses).extracting(InetAddress::getHostAddress).containsExactly("10.255.255.2");
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
     void should_refuseLookup_when_hostnameResolvesToBlockedAddress() {
         // When / Then
         assertThatThrownBy(() -> resolver.lookupByName("localhost"))

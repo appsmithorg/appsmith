@@ -16,6 +16,11 @@ const RATE_LIMIT = parseInt(process.env.APPSMITH_RATE_LIMIT || 100, 10)
 // Hashed bundle assets under /static/ get their own zone at ten times the base limit.
 const STATIC_RATE_LIMIT = RATE_LIMIT * 10
 
+// Matches a `token` query key and its value in a URL that a header holds. Each
+// letter of the key may be percent-encoded, as in `%74oken`.
+const tokenInUrlPattern =
+  "(?i)([?&;](?:t|%74)(?:o|%6f)(?:k|%6b)(?:e|%65)(?:n|%6e)=)[^&#;]*"
+
 // Which upstream proxy IPs Caddy may trust for X-Forwarded-* / Forwarded headers.
 // Default: private ranges only (covers same-VPC / in-cluster load balancers).
 // Operators behind a public edge proxy (Cloudflare, ALB, etc.) set
@@ -128,6 +133,29 @@ parts.push(`
 (all-config) {
   log {
     output stdout
+    # A link to set a password carries a one-time token in its query. Hide the
+    # value of every \`token\` query key so the access log never holds the token:
+    # - in the request URL,
+    # - in the Referer header,
+    # - in the headers that a proxy in front of Appsmith uses to pass on the
+    #   original URL. Caddy has no wildcard for header names, so each is listed.
+    # - in the Location header of a response.
+    # In a header the key is matched as text, so each letter of \`token\` may also be
+    # percent-encoded.
+    format filter {
+      wrap json
+      fields {
+        request>uri query {
+          replace token REDACTED
+        }
+        request>headers>Referer regexp "${tokenInUrlPattern}" "\${1}REDACTED"
+        request>headers>X-Original-Url regexp "${tokenInUrlPattern}" "\${1}REDACTED"
+        request>headers>X-Original-Uri regexp "${tokenInUrlPattern}" "\${1}REDACTED"
+        request>headers>X-Forwarded-Uri regexp "${tokenInUrlPattern}" "\${1}REDACTED"
+        request>headers>X-Rewrite-Url regexp "${tokenInUrlPattern}" "\${1}REDACTED"
+        resp_headers>Location regexp "${tokenInUrlPattern}" "\${1}REDACTED"
+      }
+    }
   }
 
   # skip logs for health check
@@ -172,7 +200,17 @@ parts.push(`
   request_body {
     max_size ${process.env.APPSMITH_CODEC_SIZE || 150}MB
   }
-  
+
+  # The backend serves /internal/* only to callers inside the container, such
+  # as RTS and appsmithctl. A public request to /internal/* gets a 404 here and
+  # never reaches the backend. Keep this the first handle block. Caddy tries
+  # handle blocks with one path by longest path first, and the other handle
+  # blocks in file order. So this block wins over a later proxy rule, unless
+  # that rule names a longer path under /internal/.
+  handle /internal/* {
+    error 404
+  }
+
   # MCP endpoints
   handle /mcp {
     import reverse_proxy ${process.env.APPSMITH_MCP_PORT || 8092}

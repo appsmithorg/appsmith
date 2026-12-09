@@ -58,6 +58,7 @@ import type { DefaultOptionType } from "rc-select/lib/Select";
 import log from "loglevel";
 import { getAppsmithConfigs } from "ee/configs";
 import { AddScriptTo, ScriptStatus, useScript } from "utils/hooks/useScript";
+import InviteWithoutEmailNote from "ee/pages/workspace/InviteWithoutEmailNote";
 
 const featureFlags = selectFeatureFlags(store.getState());
 const isFeatureEnabled = isGACEnabled(featureFlags);
@@ -320,6 +321,9 @@ function InviteUsersForm(props: any) {
 
   // set state for checking number of users invited
   const [numberOfUsersInvited, updateNumberOfUsersInvited] = useState(0);
+  // True after an invite succeeds. The note stays when the toast is gone.
+  const [showInviteWithoutEmailNote, setShowInviteWithoutEmailNote] =
+    useState(false);
 
   const recaptchaStatus = useScript(
     `https://www.google.com/recaptcha/api.js?render=${googleRecaptchaSiteKey.apiKey}`,
@@ -349,6 +353,7 @@ function InviteUsersForm(props: any) {
           : createMessage(INVITE_USER_SUBMIT_SUCCESS),
         { kind: "success" },
       );
+      setShowInviteWithoutEmailNote(true);
     }
   }, [submitSucceeded]);
 
@@ -543,6 +548,7 @@ function InviteUsersForm(props: any) {
           </WorkspaceText>
         </div>
       )}
+      {showInviteWithoutEmailNote && <InviteWithoutEmailNote />}
       <ErrorBox message={submitFailed}>
         {submitFailed && error && <Callout kind="error">{error}</Callout>}
       </ErrorBox>
