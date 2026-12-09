@@ -13,6 +13,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashSet;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -26,6 +30,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 class AccountRecoveryCommandContractTest {
 
     private static final String COMMAND_SOURCE = "app/client/packages/rts/src/ctl/recover_account.ts";
+
+    private static final String HEADING_BY_LINK_TYPE = "HEADING_BY_LINK_TYPE";
+
+    /** The body of the object, from its opening brace to the first closing brace. A heading holds no brace. */
+    private static final Pattern HEADING_OBJECT =
+            Pattern.compile("\\bconst\\s+" + HEADING_BY_LINK_TYPE + "\\b[^=]*=\\s*\\{([^}]*)}");
+
+    private static final Pattern HEADING_KEY = Pattern.compile("(?m)^\\s*[\"']?([A-Za-z_][A-Za-z0-9_]*)[\"']?\\s*:");
 
     private static String command;
 
@@ -102,17 +114,37 @@ class AccountRecoveryCommandContractTest {
 
     @ParameterizedTest(name = "link type {0}")
     @EnumSource(AccountRecoveryLinkType.class)
-    void should_knowEveryLinkTypeOfTheServer_when_commandPrintsALink(AccountRecoveryLinkType type) {
+    void should_haveAHeadingForEveryLinkTypeOfTheServer_when_commandPrintsALink(AccountRecoveryLinkType type) {
         // Given
         String name = type.name();
 
         // When
-        boolean commandKnowsType = command.matches("(?s).*\\b" + name + "\\b.*");
+        Set<String> linkTypesWithHeading = keysOfHeadingByLinkType(command);
 
         // Then
-        assertThat(commandKnowsType)
-                .as("%s must handle the link type %s", COMMAND_SOURCE, name)
-                .isTrue();
+        assertThat(linkTypesWithHeading)
+                .as("%s in %s must have the key %s", HEADING_BY_LINK_TYPE, COMMAND_SOURCE, name)
+                .contains(name);
+    }
+
+    @Test
+    void should_notReadALinkTypeAsAKey_when_itIsOnlyNamedOutsideTheHeadingObject() {
+        // Given
+        String source = String.join(
+                "\n",
+                "// ACTIVATION links are printed below.",
+                "const HEADING_BY_LINK_TYPE: Record<string, string> = {",
+                "  RECOVERY: \"Recovery link:\",",
+                "  // ACTIVATION: \"Activation link:\",",
+                "  \"SSO_LOCAL_PASSWORD\": \"ACTIVATION: a local password\",",
+                "};",
+                "const OTHER = { ACTIVATION: 1 };");
+
+        // When
+        Set<String> linkTypesWithHeading = keysOfHeadingByLinkType(source);
+
+        // Then
+        assertThat(linkTypesWithHeading).containsExactlyInAnyOrder("RECOVERY", "SSO_LOCAL_PASSWORD");
     }
 
     @Test
@@ -132,6 +164,28 @@ class AccountRecoveryCommandContractTest {
         assertThat(commandUsesLimit)
                 .as("%s must set PROOF_LIFETIME_MS to %d milliseconds", COMMAND_SOURCE, limitInMilliseconds)
                 .isTrue();
+    }
+
+    /**
+     * Returns the keys of the object {@code HEADING_BY_LINK_TYPE} in the source of the command. The command prints
+     * the heading of a link type only when the type is a key of that object.
+     * <ul>
+     *   <li>Each entry is on its own line, as Prettier writes it. A key is the first word of a line, with or
+     *       without quotes, and a colon follows it.</li>
+     *   <li>A link type in a comment, in a value or in another part of the source is not a key.</li>
+     * </ul>
+     */
+    private static Set<String> keysOfHeadingByLinkType(String source) {
+        Matcher object = HEADING_OBJECT.matcher(source);
+        assertThat(object.find())
+                .as("%s must define the object %s", COMMAND_SOURCE, HEADING_BY_LINK_TYPE)
+                .isTrue();
+        Set<String> keys = new LinkedHashSet<>();
+        Matcher key = HEADING_KEY.matcher(object.group(1));
+        while (key.find()) {
+            keys.add(key.group(1));
+        }
+        return keys;
     }
 
     /**

@@ -21,6 +21,12 @@ HTTP 200
 GET http://local.com/user/resetPassword?token=route-test-secret-first&token=route-test-secret-second
 HTTP 200
 
+# The key can also be percent-encoded in a header that holds a URL.
+GET http://local.com/user/resetPassword
+Referer: http://local.com/user/resetPassword?%74oken=route-test-secret-referer-encoded-key
+X-Original-URL: /user/resetPassword?a=1&%74%6F%6b%65%6E=route-test-secret-original-url-encoded-key
+HTTP 200
+
 GET http://local.com/user/resetPassword?a=1;token=route-test-secret-semicolon
 Referer: http://local.com/user/resetPassword?a=1;token=route-test-secret-referer-semicolon
 HTTP 200

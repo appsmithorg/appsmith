@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import reactor.test.StepVerifier;
@@ -97,6 +98,7 @@ class AccountRecoveryProofVerifierTest {
     }
 
     @ParameterizedTest(name = "proof is \"{0}\"")
+    @NullSource
     @ValueSource(
             strings = {
                 "",
@@ -112,19 +114,6 @@ class AccountRecoveryProofVerifierTest {
 
         // When
         Refusal refusal = verifier.consumeProofFile(proof).orElse(null);
-
-        // Then
-        assertThat(refusal).isEqualTo(Refusal.PROOF_MALFORMED);
-        assertThat(proofFile).doesNotExist();
-    }
-
-    @Test
-    void should_refuseAndDeleteFile_when_proofIsMissing() throws IOException {
-        // Given
-        writeProofFile(PROOF, Instant.now().plusSeconds(30));
-
-        // When
-        Refusal refusal = verifier.consumeProofFile(null).orElse(null);
 
         // Then
         assertThat(refusal).isEqualTo(Refusal.PROOF_MALFORMED);
@@ -156,9 +145,11 @@ class AccountRecoveryProofVerifierTest {
     }
 
     @ParameterizedTest(name = "deadline is {0} seconds ahead")
-    @ValueSource(longs = {61, 120})
+    @ValueSource(longs = {120, 3600})
     void should_refuse_when_deadlineIsMoreThan60SecondsAhead(long secondsAhead) throws IOException {
         // Given
+        // The verifier reads the clock after this line. The deadline is far over the limit, so a slow machine
+        // cannot bring it under the limit before the check.
         writeProofFile(PROOF, Instant.now().plusSeconds(secondsAhead));
 
         // When

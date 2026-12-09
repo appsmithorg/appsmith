@@ -276,6 +276,41 @@ class SecureBaseUrlResolverCEImplTest {
         StepVerifier.create(baseUrl).expectNext("https://appsmith.example").verifyComplete();
     }
 
+    @ParameterizedTest(name = "configured value is \"{0}\"")
+    @ValueSource(
+            strings = {
+                " https://appsmith.example",
+                "https://appsmith.example ",
+                "https://appsmith.example/ ",
+                "\thttps://appsmith.example//\n"
+            })
+    void should_returnConfiguredBaseUrlWithoutWhiteSpaceAround_when_baseUrlHasWhiteSpaceAround(String configured)
+            throws Exception {
+        // Given
+        SecureBaseUrlResolverCEImpl resolver = newResolver(configured, false);
+
+        // When
+        Mono<String> baseUrl = resolver.getConfiguredBaseUrl();
+        Mono<String> resolved = resolver.resolveSecureBaseUrl("https://appsmith.example");
+
+        // Then
+        StepVerifier.create(baseUrl).expectNext("https://appsmith.example").verifyComplete();
+        StepVerifier.create(resolved).expectNext("https://appsmith.example").verifyComplete();
+    }
+
+    @ParameterizedTest(name = "configured value is \"{0}\"")
+    @ValueSource(strings = {" ", "\t\n", " / "})
+    void should_returnNoBaseUrl_when_baseUrlIsBlankOrOnlyASlash(String configured) throws Exception {
+        // Given
+        SecureBaseUrlResolverCEImpl resolver = newResolver(configured, false);
+
+        // When
+        Mono<String> baseUrl = resolver.getConfiguredBaseUrl();
+
+        // Then
+        StepVerifier.create(baseUrl).verifyComplete();
+    }
+
     @ParameterizedTest(name = "insecure origin-based links allowed: {0}")
     @ValueSource(booleans = {false, true})
     void should_returnNoBaseUrl_when_baseUrlIsNotSet(boolean allowInsecureOriginBasedLinks) throws Exception {

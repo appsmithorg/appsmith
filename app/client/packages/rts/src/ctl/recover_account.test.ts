@@ -37,7 +37,12 @@ interface ReceivedRequest {
 
 interface PlannedResponse {
   status: number;
-  body: unknown;
+  /** The body, sent as JSON. */
+  body?: unknown;
+  /** The body, sent as it is. When set, `body` is not sent. */
+  rawBody?: string;
+  /** Send one small chunk every few milliseconds and never end the response. */
+  neverEnds?: boolean;
   /** Do what the real server does: delete the proof file before answering. */
   deleteProofFile?: boolean;
 }
@@ -78,6 +83,8 @@ describe("recover_account", () => {
   let proofPath: string;
   let server: http.Server;
   let received: ReceivedRequest[];
+  /** The chunks sent so far for a response that never ends. */
+  let slowChunksSent: number;
   let planned: PlannedResponse[];
   let answers: string[];
   let questions: string[];
@@ -125,6 +132,7 @@ describe("recover_account", () => {
     process.env.TMP = tmpDir;
     process.env.APPSMITH_BASE_URL = "https://appsmith.example.com";
     received = [];
+    slowChunksSent = 0;
     planned = [];
     answers = [EMAIL];
     questions = [];
@@ -150,7 +158,19 @@ describe("recover_account", () => {
         if (response.deleteProofFile) fs.rmSync(proofPath, { force: true });
 
         res.writeHead(response.status, { "Content-Type": "application/json" });
-        res.end(JSON.stringify(response.body));
+
+        if (response.neverEnds) {
+          const slowChunks = setInterval(() => {
+            slowChunksSent += 1;
+            res.write(" ");
+          }, 5);
+
+          res.on("close", () => clearInterval(slowChunks));
+
+          return;
+        }
+
+        res.end(response.rawBody ?? JSON.stringify(response.body));
       });
     });
     await new Promise<void>((resolve) =>
@@ -169,6 +189,7 @@ describe("recover_account", () => {
 
         return answers.shift();
       }),
+      once: jest.fn(),
       close: jest.fn(),
     }));
 
@@ -202,39 +223,42 @@ describe("recover_account", () => {
   });
 
   afterEach(async () => {
-    // Every test checks that the command started no process and logged nothing.
-    for (const spy of [...spawnSpies, ...loggerSpies]) {
-      expect(spy).not.toHaveBeenCalled();
+    try {
+      // Every test checks that the command started no process and logged nothing.
+      for (const spy of [...spawnSpies, ...loggerSpies]) {
+        expect(spy).not.toHaveBeenCalled();
+      }
+
+      // The email and the proofs are in no argument and no environment value.
+      const argvAndEnv = [...process.argv, ...Object.values(process.env)].join(
+        "\n",
+      );
+
+      received.forEach((_request, index) => {
+        expect(argvAndEnv).not.toContain(sentProof(index));
+      });
+
+      expect(argvAndEnv).not.toContain(EMAIL);
+    } finally {
+      // Clean up also when a check above fails, so the next test starts clean.
+      jest.restoreAllMocks();
+      (readline.createInterface as jest.Mock).mockReset();
+      process.argv = originalArgv;
+      setTTY(originalStdinIsTTY, originalStdoutIsTTY);
+
+      if (originalTmp === undefined) delete process.env.TMP;
+      else process.env.TMP = originalTmp;
+
+      if (originalApiBaseUrl === undefined) {
+        delete process.env.APPSMITH_API_BASE_URL;
+      } else process.env.APPSMITH_API_BASE_URL = originalApiBaseUrl;
+
+      if (originalBaseUrl === undefined) delete process.env.APPSMITH_BASE_URL;
+      else process.env.APPSMITH_BASE_URL = originalBaseUrl;
+
+      await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-
-    // The email and the proofs are in no argument and no environment value.
-    const argvAndEnv = [...process.argv, ...Object.values(process.env)].join(
-      "\n",
-    );
-
-    received.forEach((_request, index) => {
-      expect(argvAndEnv).not.toContain(sentProof(index));
-    });
-
-    expect(argvAndEnv).not.toContain(EMAIL);
-
-    jest.restoreAllMocks();
-    (readline.createInterface as jest.Mock).mockReset();
-    process.argv = originalArgv;
-    setTTY(originalStdinIsTTY, originalStdoutIsTTY);
-
-    if (originalTmp === undefined) delete process.env.TMP;
-    else process.env.TMP = originalTmp;
-
-    if (originalApiBaseUrl === undefined) {
-      delete process.env.APPSMITH_API_BASE_URL;
-    } else process.env.APPSMITH_API_BASE_URL = originalApiBaseUrl;
-
-    if (originalBaseUrl === undefined) delete process.env.APPSMITH_BASE_URL;
-    else process.env.APPSMITH_BASE_URL = originalBaseUrl;
-
-    await new Promise((resolve) => server.close(resolve));
-    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   test("is listed in the help text", () => {
@@ -274,6 +298,7 @@ describe("recover_account", () => {
         question: jest.fn(async () => {
           throw new Error(`secret-prompt-error for ${EMAIL}`);
         }),
+        once: jest.fn(),
         close: jest.fn(),
       }));
 
@@ -293,6 +318,58 @@ describe("recover_account", () => {
       expect(exitCode).not.toBe(0);
       expect(stderr.join("\n")).toContain("No email was entered");
       expect(received).toHaveLength(0);
+      expect(fs.existsSync(proofPath)).toBe(false);
+    });
+  });
+
+  describe("a closed prompt", () => {
+    const PROMPT_CLOSED = "\nThe prompt was closed. No link was generated.";
+
+    /**
+     * A prompt that the operator closes at the question number `closeAt`, as
+     * with Ctrl+D. That question never settles.
+     */
+    function closePromptAt(closeAt: number) {
+      (readline.createInterface as jest.Mock).mockImplementation(() => {
+        const terminal = new EventEmitter();
+
+        return Object.assign(terminal, {
+          question: jest.fn(async (question: string) => {
+            questions.push(question);
+
+            if (questions.length < closeAt) return answers.shift();
+
+            process.nextTick(() => terminal.emit("close"));
+
+            return new Promise<string>(() => {});
+          }),
+          close: jest.fn(),
+        });
+      });
+    }
+
+    test("at the email question: exits with code 1 and says that no link was generated", async () => {
+      closePromptAt(1);
+
+      const exitCode = await recover_account.run([]);
+
+      expect(exitCode).toBe(1);
+      expect(stderr).toEqual([PROMPT_CLOSED]);
+      expect(stdout).toEqual([]);
+      expect(received).toHaveLength(0);
+      expect(fs.existsSync(proofPath)).toBe(false);
+    });
+
+    test("at the single sign-on question: exits with code 1 and sends no second request", async () => {
+      closePromptAt(2);
+      planned = [failure(400, "AE-RCV-4008"), success()];
+
+      const exitCode = await recover_account.run([]);
+
+      expect(exitCode).toBe(1);
+      expect(stderr).toEqual([PROMPT_CLOSED]);
+      expect(received).toHaveLength(1);
+      expect(allOutput()).not.toContain(LINK);
       expect(fs.existsSync(proofPath)).toBe(false);
     });
   });
@@ -367,6 +444,42 @@ describe("recover_account", () => {
 
       expect(exitCode).not.toBe(0);
       expect(stderr.join("\n")).toContain("Cannot create the proof file");
+      expect(received).toHaveLength(0);
+    });
+
+    test("is removed when the command created it and the write then fails", async () => {
+      jest.spyOn(fs, "writeSync").mockImplementationOnce(() => {
+        throw Object.assign(new Error("secret-write-error"), {
+          code: "ENOSPC",
+        });
+      });
+
+      const exitCode = await recover_account.run([]);
+
+      expect(exitCode).not.toBe(0);
+      expect(stderr.join("\n")).toContain(
+        "Cannot create the proof file " + proofPath + " (ENOSPC).",
+      );
+      expect(allOutput()).not.toContain("secret-write-error");
+      expect(fs.existsSync(proofPath)).toBe(false);
+      expect(received).toHaveLength(0);
+    });
+
+    test("is not removed when another process created it first", async () => {
+      // Another process creates the file after the command removed the stale one.
+      jest.spyOn(fs, "openSync").mockImplementationOnce(() => {
+        fs.writeFileSync(proofPath, "not from this run");
+
+        throw Object.assign(new Error("file exists"), { code: "EEXIST" });
+      });
+
+      const exitCode = await recover_account.run([]);
+
+      expect(exitCode).not.toBe(0);
+      expect(stderr.join("\n")).toContain(
+        "Cannot create the proof file " + proofPath + " (EEXIST).",
+      );
+      expect(fs.readFileSync(proofPath, "utf8")).toBe("not from this run");
       expect(received).toHaveLength(0);
     });
   });
@@ -534,17 +647,25 @@ describe("recover_account", () => {
     });
 
     test.each([
-      ["a 200 response without a link", { responseMeta: { success: true } }],
+      [
+        "a 200 response without a link",
+        { body: { responseMeta: { success: true } } },
+      ],
       [
         "a link that is not an http or https URL",
         {
-          responseMeta: { success: true },
-          data: { link: "javascript:alert(1)", expiresAt: EXPIRES_AT },
+          body: {
+            responseMeta: { success: true },
+            data: { link: "javascript:alert(1)", expiresAt: EXPIRES_AT },
+          },
         },
       ],
-      ["a body that is not JSON", "<html>not json secret-body-text</html>"],
-    ])("treats %s as a failure", async (_name, body) => {
-      planned = [{ status: 200, body }];
+      [
+        "a body that is not JSON",
+        { rawBody: "<html>not json secret-body-text</html>" },
+      ],
+    ])("treats %s as a failure", async (_name, response) => {
+      planned = [{ status: 200, ...response }];
 
       const exitCode = await recover_account.run([]);
 
@@ -932,6 +1053,8 @@ describe("recover_account", () => {
               }),
             ),
           );
+          // A real request emits `close` after `error`.
+          process.nextTick(() => request.emit("close"));
 
           return request;
         }) as http.ClientRequest["end"];
@@ -962,6 +1085,7 @@ describe("recover_account", () => {
         options = requestOptions;
         request.destroy = ((error?: Error) => {
           process.nextTick(() => request.emit("error", error));
+          process.nextTick(() => request.emit("close"));
 
           return request;
         }) as http.ClientRequest["destroy"];
@@ -985,6 +1109,87 @@ describe("recover_account", () => {
       expect(stderr.join("\n")).toContain(NOT_RUNNING);
       expect(allOutput()).not.toContain(JSON.parse(body).proof);
       expect(fs.existsSync(proofPath)).toBe(false);
+    });
+
+    describe("the 10 second limit for the whole exchange", () => {
+      const nextTurn = async () =>
+        new Promise<void>((resolve) => setImmediate(resolve));
+
+      beforeEach(() => {
+        // Only the command's own timer is fake. The HTTP client, the fake
+        // server and the socket timeout keep real time.
+        jest.useFakeTimers({
+          doNotFake: [
+            "Date",
+            "hrtime",
+            "nextTick",
+            "performance",
+            "queueMicrotask",
+            "setImmediate",
+            "clearImmediate",
+            "setInterval",
+            "clearInterval",
+          ],
+        });
+      });
+
+      afterEach(() => {
+        jest.useRealTimers();
+        // A response that never ends keeps its connection open.
+        server.closeAllConnections();
+      });
+
+      test("stops a response that sends small chunks and never ends", async () => {
+        planned = [{ status: 200, neverEnds: true }];
+
+        let exitCode: number | undefined;
+        const finished = recover_account.run([]).then((code) => {
+          exitCode = code;
+        });
+
+        // Each chunk restarts the socket timeout, so only the limit can stop this.
+        while (slowChunksSent < 3) await nextTurn();
+
+        jest.advanceTimersByTime(9999);
+
+        const chunksBeforeTheLimit = slowChunksSent;
+
+        while (slowChunksSent < chunksBeforeTheLimit + 3) await nextTurn();
+
+        expect(exitCode).toBeUndefined();
+
+        jest.advanceTimersByTime(1);
+
+        const chunksAtTheLimit = slowChunksSent;
+
+        // Give the command time to stop. Without the limit it never does.
+        while (
+          exitCode === undefined &&
+          slowChunksSent < chunksAtTheLimit + 40
+        ) {
+          await nextTurn();
+        }
+
+        expect(exitCode).toBe(1);
+        await finished;
+        expect(stderr.join("\n")).toContain(NOT_RUNNING);
+        expect(stdout).toEqual([]);
+        expect(fs.existsSync(proofPath)).toBe(false);
+      });
+
+      test("is cleared when the request closes", async () => {
+        planned = [success()];
+
+        const exitCode = await recover_account.run([]);
+
+        // The request closes a moment after the response ends.
+        for (let turn = 0; turn < 20 && jest.getTimerCount() > 0; turn++) {
+          await nextTurn();
+        }
+
+        expect(exitCode).toBe(0);
+        expect(jest.getTimerCount()).toBe(0);
+      });
     });
   });
 });

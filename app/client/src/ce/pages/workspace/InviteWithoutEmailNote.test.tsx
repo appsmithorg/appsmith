@@ -33,7 +33,13 @@ const setConfigs = (configs: { mailEnabled: boolean; cloudHosting: boolean }) =>
     ...configs,
   });
 
-const renderNote = ({ isSuperUser }: { isSuperUser: boolean }) => {
+const renderNote = ({
+  isMultiOrg = false,
+  isSuperUser,
+}: {
+  isMultiOrg?: boolean;
+  isSuperUser: boolean;
+}) => {
   const storeState = {
     ...unitTestBaseMockStore,
     ui: {
@@ -48,7 +54,11 @@ const renderNote = ({ isSuperUser }: { isSuperUser: boolean }) => {
           email: "mockUser@example.com",
           isSuperUser,
         },
-        featureFlag: { data: {}, isFetched: true, overriddenFlags: {} },
+        featureFlag: {
+          data: { license_multi_org_enabled: isMultiOrg },
+          isFetched: true,
+          overriddenFlags: {},
+        },
         productAlert: { config: {} },
       },
     },
@@ -119,6 +129,23 @@ describe("Note after an invite on an instance with no email service", () => {
 
     // When
     const { queryByTestId } = renderNote({ isSuperUser: true });
+
+    // Then
+    expect(
+      queryByTestId(INVITE_WITHOUT_EMAIL_NOTE_TEST_ID),
+    ).not.toBeInTheDocument();
+  });
+
+  it("should_showNothing_when_theInstanceHasSeveralOrganizations", () => {
+    // Given
+    // Such an instance has no Account recovery, so the note has no advice.
+    setConfigs({ mailEnabled: false, cloudHosting: false });
+
+    // When
+    const { queryByTestId } = renderNote({
+      isMultiOrg: true,
+      isSuperUser: true,
+    });
 
     // Then
     expect(

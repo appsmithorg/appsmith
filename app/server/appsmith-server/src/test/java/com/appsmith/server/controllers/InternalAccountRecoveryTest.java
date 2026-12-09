@@ -786,6 +786,8 @@ class InternalAccountRecoveryTest {
                 "https://appsmith.example.com\u0000.another.example.com",
                 "https://appsmith.example.com\u001b[2J",
                 "https://appsmith.example.com:123456",
+                "https://appsmith.example.com:65536",
+                "https://appsmith.example.com:0",
                 "https://-appsmith.example.com"
             })
     void should_return400WithBaseUrlNotSetCode_when_addressFromTheOperatorIsNotAnOrigin(String address) {
@@ -812,6 +814,8 @@ class InternalAccountRecoveryTest {
             strings = {
                 "http://appsmith_1",
                 "https://my_appsmith:8080",
+                "https://appsmith.example.com:8443",
+                "https://appsmith.example.com:65535",
                 "https://[::1]:8080",
                 "http://192.168.1.20",
                 "https://appsmith.example.com.",

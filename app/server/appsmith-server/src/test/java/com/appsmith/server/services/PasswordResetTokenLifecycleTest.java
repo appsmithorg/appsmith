@@ -21,7 +21,6 @@ import org.apache.hc.core5.http.NameValuePair;
 import org.apache.hc.core5.net.WWWFormCodec;
 import org.awaitility.Awaitility;
 import org.bson.Document;
-import org.hamcrest.Matchers;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -122,16 +121,19 @@ class PasswordResetTokenLifecycleTest {
 
     @AfterEach
     void tearDown() {
-        savedAccounts.forEach(user -> {
-            mongoTemplate.remove(tokenQuery(user), TOKEN_COLLECTION).block();
-            userRepository.deleteById(user.getId()).block();
-        });
-        savedAccounts.clear();
-
-        if (serverLogger != null) {
-            serverLogger.detachAppender(logAppender);
-            serverLogger.setLevel(previousLevel);
-            serverLogger = null;
+        try {
+            savedAccounts.forEach(user -> {
+                mongoTemplate.remove(tokenQuery(user), TOKEN_COLLECTION).block();
+                userRepository.deleteById(user.getId()).block();
+            });
+            savedAccounts.clear();
+        } finally {
+            // Other tests share this logger. It gets its level back also when the cleanup above fails.
+            if (serverLogger != null) {
+                serverLogger.detachAppender(logAppender);
+                serverLogger.setLevel(previousLevel);
+                serverLogger = null;
+            }
         }
     }
 
@@ -232,6 +234,27 @@ class PasswordResetTokenLifecycleTest {
         StepVerifier.create(userService.verifyPasswordResetToken(encryptedTokenOf(administratorLink.get())))
                 .expectNext(true)
                 .verifyComplete();
+    }
+
+    @Test
+    void should_sendForgotPasswordEmail_when_unexpiredAdministratorLinkBelongsToAnOlderAccountOfTheSameEmail() {
+        // Given
+        User account = saveActiveAccount();
+        userService.createPasswordResetLink(account, BASE_URL, ADMINISTRATOR_ID).block();
+        User replacement = replaceWithNewAccountOfTheSameEmail(account);
+
+        // When
+        // The helper fails when no email is sent.
+        String encryptedToken = requestEncryptedToken(replacement);
+
+        // Then
+        Document stored = storedTokenDocument(replacement);
+        assertThat(stored.getString("userId")).isEqualTo(replacement.getId());
+        assertThat(stored.getString("issuedBy")).isNull();
+        StepVerifier.create(userService.resetPasswordAfterForgotPassword(encryptedToken, newPassword()))
+                .expectNext(true)
+                .verifyComplete();
+        assertPassword(replacement, NEW_PASSWORD);
     }
 
     @Test
@@ -339,28 +362,38 @@ class PasswordResetTokenLifecycleTest {
         HeldResets held = holdResetsAfterTokenCheck(account);
 
         // When
-        Mono<List<Signal<Boolean>>> bothResets = Flux.merge(
-                        userService
-                                .resetPasswordAfterForgotPassword(encryptedToken, newPassword())
-                                .materialize(),
-                        userService
-                                .resetPasswordAfterForgotPassword(encryptedToken, newPassword())
-                                .materialize())
-                .collectList()
-                .cache();
-        bothResets.subscribe();
-        // Both requests have passed the token check before either one uses the token up.
-        held.awaitArrivals(2);
-        held.release();
-        List<Signal<Boolean>> outcomes = bothResets.block(Duration.ofSeconds(30));
+        // Each reset ends in a signal, so the error of one reset does not cancel the other.
+        Flux<Signal<Boolean>> bothResets = Flux.merge(
+                userService
+                        .resetPasswordAfterForgotPassword(encryptedToken, newPassword())
+                        .materialize(),
+                userService
+                        .resetPasswordAfterForgotPassword(encryptedToken, newPassword())
+                        .materialize());
 
         // Then
-        assertThat(outcomes).hasSize(2);
-        assertThat(outcomes).filteredOn(Signal::isOnNext).hasSize(1);
-        assertThat(outcomes)
-                .filteredOn(Signal::isOnError)
-                .singleElement()
-                .satisfies(signal -> assertInvalidPasswordReset(signal.getThrowable()));
+        StepVerifier.create(bothResets)
+                .then(() -> {
+                    // Both requests have passed the token check before either one uses the token up.
+                    held.awaitArrivals(2);
+                    held.release();
+                })
+                .recordWith(ArrayList::new)
+                .expectNextCount(2)
+                // The two resets finish in any order.
+                .consumeRecordedWith(outcomes -> {
+                    assertThat(outcomes)
+                            .filteredOn(Signal::isOnNext)
+                            .singleElement()
+                            .satisfies(signal -> assertThat(signal.get()).isTrue());
+                    assertThat(outcomes)
+                            .filteredOn(Signal::isOnError)
+                            .singleElement()
+                            .satisfies(signal -> assertInvalidPasswordReset(signal.getThrowable()));
+                })
+                .expectComplete()
+                .verify(Duration.ofSeconds(30));
+        assertPassword(account, NEW_PASSWORD);
     }
 
     @Test
@@ -501,14 +534,18 @@ class PasswordResetTokenLifecycleTest {
         }
     }
 
-    /** A value that is no serialized object, and a session value of Appsmith that holds no session. */
+    /**
+     * A value that is no serialized object, and a session value of Appsmith that holds no session. The message
+     * shows that the error comes from the stored value, and not from another part of the read.
+     */
     @ParameterizedTest(name = "the stored value is \"{0}\"")
     @CsvSource({
-        "not a serialized object, org.springframework.data.redis.serializer.SerializationException",
-        "appsmith-session:null, java.lang.IllegalArgumentException"
+        "not a serialized object, org.springframework.data.redis.serializer.SerializationException,"
+                + " Cannot deserialize",
+        "appsmith-session:null, java.lang.IllegalArgumentException, 'Could not deserialize user session, got null'"
     })
     void should_resetPassword_when_anotherSessionEntryCannotBeDeserialized(
-            String storedValue, Class<? extends Throwable> readError) {
+            String storedValue, Class<? extends Throwable> readError, String readErrorMessage) {
         // Given
         User account = saveActiveAccount();
         String encryptedToken = requestEncryptedToken(account);
@@ -521,7 +558,8 @@ class PasswordResetTokenLifecycleTest {
         try {
             // The stored value cannot be deserialized, so this test reaches the handler for that error.
             StepVerifier.create(redisOperations.opsForHash().entries(unreadableSessionKey))
-                    .expectError(readError)
+                    .expectErrorSatisfies(
+                            error -> assertThat(error).isInstanceOf(readError).hasMessageContaining(readErrorMessage))
                     .verify();
 
             // When
@@ -561,31 +599,18 @@ class PasswordResetTokenLifecycleTest {
                 .isTrue();
     }
 
-    @Test
-    void should_refuseForgotPasswordLink_when_accountWasReplacedByAnotherWithTheSameEmail() {
+    @ParameterizedTest(name = "the link has an issuer: {0}")
+    @ValueSource(booleans = {false, true})
+    void should_refuseLink_when_accountWasReplacedByAnotherWithTheSameEmail(boolean hasIssuer) {
         // Given
         User account = saveActiveAccount();
-        String encryptedToken = requestEncryptedToken(account);
-        User replacement = replaceWithNewAccountOfTheSameEmail(account);
-
-        // When
-        Mono<Boolean> reset = userService.resetPasswordAfterForgotPassword(encryptedToken, newPassword());
-
-        // Then
-        StepVerifier.create(reset)
-                .expectErrorSatisfies(PasswordResetTokenLifecycleTest::assertInvalidPasswordReset)
-                .verify();
-        assertPassword(replacement, OLD_PASSWORD);
-    }
-
-    @Test
-    void should_refuseLinkWithIssuer_when_accountWasReplacedByAnotherWithTheSameEmail() {
-        // Given
-        User account = saveActiveAccount();
-        String encryptedToken = encryptedTokenOf(userService
-                .createPasswordResetLink(account, BASE_URL, "id-of-an-instance-administrator")
-                .block()
-                .url());
+        // A link with no issuer comes from a forgot-password request.
+        String encryptedToken = hasIssuer
+                ? encryptedTokenOf(userService
+                        .createPasswordResetLink(account, BASE_URL, ADMINISTRATOR_ID)
+                        .block()
+                        .url())
+                : requestEncryptedToken(account);
         User replacement = replaceWithNewAccountOfTheSameEmail(account);
 
         // When
@@ -753,7 +778,8 @@ class PasswordResetTokenLifecycleTest {
         private final Sinks.One<Boolean> released = Sinks.one();
 
         void awaitArrivals(int expected) {
-            Awaitility.await().atMost(Duration.ofSeconds(30)).untilAtomic(arrivals, Matchers.equalTo(expected));
+            Awaitility.await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(arrivals)
+                    .hasValue(expected));
         }
 
         void release() {

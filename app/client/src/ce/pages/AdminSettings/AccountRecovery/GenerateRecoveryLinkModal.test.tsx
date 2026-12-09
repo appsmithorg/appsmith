@@ -523,6 +523,37 @@ describe("GenerateRecoveryLinkModal", () => {
       expect(onClose).toHaveBeenCalledTimes(1);
     });
 
+    it("should_stayOpen_when_pressedOutsideWhileTheRequestIsPending", async () => {
+      const request = pendingResponse();
+      const onClose = jest.fn();
+
+      generateLink.mockReturnValue(request.promise);
+      renderModal({ onClose });
+      fillForm();
+      await submitForm();
+
+      pressOutsideTheDialog();
+
+      expect(onClose).not.toHaveBeenCalled();
+
+      await act(async () => {
+        request.resolve(success());
+      });
+
+      expect(screen.getByTestId(IDS.link)).toHaveValue(LINK);
+    });
+
+    it("should_close_when_pressedOutsideAfterTheRequestFailed", async () => {
+      const onClose = jest.fn();
+
+      renderModal({ onClose });
+      await generate(failure("generic"));
+
+      pressOutsideTheDialog();
+
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
     it("should_close_when_pressedOutsideAfterTheLinkExpired", async () => {
       const onClose = jest.fn();
 
@@ -730,6 +761,73 @@ describe("GenerateRecoveryLinkModal", () => {
       expect(emailInput()).toHaveAttribute("readonly");
       expect(passwordInput()).toHaveFocus();
       expect(passwordInput()).toHaveValue("");
+    });
+
+    it("should_makeTheEmailReadOnly_when_theRequestIsPending", async () => {
+      const request = pendingResponse();
+
+      generateLink.mockReturnValue(request.promise);
+      renderModal();
+      fillForm();
+
+      expect(emailInput()).not.toHaveAttribute("readonly");
+
+      await submitForm();
+
+      expect(emailInput()).toHaveAttribute("readonly");
+
+      await act(async () => {
+        request.resolve(failure("notEligible"));
+      });
+
+      // The email is the one that was sent, so the error is on its field.
+      expect(emailInput()).toHaveValue(TARGET_EMAIL);
+      expect(describedBy(emailInput())).toBe(
+        createMessage(ACCOUNT_RECOVERY.errors.notEligible),
+      );
+      expect(emailInput()).not.toHaveAttribute("readonly");
+    });
+
+    it("should_clearTheWrongPasswordError_when_thePasswordChanges", async () => {
+      renderModal();
+      await generate(failure("wrongPassword"));
+
+      expect(passwordInput()).toHaveAttribute("aria-invalid", "true");
+
+      fireEvent.change(passwordInput(), { target: { value: "n" } });
+
+      expect(passwordInput()).not.toHaveAttribute("aria-invalid");
+      expect(describedBy(passwordInput())).toBe(
+        createMessage(ACCOUNT_RECOVERY.passwordHelp),
+      );
+      expect(
+        screen.queryByText(
+          createMessage(ACCOUNT_RECOVERY.errors.wrongPassword),
+        ),
+      ).not.toBeInTheDocument();
+    });
+
+    it("should_keepTheEmailError_when_thePasswordChanges", async () => {
+      renderModal();
+      await generate(failure("notEligible"));
+
+      fireEvent.change(passwordInput(), { target: { value: "n" } });
+
+      expect(emailInput()).toHaveAttribute("aria-invalid", "true");
+      expect(describedBy(emailInput())).toBe(
+        createMessage(ACCOUNT_RECOVERY.errors.notEligible),
+      );
+    });
+
+    it("should_keepTheGeneralError_when_thePasswordChanges", async () => {
+      renderModal();
+      await generate(failure("generic"));
+
+      fireEvent.change(passwordInput(), { target: { value: "n" } });
+
+      expect(screen.getByTestId(IDS.error)).toHaveTextContent(
+        createMessage(ACCOUNT_RECOVERY.errors.generic),
+      );
     });
 
     it.each([
