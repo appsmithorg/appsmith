@@ -30,7 +30,7 @@ export function documentUrlValidation(value: unknown): ValidationResponse {
     const urlRegex =
       /(?:https:\/\/|www)?([\da-z.-]+)\.([a-z.]{2,6})[/\w .-]*\/?/;
     const base64Regex =
-      /^\s*data:([a-z]+\/[a-z]+(;[a-z\-]+\=[a-z\-]+)?)?(;base64)?,[a-z0-9\!\$\&\'\,\(\)\*\+\,\;\=\-\.\_\~\:\@\/\?\%\s]*\s*$/i;
+      /^\s*data:([a-z]+\/[a-z]+(;[a-z\-]+\=[a-z\-]+)?)?;base64,[a-z0-9\!\$\&\'\,\(\)\*\+\,\;\=\-\.\_\~\:\@\/\?\%\s]*\s*$/i;
 
     if (
       urlRegex.test(value as string) &&
@@ -43,26 +43,39 @@ export function documentUrlValidation(value: unknown): ValidationResponse {
         };
       }
 
-      try {
-        const newUrl = new URL(value as string);
+      // The evaluation worker runs this function from its source text, so the
+      // scheme check cannot use imports or module-level values.
+      let newUrl: URL | null = null;
 
-        // URL is valid
+      try {
+        newUrl = new URL(value as string);
+      } catch (error) {
+        newUrl = null;
+      }
+
+      // Allow web URLs and base64 document data.
+      const protocol = newUrl ? newUrl.protocol : "";
+      const isWebUrl = protocol === "http:" || protocol === "https:";
+      const isBase64Data =
+        protocol === "data:" && /^[^,]*;base64,/i.test(value as string);
+
+      if (newUrl && (isWebUrl || isBase64Data)) {
         return {
           isValid: true,
           parsed: newUrl.href,
         };
-      } catch (error) {
-        return {
-          isValid: false,
-          parsed: "",
-          messages: [
-            {
-              name: "ValidationError",
-              message: "Provided URL / Base64 is invalid.",
-            },
-          ],
-        };
       }
+
+      return {
+        isValid: false,
+        parsed: "",
+        messages: [
+          {
+            name: "ValidationError",
+            message: "Provided URL / Base64 is invalid.",
+          },
+        ],
+      };
     } else if (base64Regex.test(value as string)) {
       // base 64 is valid
       return {
