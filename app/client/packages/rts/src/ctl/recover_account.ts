@@ -177,7 +177,10 @@ function getProofFilePath(): string {
  * fails when the path exists, also when it is a symbolic link, so the command
  * never writes through a link.
  */
-function createProof(proofFilePath: string): string {
+function createProof(proofFilePath: string): {
+  proof: string;
+  fileContent: string;
+} {
   const proof = crypto.randomBytes(32);
   const content = JSON.stringify({
     sha256: crypto.createHash("sha256").update(proof).digest("hex"),
@@ -212,11 +215,27 @@ function createProof(proofFilePath: string): string {
     );
   }
 
-  return proof.toString("hex");
+  return { proof: proof.toString("hex"), fileContent: content };
 }
 
-function removeProofFile(proofFilePath: string) {
+/**
+ * Removes the proof file.
+ *
+ * When `ownContent` is given, the file is removed only while it still holds
+ * that content. Another run of the command can have written its own proof to
+ * the same path after the server read the proof of this run. That file is not
+ * ours to remove.
+ */
+function removeProofFile(proofFilePath: string, ownContent?: string) {
   try {
+    if (
+      ownContent !== undefined &&
+      fs.existsSync(proofFilePath) &&
+      fs.readFileSync(proofFilePath, "utf8") !== ownContent
+    ) {
+      return;
+    }
+
     fs.rmSync(proofFilePath, { force: true });
   } catch {
     // The file holds only a hash and it expires in 60 seconds.
@@ -487,7 +506,7 @@ async function requestLink(
   if (promptClosed.aborted) throw new OperatorError(PROMPT_CLOSED);
 
   const proofFilePath = getProofFilePath();
-  const proof = createProof(proofFilePath);
+  const { fileContent, proof } = createProof(proofFilePath);
 
   try {
     return await postRecoveryRequest(
@@ -507,7 +526,7 @@ async function requestLink(
   } finally {
     // The server deletes the file when it reads it. This covers the other
     // cases, for example when the server is down.
-    removeProofFile(proofFilePath);
+    removeProofFile(proofFilePath, fileContent);
   }
 }
 

@@ -345,6 +345,9 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
 
         return Mono.defer(() -> findOrNewPasswordResetToken(user))
                 .flatMap(resetToken -> {
+                    // After this link the document belongs to this account. So drop the request counter of an
+                    // older account with the same email now, before the account id changes.
+                    startRequestCounterForAnotherAccount(resetToken, user);
                     issueToken(resetToken, user, token, issuedBy, linkType);
                     return passwordResetTokenRepository.save(resetToken);
                 })

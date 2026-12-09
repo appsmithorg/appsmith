@@ -63,6 +63,8 @@ interface PlannedResponse {
   dropsBeforeAnswer?: boolean;
   /** Do what the real server does: delete the proof file before answering. */
   deleteProofFile?: boolean;
+  /** Before answering, write this text to the proof path, as another run of the command would. */
+  proofFileOfAnotherRun?: string;
   /** Hold the answer until the test calls `heldAnswer.release`. */
   held?: boolean;
 }
@@ -200,6 +202,10 @@ describe("recover_account", () => {
         });
 
         const response = planned.shift() ?? failure(500, "AE-TEST-5000");
+
+        if (response.proofFileOfAnotherRun !== undefined) {
+          fs.writeFileSync(proofPath, response.proofFileOfAnotherRun);
+        }
 
         if (response.dropsBeforeAnswer) {
           req.socket.destroy();
@@ -655,6 +661,23 @@ describe("recover_account", () => {
       expect(allOutput()).not.toContain("secret-write-error");
       expect(fs.existsSync(proofPath)).toBe(false);
       expect(received).toHaveLength(0);
+    });
+
+    test("is not removed when another run wrote its own proof after the server read this one", async () => {
+      planned = [
+        {
+          ...failure(400, "AE-RCV-4003"),
+          proofFileOfAnotherRun: "the proof of another run",
+        },
+      ];
+
+      const exitCode = await recover_account.run([]);
+
+      expect(exitCode).toBe(1);
+      expect(received).toHaveLength(1);
+      expect(fs.readFileSync(proofPath, "utf8")).toBe(
+        "the proof of another run",
+      );
     });
 
     test("is not removed when another process created it first", async () => {

@@ -257,8 +257,10 @@ class PasswordResetTokenLifecycleTest {
         assertPassword(replacement, NEW_PASSWORD);
     }
 
-    @Test
-    void should_sendForgotPasswordEmail_when_olderAccountOfTheSameEmailUsedUpItsRequests() {
+    @ParameterizedTest(name = "an administrator link was issued for the new account first: {0}")
+    @ValueSource(booleans = {false, true})
+    void should_sendForgotPasswordEmail_when_olderAccountOfTheSameEmailUsedUpItsRequests(
+            boolean administratorLinkFirst) {
         // Given
         User account = saveActiveAccount();
         requestResetLink(account);
@@ -266,6 +268,13 @@ class PasswordResetTokenLifecycleTest {
         requestResetLink(account);
         assertThat(storedTokenDocument(account).getInteger("requestCount")).isEqualTo(3);
         User replacement = replaceWithNewAccountOfTheSameEmail(account);
+        if (administratorLinkFirst) {
+            // The link is over, so it no longer holds forgot password back.
+            userService
+                    .createPasswordResetLink(replacement, BASE_URL, ADMINISTRATOR_ID)
+                    .block();
+            setExpiry(replacement, Instant.now().minusSeconds(1));
+        }
 
         // When
         // The helper fails when no email is sent.
