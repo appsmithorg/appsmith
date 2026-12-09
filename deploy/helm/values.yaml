@@ -1022,12 +1022,15 @@ persistence:
   # -- Local storage path
   # @section -- Persistence
   storagePath: /tmp/hostpath_pv
-  ## @param persistence.localCluster
+  ## @param persistence.localCluster Node hostnames for the local-storage PV
   ##
-  # @schema description: Local cluster configuration for local-storage scenarios.
-  # -- Local cluster configuration for local-storage scenarios
+  # @schema description: Node hostnames the PV is pinned to when localStorage is true.
+  # @schema type: [array, object]
+  # @schema item: string
+  # @schema maxProperties: 0
+  # -- Node hostnames the PV is pinned to when `localStorage` is true
   # @section -- Persistence
-  localCluster: {}
+  localCluster: []
   ## @param persistence.accessModes PV Access Mode
   ##
   # @schema description: PV access modes.
