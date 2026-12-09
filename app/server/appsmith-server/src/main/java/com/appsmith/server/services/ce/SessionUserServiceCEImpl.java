@@ -125,10 +125,23 @@ public class SessionUserServiceCEImpl implements SessionUserServiceCE {
                                 .flatMap(e -> Mono.justOrEmpty(signedInUser(e.getValue())))
                                 .next()
                                 // The session key is a credential, so it is not logged.
-                                .onErrorResume(SerializationException.class, error -> {
+                                .onErrorResume(SessionUserServiceCEImpl::isUnreadableSessionEntry, error -> {
                                     log.warn("Skipped a session entry that could not be deserialized");
                                     return Mono.empty();
                                 })));
+    }
+
+    /**
+     * Whether the error means that one stored session entry cannot be read.
+     * <ul>
+     *   <li>{@link SerializationException}: the value is no serialized object.</li>
+     *   <li>{@link IllegalArgumentException}: the session serializer of Appsmith found no session in the value
+     *       ({@code RedisConfig}).</li>
+     * </ul>
+     * A failure to reach Redis is neither of the two, so it still fails the scan.
+     */
+    private static boolean isUnreadableSessionEntry(Throwable error) {
+        return error instanceof SerializationException || error instanceof IllegalArgumentException;
     }
 
     private static User signedInUser(Object securityContext) {
