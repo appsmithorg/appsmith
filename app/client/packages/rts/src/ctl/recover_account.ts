@@ -82,10 +82,11 @@ interface RecoveryResponse {
   errorCode: string;
 }
 
-// These two requests can have reached the server:
+// These three requests can have reached the server:
 //
 // - a request that timed out
 // - a request whose response started and then broke off
+// - a request that was pending when the operator closed the prompt
 //
 // So these texts do not say that no link was generated.
 const LINK_MAY_EXIST =
@@ -94,7 +95,9 @@ const LINK_MAY_EXIST =
 
 const SERVER_TIMED_OUT = `The command did not get a link. The server did not answer in time.\n${LINK_MAY_EXIST}`;
 
-const RESPONSE_INTERRUPTED = `The command did not get a link. The connection closed before the answer of the server was complete.\n${LINK_MAY_EXIST}`;
+const RESPONSE_INTERRUPTED = `The command did not get a link. The connection to the server closed before the answer was complete.\n${LINK_MAY_EXIST}`;
+
+const PROMPT_CLOSED_AFTER_REQUEST = `The prompt was closed. The command shows no link.\n${LINK_MAY_EXIST}`;
 
 // The server reported success, but `toSafeLink` refused the link. The server
 // saved that link, so these texts do not say that no link was generated.
@@ -120,7 +123,8 @@ class OperatorError extends Error {}
 
 /**
  * The command got no usable answer, but the request may have reached the
- * server. The message is `SERVER_TIMED_OUT` or `RESPONSE_INTERRUPTED`.
+ * server. The message is `SERVER_TIMED_OUT`, `RESPONSE_INTERRUPTED` or
+ * `PROMPT_CLOSED_AFTER_REQUEST`.
  */
 class AnswerNotReceived extends Error {}
 
@@ -361,6 +365,8 @@ function toEnteredOrigin(answer: string): string | null {
  *
  * - Rejects with `AnswerNotReceived` when the server does not answer in time,
  *   or when the response starts and then breaks off.
+ * - Rejects with `AnswerNotReceived` and stops the request when `promptClosed`
+ *   aborts before the answer is complete. An answer that arrives later is dropped.
  * - Rejects without a message when the request fails before any response, for
  *   example when the server refuses the connection.
  *
@@ -377,6 +383,7 @@ async function postRecoveryRequest(
     baseUrl?: string;
   },
   expectedOrigin: string | null,
+  promptClosed: AbortSignal,
 ): Promise<RecoveryResponse> {
   const body = JSON.stringify(payload);
 
@@ -400,14 +407,34 @@ async function postRecoveryRequest(
     };
     const deadline = setTimeout(stopOnTimeout, REQUEST_TIMEOUT_MS);
 
-    request.on("close", () => clearTimeout(deadline));
+    // The request may have reached the server, so the text does not say that
+    // no link was generated. A promise settles once, so `fail` and a late
+    // answer change nothing after this.
+    const stopOnPromptClosed = () => {
+      reject(new AnswerNotReceived(PROMPT_CLOSED_AFTER_REQUEST));
+      request.destroy();
+    };
 
-    let responseStarted = false;
+    promptClosed.addEventListener("abort", stopOnPromptClosed);
+
+    request.on("close", () => {
+      clearTimeout(deadline);
+      promptClosed.removeEventListener("abort", stopOnPromptClosed);
+    });
+
+    // Once the connection is made, the request may have reached the server.
+    // Before that, for example when the connection is refused, it has not.
+    let connected = false;
+
+    request.on("socket", (socket) => {
+      if (socket.connecting) socket.once("connect", () => (connected = true));
+      else connected = true;
+    });
 
     // Do not pass the cause on. A caller could print it.
     const fail = () => {
       if (timedOut) reject(new AnswerNotReceived(SERVER_TIMED_OUT));
-      else if (responseStarted) {
+      else if (connected) {
         reject(new AnswerNotReceived(RESPONSE_INTERRUPTED));
       } else reject(new Error("Request failed"));
     };
@@ -415,8 +442,6 @@ async function postRecoveryRequest(
     request.on("timeout", stopOnTimeout);
     request.on("error", fail);
     request.on("response", (response) => {
-      responseStarted = true;
-
       const chunks: Buffer[] = [];
       let size = 0;
 
@@ -445,12 +470,22 @@ async function postRecoveryRequest(
  *
  * `enteredOrigin` is the origin of the address that the operator entered, or
  * null. When it is set, the request carries it as `baseUrl`.
+ *
+ * `promptClosed` aborts when the operator closes the prompt.
+ *
+ * - When it aborted before this call, no request is sent.
+ * - When it aborts while the request is pending, the request stops and the
+ *   message says that the server may have generated a link.
  */
 async function requestLink(
   email: string,
   allowSsoLocalPassword: boolean,
   enteredOrigin: string | null,
+  promptClosed: AbortSignal,
 ): Promise<RecoveryResponse> {
+  // Every earlier request of this run got an answer without a link.
+  if (promptClosed.aborted) throw new OperatorError(PROMPT_CLOSED);
+
   const proofFilePath = getProofFilePath();
   const proof = createProof(proofFilePath);
 
@@ -463,6 +498,7 @@ async function requestLink(
         ...(enteredOrigin ? { baseUrl: enteredOrigin } : {}),
       },
       getExpectedOrigin(enteredOrigin),
+      promptClosed,
     );
   } catch (error) {
     throw new OperatorError(
@@ -502,6 +538,7 @@ function printLink({ expiresAt, link, type }: RecoveryLink) {
 
 async function recover(
   ask: (question: string) => Promise<string>,
+  promptClosed: AbortSignal,
 ): Promise<void> {
   const email = (
     await ask("Email of the instance administrator to recover: ")
@@ -511,7 +548,7 @@ async function recover(
 
   let allowSsoLocalPassword = false;
   let enteredOrigin: string | null = null;
-  let response = await requestLink(email, false, null);
+  let response = await requestLink(email, false, null, promptClosed);
 
   if (response.errorCode === SSO_ACCOUNT_CODE) {
     console.log(
@@ -531,7 +568,7 @@ async function recover(
     }
 
     allowSsoLocalPassword = true;
-    response = await requestLink(email, true, null);
+    response = await requestLink(email, true, null, promptClosed);
   }
 
   // The server makes this check last, after the single sign-on step.
@@ -553,7 +590,12 @@ async function recover(
     // Do not print the answer. It could hold a control character.
     if (!enteredOrigin) throw new OperatorError(ADDRESS_NOT_VALID);
 
-    response = await requestLink(email, allowSsoLocalPassword, enteredOrigin);
+    response = await requestLink(
+      email,
+      allowSsoLocalPassword,
+      enteredOrigin,
+      promptClosed,
+    );
   }
 
   if (response.link) {
@@ -618,19 +660,30 @@ export async function run(args: string[]): Promise<number> {
     output: process.stdout,
   });
 
-  // A question never settles when the operator closes the prompt, for example
-  // with Ctrl+D. This promise rejects then, so the command fails with a message.
+  // The operator can close the prompt at any time, for example with Ctrl+D.
+  //
+  // - A question never settles then. `promptClosed` rejects, so the command
+  //   fails with a message.
+  // - A pending request must stop. `closure` aborts, so `postRecoveryRequest`
+  //   stops it.
+  const closure = new AbortController();
   const promptClosed = new Promise<never>((_resolve, reject) => {
-    terminal.once("close", () => reject(new OperatorError(PROMPT_CLOSED)));
+    terminal.once("close", () => {
+      closure.abort();
+      reject(new OperatorError(PROMPT_CLOSED));
+    });
   });
 
-  // The command also closes the prompt when it ends. Nothing waits for the
-  // promise then, so handle the rejection here.
+  // The command also closes the prompt when it ends. No question and no
+  // request is pending then, so the close changes nothing. Nothing waits for
+  // the promise, so handle the rejection here.
   promptClosed.catch(() => {});
 
   try {
-    await recover(async (question) =>
-      Promise.race([promptClosed, terminal.question(question)]),
+    await recover(
+      async (question) =>
+        Promise.race([promptClosed, terminal.question(question)]),
+      closure.signal,
     );
 
     return 0;

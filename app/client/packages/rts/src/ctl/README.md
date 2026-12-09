@@ -58,8 +58,12 @@ What to know:
 - Turn off terminal recording before you run the command, for example a session
   recorder. The command cannot detect a recording, and a recording would keep the
   link.
-- When you close the prompt, for example with Ctrl+D, the command stops and
-  generates no link.
+- When you close the prompt, for example with Ctrl+D, the command stops and shows
+  no link.
+  - At a question, no link was generated.
+  - After you answered, while the command waits for the server, the server may have
+    generated a link all the same. That link then replaced the earlier link of the
+    account. Run the command again to get a new link.
 - The link expires after 15 minutes and works once. Using it signs that account out
   everywhere.
 - Give the link to the administrator through a safe channel.

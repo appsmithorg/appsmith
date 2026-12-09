@@ -253,6 +253,9 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
                                         // not block this account.
                                         .filter(resetToken -> !holdsUnexpiredTokenWithIssuer(resetToken, user))
                                         .flatMap(resetToken -> {
+                                            // The document can belong to an older account with the same
+                                            // email. Its request counter is not this account's counter.
+                                            startRequestCounterForAnotherAccount(resetToken, user);
                                             // Track this request and check the per-account reset limit.
                                             // Anti-enumeration (CWE-204, GHSA-fvrq-g89c-fgg6): when a known
                                             // account is over its limit we must NOT surface a distinct 429 —
@@ -411,6 +414,17 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
         nameValuePairs.add(new BasicNameValuePair("token", token));
         String urlParams = WWWFormCodec.format(nameValuePairs, StandardCharsets.UTF_8);
         return String.format(FORGOT_PASSWORD_CLIENT_URL_FORMAT, baseUrl, EncryptionHelper.encrypt(urlParams));
+    }
+
+    /**
+     * Sets the request counter to zero when the token document was last used for another account. A document
+     * from before tokens recorded their account has no account id, and keeps its counter.
+     */
+    private static void startRequestCounterForAnotherAccount(PasswordResetToken resetToken, User user) {
+        if (resetToken.getUserId() != null && !resetToken.getUserId().equals(user.getId())) {
+            resetToken.setRequestCount(0);
+            resetToken.setFirstRequestTime(null);
+        }
     }
 
     /**

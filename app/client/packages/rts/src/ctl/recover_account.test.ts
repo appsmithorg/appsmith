@@ -59,8 +59,12 @@ interface PlannedResponse {
   neverEnds?: boolean;
   /** Send the start of the body, then close the connection. */
   breaksOff?: boolean;
+  /** Read the request, then close the connection without any answer. */
+  dropsBeforeAnswer?: boolean;
   /** Do what the real server does: delete the proof file before answering. */
   deleteProofFile?: boolean;
+  /** Hold the answer until the test calls `heldAnswer.release`. */
+  held?: boolean;
 }
 
 function success(type = "RECOVERY"): PlannedResponse {
@@ -101,6 +105,15 @@ describe("recover_account", () => {
   let received: ReceivedRequest[];
   /** The chunks sent so far for a response that never ends. */
   let slowChunksSent: number;
+  /** The state of the one response that has `held` set. */
+  let heldAnswer: {
+    /** Settles when the server got the request and holds its answer. */
+    requestArrived: Promise<void>;
+    /** Settles when the connection of that request closed. */
+    connectionClosed: Promise<void>;
+    /** Lets the server send the answer. */
+    release: () => void;
+  };
   let planned: PlannedResponse[];
   let answers: string[];
   let questions: string[];
@@ -155,11 +168,28 @@ describe("recover_account", () => {
     stdout = [];
     stderr = [];
 
+    let onHeldRequestArrived: () => void;
+    let onHeldConnectionClosed: () => void;
+    let releaseHeldAnswer: () => void;
+    const heldAnswerReleased = new Promise<void>((resolve) => {
+      releaseHeldAnswer = resolve;
+    });
+
+    heldAnswer = {
+      requestArrived: new Promise<void>((resolve) => {
+        onHeldRequestArrived = resolve;
+      }),
+      connectionClosed: new Promise<void>((resolve) => {
+        onHeldConnectionClosed = resolve;
+      }),
+      release: () => releaseHeldAnswer(),
+    };
+
     server = http.createServer((req, res) => {
       const chunks: Buffer[] = [];
 
       req.on("data", (chunk) => chunks.push(chunk));
-      req.on("end", () => {
+      req.on("end", async () => {
         received.push({
           method: req.method,
           url: req.url,
@@ -171,7 +201,19 @@ describe("recover_account", () => {
 
         const response = planned.shift() ?? failure(500, "AE-TEST-5000");
 
+        if (response.dropsBeforeAnswer) {
+          req.socket.destroy();
+
+          return;
+        }
+
         if (response.deleteProofFile) fs.rmSync(proofPath, { force: true });
+
+        if (response.held) {
+          res.on("close", onHeldConnectionClosed);
+          onHeldRequestArrived();
+          await heldAnswerReleased;
+        }
 
         res.writeHead(response.status, { "Content-Type": "application/json" });
 
@@ -395,6 +437,132 @@ describe("recover_account", () => {
       expect(received).toHaveLength(1);
       expect(allOutput()).not.toContain(LINK);
       expect(fs.existsSync(proofPath)).toBe(false);
+    });
+
+    describe("while a request is pending", () => {
+      const PROMPT_CLOSED_AFTER_REQUEST =
+        "The prompt was closed. The command shows no link.\n" +
+        "The server may have generated a link all the same. If it did, that link replaced the earlier link of the account.\n" +
+        "Run this command again to get a new link.";
+      const NOT_IN_TIME = "not in time";
+
+      let terminal: EventEmitter & { close: jest.Mock };
+
+      /** Waits for `promise`, for 2 seconds of real time at most. */
+      async function within<T>(
+        promise: Promise<T>,
+      ): Promise<T | typeof NOT_IN_TIME> {
+        let timer: NodeJS.Timeout;
+
+        try {
+          return await Promise.race([
+            promise,
+            new Promise<typeof NOT_IN_TIME>((resolve) => {
+              timer = setTimeout(() => resolve(NOT_IN_TIME), 2000);
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      /** A success that leaves the proof file for the command to remove. */
+      function heldSuccess(): PlannedResponse {
+        return { ...success(), deleteProofFile: false, held: true };
+      }
+
+      /**
+       * Starts the command and closes the prompt while the server holds its
+       * answer. Then lets the server send the answer and gives it time to
+       * arrive. Returns the exit code, or `NOT_IN_TIME` when the command did
+       * not end before the server answered.
+       */
+      async function closePromptDuringHeldRequest() {
+        const finished = recover_account.run([]);
+
+        try {
+          expect(await within(heldAnswer.requestArrived)).toBeUndefined();
+          expect(readProofFile()).not.toBeNull();
+
+          terminal.emit("close");
+
+          const exitCode = await within(finished);
+          // The command stopped the request, so the connection closes
+          // before the server answers.
+          const connection = await within(heldAnswer.connectionClosed);
+          const outputAtExit = allOutput();
+
+          heldAnswer.release();
+          // Give a late answer time to arrive. Nothing may print it.
+          await new Promise((resolve) => setTimeout(resolve, 50));
+
+          expect(connection).toBeUndefined();
+          expect(allOutput()).toBe(outputAtExit);
+
+          return exitCode;
+        } finally {
+          // Let the command end also when a check above fails.
+          heldAnswer.release();
+          await finished;
+        }
+      }
+
+      beforeEach(() => {
+        (readline.createInterface as jest.Mock).mockImplementation(() => {
+          const emitter = new EventEmitter();
+
+          terminal = Object.assign(emitter, {
+            question: jest.fn(async (question: string) => {
+              questions.push(question);
+
+              return answers.shift();
+            }),
+            // The real interface emits `close` when the command closes it.
+            close: jest.fn(() => emitter.emit("close")),
+          });
+
+          return terminal;
+        });
+      });
+
+      test("the first request: exits with code 1, shows no link and says that the server may have generated one", async () => {
+        planned = [heldSuccess()];
+
+        const exitCode = await closePromptDuringHeldRequest();
+
+        expect(exitCode).toBe(1);
+        expect(stderr).toEqual([PROMPT_CLOSED_AFTER_REQUEST]);
+        expect(stdout).toEqual([]);
+        expect(received).toHaveLength(1);
+        expect(fs.existsSync(proofPath)).toBe(false);
+      });
+
+      test("the request after the single sign-on confirmation: exits with code 1 and shows no link", async () => {
+        answers = [EMAIL, "yes"];
+        planned = [failure(400, "AE-RCV-4008"), heldSuccess()];
+
+        const exitCode = await closePromptDuringHeldRequest();
+
+        expect(exitCode).toBe(1);
+        expect(stderr).toEqual([PROMPT_CLOSED_AFTER_REQUEST]);
+        expect(received).toHaveLength(2);
+        expect(JSON.parse(received[1].body).allowSsoLocalPassword).toBe(true);
+        expect(allOutput()).not.toContain(LINK);
+        expect(allOutput()).not.toContain("one-time-secret-token");
+        expect(fs.existsSync(proofPath)).toBe(false);
+      });
+
+      test("no close by the operator: the command closes the prompt itself, exits with code 0 and prints the link once", async () => {
+        planned = [success()];
+
+        const exitCode = await recover_account.run([]);
+
+        expect(exitCode).toBe(0);
+        expect(terminal.close).toHaveBeenCalledTimes(1);
+        expect(stderr).toEqual([]);
+        expect(allOutput().split(LINK)).toHaveLength(2);
+        expect(fs.existsSync(proofPath)).toBe(false);
+      });
     });
   });
 
@@ -1123,6 +1291,23 @@ describe("recover_account", () => {
       expect(fs.existsSync(proofPath)).toBe(false);
     });
 
+    test("a connection that closes before any answer: says that the server may have generated a link", async () => {
+      planned = [{ status: 200, dropsBeforeAnswer: true }];
+
+      const exitCode = await recover_account.run([]);
+
+      expect(exitCode).toBe(1);
+      // The request reached the server, so the server may have saved a link.
+      expect(received).toHaveLength(1);
+      expect(stderr).toEqual([
+        "The command did not get a link. The connection to the server closed before the answer was complete.\n" +
+          "The server may have generated a link all the same. If it did, that link replaced the earlier link of the account.\n" +
+          "Run this command again to get a new link.",
+      ]);
+      expect(stdout).toEqual([]);
+      expect(fs.existsSync(proofPath)).toBe(false);
+    });
+
     test("a response that starts and then breaks off: says that the server may have generated a link", async () => {
       planned = [{ status: 200, breaksOff: true }];
 
@@ -1132,7 +1317,7 @@ describe("recover_account", () => {
       expect(received).toHaveLength(1);
       // The server answered, so it runs and it may have saved a link.
       expect(stderr).toEqual([
-        "The command did not get a link. The connection closed before the answer of the server was complete.\n" +
+        "The command did not get a link. The connection to the server closed before the answer was complete.\n" +
           "The server may have generated a link all the same. If it did, that link replaced the earlier link of the account.\n" +
           "Run this command again to get a new link.",
       ]);

@@ -258,6 +258,26 @@ class PasswordResetTokenLifecycleTest {
     }
 
     @Test
+    void should_sendForgotPasswordEmail_when_olderAccountOfTheSameEmailUsedUpItsRequests() {
+        // Given
+        User account = saveActiveAccount();
+        requestResetLink(account);
+        requestResetLink(account);
+        requestResetLink(account);
+        assertThat(storedTokenDocument(account).getInteger("requestCount")).isEqualTo(3);
+        User replacement = replaceWithNewAccountOfTheSameEmail(account);
+
+        // When
+        // The helper fails when no email is sent.
+        requestResetLink(replacement);
+
+        // Then
+        Document stored = storedTokenDocument(replacement);
+        assertThat(stored.getString("userId")).isEqualTo(replacement.getId());
+        assertThat(stored.getInteger("requestCount")).isEqualTo(1);
+    }
+
+    @Test
     void should_issueAdministratorLink_when_forgotPasswordSavedATokenAfterTheLinkReadTheDocument() {
         // Given
         User account = saveActiveAccount();
