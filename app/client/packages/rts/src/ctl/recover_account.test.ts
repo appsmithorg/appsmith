@@ -1151,14 +1151,16 @@ describe("recover_account", () => {
         });
 
         // Waits until that many more chunks were sent. Stops when the command
-        // ends, or after many turns, so a failure cannot hang the test.
+        // ends, or after 5 seconds of real time, so a failure cannot hang the
+        // test. `Date` is not faked here.
         const waitForChunks = async (more: number) => {
           const target = slowChunksSent + more;
+          const giveUpAt = Date.now() + 5000;
 
-          for (
-            let turn = 0;
-            turn < 5000 && exitCode === undefined && slowChunksSent < target;
-            turn++
+          while (
+            exitCode === undefined &&
+            slowChunksSent < target &&
+            Date.now() < giveUpAt
           ) {
             await nextTurn();
           }
