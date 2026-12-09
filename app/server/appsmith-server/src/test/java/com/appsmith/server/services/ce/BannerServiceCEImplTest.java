@@ -876,7 +876,8 @@ class BannerServiceCEImplTest {
         enqueueBanners("[" + banner("a", "First") + "]");
         StepVerifier.create(service.getBanners())
                 .assertNext(banners -> assertThat(banners).isEmpty())
-                .verifyComplete();
+                .expectComplete()
+                .verify(Duration.ofSeconds(5));
         assertThat(heldCallDone).isFalse();
 
         // When
@@ -916,7 +917,8 @@ class BannerServiceCEImplTest {
         StepVerifier.create(service.getBanners())
                 .assertNext(banners ->
                         assertThat(banners).extracting(BannerDTO::getKey).containsExactly("b"))
-                .verifyComplete();
+                .expectComplete()
+                .verify(Duration.ofSeconds(5));
         assertThat(inFlightCallDone).isFalse();
 
         // When
@@ -943,7 +945,8 @@ class BannerServiceCEImplTest {
         StepVerifier.create(service.getBanners())
                 .assertNext(banners ->
                         assertThat(banners).extracting(BannerDTO::getKey).containsExactly("b"))
-                .verifyComplete();
+                .expectComplete()
+                .verify(Duration.ofSeconds(5));
         assertThat(heldCallDone).isFalse();
 
         // When
