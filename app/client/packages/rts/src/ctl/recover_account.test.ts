@@ -24,6 +24,20 @@ const PROOF_FILE_NAME = "account-recovery-proof.json";
 const RECOVERY_PATH = "/internal/v1/account-recovery";
 const NOT_ELIGIBLE_MESSAGE =
   "No link was generated. The email must belong to an instance administrator.";
+const LINK_NOT_SHOWN =
+  "The server reported that it generated a link, but this command does not show it.";
+const EARLIER_LINK_REPLACED =
+  "The earlier link of the account may have been replaced.";
+const LINK_NOT_SHOWN_FOR_BASE_URL =
+  LINK_NOT_SHOWN +
+  "\nThis command shows a link only when it starts with `APPSMITH_BASE_URL`.\n" +
+  EARLIER_LINK_REPLACED +
+  "\nSet `APPSMITH_BASE_URL` to the same value for this command and for the server. Then run this command again to get a new link.";
+const LINK_NOT_SHOWN_FOR_ENTERED_ADDRESS =
+  LINK_NOT_SHOWN +
+  "\nThis command shows a link only when it starts with the address that you entered.\n" +
+  EARLIER_LINK_REPLACED +
+  "\nRun this command again to get a new link. Enter the address that people use to open Appsmith.";
 
 interface ReceivedRequest {
   method: string;
@@ -43,6 +57,8 @@ interface PlannedResponse {
   rawBody?: string;
   /** Send one small chunk every few milliseconds and never end the response. */
   neverEnds?: boolean;
+  /** Send the start of the body, then close the connection. */
+  breaksOff?: boolean;
   /** Do what the real server does: delete the proof file before answering. */
   deleteProofFile?: boolean;
 }
@@ -166,6 +182,14 @@ describe("recover_account", () => {
           }, 5);
 
           res.on("close", () => clearInterval(slowChunks));
+
+          return;
+        }
+
+        if (response.breaksOff) {
+          // The callback runs after the chunk was sent. So the command gets
+          // the start of the response before the connection closes.
+          res.write('{"responseMeta":', () => res.destroy());
 
           return;
         }
@@ -593,9 +617,9 @@ describe("recover_account", () => {
 
       expect(exitCode).not.toBe(0);
       expect(stdout).toEqual([]);
-      expect(stderr.join("\n")).toContain("HTTP status 200");
+      // The output is this text only, so it holds nothing from the link.
+      expect(stderr).toEqual([LINK_NOT_SHOWN_FOR_BASE_URL]);
       expect(allOutput()).not.toContain("resetPassword");
-      expect(allOutput()).not.toContain(character);
     });
 
     test.each([
@@ -625,11 +649,10 @@ describe("recover_account", () => {
           expect(exitCode).toBe(0);
           expect(stdout.join("\n")).toContain(LINK);
         } else {
-          expect(exitCode).not.toBe(0);
-          expect(stderr.join("\n")).toContain("HTTP status 200");
-          expect(stderr.join("\n")).toContain(
-            "The link must start with `APPSMITH_BASE_URL`",
-          );
+          expect(exitCode).toBe(1);
+          // The server issued a link, so the text does not deny it.
+          expect(stderr).toEqual([LINK_NOT_SHOWN_FOR_BASE_URL]);
+          expect(stdout).toEqual([]);
           expect(allOutput()).not.toContain(LINK);
           expect(allOutput()).not.toContain("one-time-secret-token");
         }
@@ -642,38 +665,68 @@ describe("recover_account", () => {
       const exitCode = await recover_account.run([]);
 
       expect(exitCode).not.toBe(0);
-      expect(stderr.join("\n")).toContain("HTTP status 202");
+      expect(stderr).toEqual([
+        "No link was generated. The server answered with HTTP status 202 and error code unknown.",
+      ]);
       expect(allOutput()).not.toContain(LINK);
     });
 
     test.each([
       [
-        "a 200 response without a link",
-        { body: { responseMeta: { success: true } } },
+        "a 200 response that reports success without a link",
+        { responseMeta: { success: true } },
       ],
       [
         "a link that is not an http or https URL",
         {
-          body: {
-            responseMeta: { success: true },
-            data: { link: "javascript:alert(1)", expiresAt: EXPIRES_AT },
-          },
+          responseMeta: { success: true },
+          data: { link: "javascript:alert(1)", expiresAt: EXPIRES_AT },
         },
       ],
+    ])(
+      "treats %s as a failure, and does not say that no link was generated",
+      async (_name, body) => {
+        planned = [{ status: 200, body }];
+
+        const exitCode = await recover_account.run([]);
+
+        expect(exitCode).toBe(1);
+        expect(stderr).toEqual([LINK_NOT_SHOWN_FOR_BASE_URL]);
+        expect(stdout).toEqual([]);
+        expect(allOutput()).not.toContain("javascript:");
+      },
+    );
+
+    test.each([
       [
         "a body that is not JSON",
         { rawBody: "<html>not json secret-body-text</html>" },
       ],
-    ])("treats %s as a failure", async (_name, response) => {
-      planned = [{ status: 200, ...response }];
+      [
+        "a body that reports no success",
+        {
+          body: {
+            responseMeta: { success: false },
+            data: { link: LINK, expiresAt: EXPIRES_AT },
+          },
+        },
+      ],
+    ])(
+      "treats a 200 response with %s as a refusal",
+      async (_name, response) => {
+        planned = [{ status: 200, ...response }];
 
-      const exitCode = await recover_account.run([]);
+        const exitCode = await recover_account.run([]);
 
-      expect(exitCode).not.toBe(0);
-      expect(stderr.join("\n")).toContain("HTTP status 200");
-      expect(allOutput()).not.toContain("secret-body-text");
-      expect(allOutput()).not.toContain("javascript:");
-    });
+        expect(exitCode).toBe(1);
+        expect(stderr).toEqual([
+          "No link was generated. The server answered with HTTP status 200 and error code unknown.",
+        ]);
+        expect(stdout).toEqual([]);
+        expect(allOutput()).not.toContain("secret-body-text");
+        expect(allOutput()).not.toContain(LINK);
+      },
+    );
   });
 
   describe("a refused request", () => {
@@ -929,6 +982,7 @@ describe("recover_account", () => {
       ["a URL with a password", "https://admin:pass@appsmith.example.com"],
       ["a URL with a backslash", "https://appsmith.example.com\\app"],
       ["a URL with no host", "https://"],
+      ["a URL with port 0", "https://appsmith.example.com:0"],
       ["a URL with a space inside", "https://appsmith .example.com"],
       [
         "a URL with a control character",
@@ -978,10 +1032,7 @@ describe("recover_account", () => {
         expect(JSON.parse(received[1].body).baseUrl).toBe(
           "https://other.example.com",
         );
-        expect(stderr.join("\n")).toContain("HTTP status 200");
-        expect(stderr.join("\n")).toContain(
-          "The link must start with the address that you entered.",
-        );
+        expect(stderr).toEqual([LINK_NOT_SHOWN_FOR_ENTERED_ADDRESS]);
         expect(allOutput()).not.toContain(LINK);
         expect(allOutput()).not.toContain("one-time-secret-token");
         expect(allOutput()).not.toContain(SET_BASE_URL_ADVICE);
@@ -1069,6 +1120,23 @@ describe("recover_account", () => {
       expect(stderr.join("\n")).toContain(NOT_RUNNING);
       expect(allOutput()).not.toContain("secret-error-text");
       expect(allOutput()).not.toContain("secret-cause-text");
+      expect(fs.existsSync(proofPath)).toBe(false);
+    });
+
+    test("a response that starts and then breaks off: says that the server may have generated a link", async () => {
+      planned = [{ status: 200, breaksOff: true }];
+
+      const exitCode = await recover_account.run([]);
+
+      expect(exitCode).toBe(1);
+      expect(received).toHaveLength(1);
+      // The server answered, so it runs and it may have saved a link.
+      expect(stderr).toEqual([
+        "The command did not get a link. The connection closed before the answer of the server was complete.\n" +
+          "The server may have generated a link all the same. If it did, that link replaced the earlier link of the account.\n" +
+          "Run this command again to get a new link.",
+      ]);
+      expect(stdout).toEqual([]);
       expect(fs.existsSync(proofPath)).toBe(false);
     });
 

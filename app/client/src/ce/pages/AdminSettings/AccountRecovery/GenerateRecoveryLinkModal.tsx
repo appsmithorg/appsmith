@@ -734,16 +734,23 @@ export function GenerateRecoveryLinkModal(
     opener.focus();
   }, []);
 
+  const title = createMessage(ACCOUNT_RECOVERY.modalTitle);
+
   return (
     <Modal onOpenChange={handleOpenChange} open={isOpen}>
       <ModalContent
+        // Radix points `aria-labelledby` at a `Dialog.Title`. `ModalHeader`
+        // renders a plain heading, so that element does not exist. Name the
+        // dialog with the title text instead.
+        aria-label={title}
+        aria-labelledby={undefined}
         data-testid={ACCOUNT_RECOVERY_TEST_IDS.modal}
         onCloseAutoFocus={returnFocusToOpener}
         onInteractOutside={keepOpenWithLiveLink}
         onOpenAutoFocus={keepFormFocus}
         style={MODAL_STYLE}
       >
-        <ModalHeader>{createMessage(ACCOUNT_RECOVERY.modalTitle)}</ModalHeader>
+        <ModalHeader>{title}</ModalHeader>
         <ModalForm
           lockedEmail={email}
           onClose={onClose}

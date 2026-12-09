@@ -49,8 +49,12 @@ What to know:
 
 - The Appsmith server must be running. The command does not work without it.
 - The server must listen on the loopback address. Check `APPSMITH_SERVER_ADDRESS`.
-- Run it in an interactive terminal (`docker exec -it`). The command blocks piping
-  and redirection, so the link does not end up in a file or a log.
+- Run it in an interactive terminal (`docker exec -it`). Inside the container, the
+  command blocks piping and redirection, so the link does not end up in a file or a
+  log.
+- The command cannot see the host. Do not redirect, pipe or capture the output of
+  the outer `docker exec -it` or `kubectl exec -it` command. That output holds the
+  link.
 - Turn off terminal recording before you run the command, for example a session
   recorder. The command cannot detect a recording, and a recording would keep the
   link.

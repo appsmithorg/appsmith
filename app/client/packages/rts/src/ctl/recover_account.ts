@@ -68,24 +68,61 @@ interface RecoveryLink {
 
 interface RecoveryResponse {
   status: number;
-  /** The link from a successful response, or null. */
+  /**
+   * True when the response has HTTP status 200 and reports success. The server
+   * then saved a link, also when `link` is null.
+   */
+  serverReportedSuccess: boolean;
+  /**
+   * The link from a successful response. It is null when there is none, or
+   * when `toSafeLink` refused it.
+   */
   link: RecoveryLink | null;
   /** The Appsmith error code, or "" when the response has none. */
   errorCode: string;
 }
 
-// A request that timed out can have reached the server. So this text does not
-// say that no link was generated.
-const SERVER_TIMED_OUT =
-  "The command did not get a link. The server did not answer in time.\n" +
+// These two requests can have reached the server:
+//
+// - a request that timed out
+// - a request whose response started and then broke off
+//
+// So these texts do not say that no link was generated.
+const LINK_MAY_EXIST =
   "The server may have generated a link all the same. If it did, that link replaced the earlier link of the account.\n" +
   "Run this command again to get a new link.";
+
+const SERVER_TIMED_OUT = `The command did not get a link. The server did not answer in time.\n${LINK_MAY_EXIST}`;
+
+const RESPONSE_INTERRUPTED = `The command did not get a link. The connection closed before the answer of the server was complete.\n${LINK_MAY_EXIST}`;
+
+// The server reported success, but `toSafeLink` refused the link. The server
+// saved that link, so these texts do not say that no link was generated.
+const LINK_NOT_SHOWN =
+  "The server reported that it generated a link, but this command does not show it.";
+const EARLIER_LINK_REPLACED =
+  "The earlier link of the account may have been replaced.";
+
+const LINK_NOT_SHOWN_FOR_BASE_URL =
+  `${LINK_NOT_SHOWN}\n` +
+  "This command shows a link only when it starts with `APPSMITH_BASE_URL`.\n" +
+  `${EARLIER_LINK_REPLACED}\n` +
+  "Set `APPSMITH_BASE_URL` to the same value for this command and for the server. Then run this command again to get a new link.";
+
+const LINK_NOT_SHOWN_FOR_ENTERED_ADDRESS =
+  `${LINK_NOT_SHOWN}\n` +
+  "This command shows a link only when it starts with the address that you entered.\n" +
+  `${EARLIER_LINK_REPLACED}\n` +
+  "Run this command again to get a new link. Enter the address that people use to open Appsmith.";
 
 /** A failure with a message that is safe to show to the operator. */
 class OperatorError extends Error {}
 
-/** The request was stopped because the server did not answer in time. */
-class RequestTimedOut extends Error {}
+/**
+ * The command got no usable answer, but the request may have reached the
+ * server. The message is `SERVER_TIMED_OUT` or `RESPONSE_INTERRUPTED`.
+ */
+class AnswerNotReceived extends Error {}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -206,13 +243,14 @@ function toRecoveryResponse(
     typeof error.code === "string" && /^AE-[A-Z]{2,8}-\d{4}$/.test(error.code)
       ? error.code
       : "";
-  const safeLink =
-    status === 200 && meta.success === true
-      ? toSafeLink(data.link, expectedOrigin)
-      : null;
+  const serverReportedSuccess = status === 200 && meta.success === true;
+  const safeLink = serverReportedSuccess
+    ? toSafeLink(data.link, expectedOrigin)
+    : null;
 
   return {
     status,
+    serverReportedSuccess,
     link: safeLink
       ? { link: safeLink, expiresAt: data.expiresAt, type: data.type }
       : null,
@@ -281,7 +319,8 @@ function getExpectedOrigin(enteredOrigin: string | null): string | null {
  * the address is not valid. The server applies the same rule to `baseUrl`.
  *
  * - White space at the ends is removed. One `/` at the end is accepted.
- * - The address must be an `http` or `https` URL with a host. A port is optional.
+ * - The address must be an `http` or `https` URL with a host. A port is
+ *   optional. Port 0 is not valid: the server accepts ports 1 to 65535.
  * - It must hold no path, query, fragment, user name or password.
  * - It must hold no control character and no white space.
  */
@@ -303,6 +342,7 @@ function toEnteredOrigin(answer: string): string | null {
   if (
     !url ||
     !url.hostname ||
+    url.port === "0" ||
     url.username ||
     url.password ||
     url.pathname !== "/" ||
@@ -316,9 +356,13 @@ function toEnteredOrigin(answer: string): string | null {
 }
 
 /**
- * Sends the request to the backend. Rejects without a message when the server
- * cannot be reached or does not answer in time. The whole exchange, with the
- * response body, has `REQUEST_TIMEOUT_MS`.
+ * Sends the request to the backend. The whole exchange, with the response
+ * body, has `REQUEST_TIMEOUT_MS`.
+ *
+ * - Rejects with `AnswerNotReceived` when the server does not answer in time,
+ *   or when the response starts and then breaks off.
+ * - Rejects without a message when the request fails before any response, for
+ *   example when the server refuses the connection.
  *
  * The request uses its own agent, so no proxy setting can send it elsewhere.
  * It carries no forwarding headers: the server must see a direct local call.
@@ -358,13 +402,21 @@ async function postRecoveryRequest(
 
     request.on("close", () => clearTimeout(deadline));
 
+    let responseStarted = false;
+
     // Do not pass the cause on. A caller could print it.
-    const fail = () =>
-      reject(timedOut ? new RequestTimedOut() : new Error("Request failed"));
+    const fail = () => {
+      if (timedOut) reject(new AnswerNotReceived(SERVER_TIMED_OUT));
+      else if (responseStarted) {
+        reject(new AnswerNotReceived(RESPONSE_INTERRUPTED));
+      } else reject(new Error("Request failed"));
+    };
 
     request.on("timeout", stopOnTimeout);
     request.on("error", fail);
     request.on("response", (response) => {
+      responseStarted = true;
+
       const chunks: Buffer[] = [];
       let size = 0;
 
@@ -414,7 +466,7 @@ async function requestLink(
     );
   } catch (error) {
     throw new OperatorError(
-      error instanceof RequestTimedOut ? SERVER_TIMED_OUT : SERVER_NOT_RUNNING,
+      error instanceof AnswerNotReceived ? error.message : SERVER_NOT_RUNNING,
     );
   } finally {
     // The server deletes the file when it reads it. This covers the other
@@ -522,18 +574,19 @@ async function recover(
     return;
   }
 
-  // A 200 without a usable link means the link failed the checks in toSafeLink.
-  let linkHint = "";
-
-  if (response.status === 200) {
-    linkHint = enteredOrigin
-      ? " The link must start with the address that you entered."
-      : " The link must start with `APPSMITH_BASE_URL`. Check that it is set to the same value for this command and for the server.";
+  // Success without a usable link means that `toSafeLink` refused the link.
+  // Never print that link.
+  if (response.serverReportedSuccess) {
+    throw new OperatorError(
+      enteredOrigin
+        ? LINK_NOT_SHOWN_FOR_ENTERED_ADDRESS
+        : LINK_NOT_SHOWN_FOR_BASE_URL,
+    );
   }
 
   throw new OperatorError(
     MESSAGE_BY_ERROR_CODE[response.errorCode] ??
-      `${NO_LINK} The server answered with HTTP status ${response.status} and error code ${response.errorCode || "unknown"}.${linkHint}`,
+      `${NO_LINK} The server answered with HTTP status ${response.status} and error code ${response.errorCode || "unknown"}.`,
   );
 }
 

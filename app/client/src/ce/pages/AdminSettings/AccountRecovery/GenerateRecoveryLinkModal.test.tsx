@@ -209,6 +209,23 @@ describe("GenerateRecoveryLinkModal", () => {
       expect(passwordInput()).not.toHaveAttribute("aria-invalid");
     });
 
+    it("should_nameTheDialogWithTheModalTitle_when_opened", () => {
+      renderModal();
+
+      const title = createMessage(ACCOUNT_RECOVERY.modalTitle);
+      const dialog = screen.getByRole("dialog", { name: title });
+
+      expect(dialog).toBe(screen.getByTestId(IDS.modal));
+      expect(screen.getByRole("heading", { name: title })).toBeInTheDocument();
+
+      // Every element that names the dialog must exist.
+      const labelledBy = dialog.getAttribute("aria-labelledby");
+
+      if (labelledBy !== null) {
+        expect(document.getElementById(labelledBy)).not.toBeNull();
+      }
+    });
+
     it("should_focusTheEmail_when_openedWithoutEmail", () => {
       renderModal();
 

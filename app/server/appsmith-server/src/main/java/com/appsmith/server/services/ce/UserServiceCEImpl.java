@@ -385,7 +385,8 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
 
     /**
      * Writes a new token onto the token document. Every token is issued here, so each one gets a hash, an expiry,
-     * the id of its account, its issuer and its link type. The request counter is not changed.
+     * the id of its account, its issuer and its link type. The creation time of the document is renewed. The request
+     * counter is not changed.
      *
      * @param user     the account the token is for
      * @param issuedBy null for a forgot-password request, otherwise who issues the token
@@ -396,6 +397,9 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
         resetToken.setUserId(user.getId());
         resetToken.setTokenHash(passwordEncoder.encode(token));
         resetToken.setExpiresAt(Instant.now().plus(PASSWORD_RESET_TOKEN_LIFETIME));
+        // The database deletes the document two days after its creation time. A document that is used again keeps
+        // its old creation time, so the new token could be deleted before it expires. Start the two days again.
+        resetToken.setCreatedAt(Instant.now());
         resetToken.setIssuedBy(issuedBy);
         resetToken.setLinkType(linkType);
     }

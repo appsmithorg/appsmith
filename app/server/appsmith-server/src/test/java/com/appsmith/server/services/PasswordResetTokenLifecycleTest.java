@@ -281,6 +281,37 @@ class PasswordResetTokenLifecycleTest {
                 .verifyComplete();
     }
 
+    @ParameterizedTest(name = "the new link has an issuer: {0}")
+    @ValueSource(booleans = {false, true})
+    void should_renewTheCreationTimeOfTheTokenDocument_when_anotherTokenIsIssued(boolean hasIssuer) {
+        // Given
+        // The database deletes a token document two days after its creation time.
+        User account = saveActiveAccount();
+        requestResetLink(account);
+        Instant almostTwoDaysAgo = Instant.now().minus(Duration.ofHours(47));
+        mongoTemplate
+                .updateFirst(
+                        tokenQuery(account),
+                        new Update().set("createdAt", Date.from(almostTwoDaysAgo)),
+                        TOKEN_COLLECTION)
+                .block();
+        assertThat(storedTokenDocument(account).getDate("createdAt").toInstant())
+                .isBefore(Instant.now().minus(Duration.ofHours(46)));
+
+        // When
+        if (hasIssuer) {
+            userService
+                    .createPasswordResetLink(account, BASE_URL, ADMINISTRATOR_ID)
+                    .block();
+        } else {
+            requestResetLink(account);
+        }
+
+        // Then
+        assertThat(storedTokenDocument(account).getDate("createdAt").toInstant())
+                .isAfter(Instant.now().minus(Duration.ofMinutes(5)));
+    }
+
     @Test
     void should_issueToken_when_documentWasSavedBeforeItHadAVersion() {
         // Given
