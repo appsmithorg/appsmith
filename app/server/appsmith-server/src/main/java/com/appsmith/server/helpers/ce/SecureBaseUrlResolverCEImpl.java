@@ -61,11 +61,14 @@ public class SecureBaseUrlResolverCEImpl implements SecureBaseUrlResolverCE {
      * standard self-hosted image and break SPA routing on the client (React-Router does not
      * collapse empty path segments). One-time normalization here avoids a class of footgun for
      * operators who copy-paste a URL ending in {@code /}.
+     *
+     * <p>White space around the value is removed first. A link that holds a space does not work. A value that is
+     * blank, or that holds only slashes, counts as not set.
      */
     @PostConstruct
     public void init() {
         if (StringUtils.hasText(appsmithBaseUrl)) {
-            appsmithBaseUrl = appsmithBaseUrl.replaceAll("/+$", "");
+            appsmithBaseUrl = appsmithBaseUrl.strip().replaceAll("/+$", "");
         }
     }
 

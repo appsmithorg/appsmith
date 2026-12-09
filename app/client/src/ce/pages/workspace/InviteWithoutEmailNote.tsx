@@ -12,6 +12,7 @@ import { isAccountRecoveryAvailable } from "ee/pages/AdminSettings/AccountRecove
 import { SettingCategories } from "ee/pages/AdminSettings/config/types";
 import { adminSettingsCategoryUrl } from "ee/RouteBuilder";
 import { selectFeatureFlags } from "ee/selectors/featureFlagsSelectors";
+import { isMultiOrgFFEnabled } from "ee/utils/planHelpers";
 import { getCurrentUser } from "selectors/usersSelectors";
 
 export const INVITE_WITHOUT_EMAIL_NOTE_TEST_ID = "t--invite-without-email-note";
@@ -25,14 +26,19 @@ export const INVITE_WITHOUT_EMAIL_NOTE_TEST_ID = "t--invite-without-email-note";
  *
  * - The user may generate links: the note links to Account recovery.
  * - The user may not: the note says to ask an instance administrator.
- * - The instance has an email service, or is Appsmith Cloud: renders nothing.
+ * - The instance has an email service, is Appsmith Cloud, or has several
+ *   organizations: renders nothing.
  */
 export default function InviteWithoutEmailNote() {
   const user = useSelector(getCurrentUser);
   const featureFlags = useSelector(selectFeatureFlags);
   const { cloudHosting, mailEnabled } = getAppsmithConfigs();
 
-  if (mailEnabled || cloudHosting) return null;
+  // Appsmith Cloud and an instance with several organizations have no
+  // Account recovery, so the note has no advice to give there.
+  if (mailEnabled || cloudHosting || isMultiOrgFFEnabled(featureFlags)) {
+    return null;
+  }
 
   const canGenerateLinks = isAccountRecoveryAvailable(user, featureFlags);
 

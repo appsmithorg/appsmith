@@ -49,8 +49,13 @@ What to know:
 
 - The Appsmith server must be running. The command does not work without it.
 - The server must listen on the loopback address. Check `APPSMITH_SERVER_ADDRESS`.
-- Run it in an interactive terminal (`docker exec -it`). It refuses to run in a
-  script or a pipe, so the link does not end up in a log.
+- Run it in an interactive terminal (`docker exec -it`). The command blocks piping
+  and redirection, so the link does not end up in a file or a log.
+- Turn off terminal recording before you run the command, for example a session
+  recorder. The command cannot detect a recording, and a recording would keep the
+  link.
+- When you close the prompt, for example with Ctrl+D, the command stops and
+  generates no link.
 - The link expires after 15 minutes and works once. Using it signs that account out
   everywhere.
 - Give the link to the administrator through a safe channel.

@@ -24,6 +24,8 @@ const MAX_RESPONSE_BYTES = 64 * 1024;
 const SSO_ACCOUNT_CODE = "AE-RCV-4008";
 const BASE_URL_NOT_SET_CODE = "AE-RCV-4005";
 const NO_LINK = "No link was generated.";
+// Starts on a new line, because the cursor is still on the line of the question.
+const PROMPT_CLOSED = `\nThe prompt was closed. ${NO_LINK}`;
 
 const MESSAGE_BY_ERROR_CODE: Record<string, string> = {
   // One text for every reason, so the command does not show which accounts exist.
@@ -131,11 +133,15 @@ function createProof(proofFilePath: string): string {
     expiresAt: Date.now() + PROOF_LIFETIME_MS,
   });
 
+  let isCreated = false;
+
   try {
     // Removes a stale file. For a symbolic link, this removes the link only.
     fs.rmSync(proofFilePath, { force: true });
 
     const file = fs.openSync(proofFilePath, "wx", 0o600);
+
+    isCreated = true;
 
     try {
       fs.writeSync(file, content);
@@ -143,6 +149,10 @@ function createProof(proofFilePath: string): string {
       fs.closeSync(file);
     }
   } catch (error) {
+    // Remove the file only when this run created it. When the open failed,
+    // the entry at this path is not from this run.
+    if (isCreated) removeProofFile(proofFilePath);
+
     const code = (error as NodeJS.ErrnoException).code ?? "unknown";
 
     throw new OperatorError(
@@ -297,7 +307,8 @@ function toEnteredOrigin(answer: string): string | null {
 
 /**
  * Sends the request to the backend. Rejects without a message when the server
- * cannot be reached or does not answer in time.
+ * cannot be reached or does not answer in time. The whole exchange, with the
+ * response body, has `REQUEST_TIMEOUT_MS`.
  *
  * The request uses its own agent, so no proxy setting can send it elsewhere.
  * It carries no forwarding headers: the server must see a direct local call.
@@ -325,6 +336,15 @@ async function postRecoveryRequest(
         "Content-Length": Buffer.byteLength(body),
       },
     });
+
+    // The `timeout` option counts idle time only and restarts on each chunk.
+    // This deadline limits the whole exchange.
+    const deadline = setTimeout(
+      () => request.destroy(new Error("Timeout")),
+      REQUEST_TIMEOUT_MS,
+    );
+
+    request.on("close", () => clearTimeout(deadline));
 
     // Do not pass the cause on. A caller could print it.
     const fail = () => reject(new Error("Request failed"));
@@ -530,8 +550,20 @@ export async function run(args: string[]): Promise<number> {
     output: process.stdout,
   });
 
+  // A question never settles when the operator closes the prompt, for example
+  // with Ctrl+D. This promise rejects then, so the command fails with a message.
+  const promptClosed = new Promise<never>((_resolve, reject) => {
+    terminal.once("close", () => reject(new OperatorError(PROMPT_CLOSED)));
+  });
+
+  // The command also closes the prompt when it ends. Nothing waits for the
+  // promise then, so handle the rejection here.
+  promptClosed.catch(() => {});
+
   try {
-    await recover(async (question) => terminal.question(question));
+    await recover(async (question) =>
+      Promise.race([promptClosed, terminal.question(question)]),
+    );
 
     return 0;
   } catch (error) {

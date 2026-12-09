@@ -247,9 +247,11 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
                                 // Generate the password reset link for the user
                                 return findOrNewPasswordResetToken(user)
                                         // A link from an instance administrator stays the only working link
-                                        // until it is used or expires. This request issues nothing, sends no
-                                        // email and is not counted. The caller gets the same generic success.
-                                        .filter(resetToken -> !holdsUnexpiredTokenWithIssuer(resetToken))
+                                        // of its account until it is used or expires. This request issues
+                                        // nothing, sends no email and is not counted. The caller gets the same
+                                        // generic success. A link of an older account with the same email does
+                                        // not block this account.
+                                        .filter(resetToken -> !holdsUnexpiredTokenWithIssuer(resetToken, user))
                                         .flatMap(resetToken -> {
                                             // Track this request and check the per-account reset limit.
                                             // Anti-enumeration (CWE-204, GHSA-fvrq-g89c-fgg6): when a known
@@ -415,8 +417,13 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
         return resetToken.getIssuedBy() != null;
     }
 
-    private static boolean holdsUnexpiredTokenWithIssuer(PasswordResetToken resetToken) {
-        return hasIssuer(resetToken) && !isExpired(resetToken);
+    /**
+     * Whether the token document holds a link with an issuer that still works for this account. The document is
+     * found by email. So after an account was deleted and created again with the same email, the document can hold
+     * a link of the older account. That link does not work for the new account, and it does not count here.
+     */
+    private static boolean holdsUnexpiredTokenWithIssuer(PasswordResetToken resetToken, User user) {
+        return hasIssuer(resetToken) && !isExpired(resetToken) && Objects.equals(resetToken.getUserId(), user.getId());
     }
 
     /** A token with an issuer that was saved before the link type existed works as a recovery link. */
@@ -625,8 +632,13 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
      * Records that a link from an instance administrator was used.
      * <ul>
      *   <li>The log line is the record that is always written. It holds user ids and the link type only.</li>
-     *   <li>The analytics event is best effort. In EE it also writes the audit log entry. The password is already
-     *       changed here, so a failure of the event is logged and the reset still reports success.</li>
+     *   <li>The analytics event is best effort. The password is already changed here, so a failure of the event
+     *       is logged and the reset still reports success.</li>
+     *   <li>{@code AnalyticsService.sendObjectEvent} sends the analytics event only when a user is signed in. A
+     *       person who uses a link is usually signed out. Then the event is not sent, and in CE the log line is
+     *       the only record.</li>
+     *   <li>In EE, the same call also writes the audit log entry, when the audit log is on. That entry is written
+     *       also when nobody is signed in.</li>
      * </ul>
      */
     private Mono<Void> recordAccountRecoveryCompleted(User savedUser, PasswordResetToken resetToken) {

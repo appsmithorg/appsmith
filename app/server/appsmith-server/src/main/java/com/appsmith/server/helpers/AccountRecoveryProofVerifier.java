@@ -57,6 +57,7 @@ import java.util.regex.Pattern;
  *   <li>The deadline in the file is in the future, and at most 60 seconds ahead.</li>
  *   <li>The file could be deleted. So one file works for one request, whether the proof is right or wrong.</li>
  *   <li>The SHA-256 of the proof in the request equals the one in the file.</li>
+ *   <li>The deadline is still in the future after the file was deleted and the proof was compared.</li>
  * </ul>
  * Limits of these checks:
  * <ul>
@@ -184,16 +185,18 @@ public class AccountRecoveryProofVerifier {
      *   <li>When the file cannot be deleted, the request is refused, also when the proof is right.</li>
      *   <li>A file that fails a check before the delete step is left as it is.</li>
      *   <li>An error while the folder or the file is read counts as a refusal.</li>
+     *   <li>The delete step can take time. So the deadline is checked again as the last step, and a proof that
+     *       expired in the meantime is refused.</li>
      * </ul>
      *
      * @return the check that failed, or empty when the proof is accepted
      */
     synchronized Optional<Refusal> consumeProofFile(String proof) {
         Path file = proofDirectory.resolve(PROOF_FILE_NAME);
-        byte[] expectedDigest;
+        ProofRecord record;
         try {
             PosixFileAttributes directoryAttributes = readProofDirectoryAttributes();
-            expectedDigest = readExpectedDigest(file, directoryAttributes);
+            record = readProofRecord(file, directoryAttributes);
         } catch (RefusedException e) {
             return Optional.of(e.refusal);
         } catch (IOException | RuntimeException e) {
@@ -210,7 +213,13 @@ public class AccountRecoveryProofVerifier {
             return Optional.of(Refusal.PROOF_MALFORMED);
         }
         byte[] digest = sha256(HexFormat.of().parseHex(proof));
-        return MessageDigest.isEqual(digest, expectedDigest) ? Optional.empty() : Optional.of(Refusal.PROOF_MISMATCH);
+        if (!MessageDigest.isEqual(digest, record.sha256())) {
+            return Optional.of(Refusal.PROOF_MISMATCH);
+        }
+        if (!Instant.now().isBefore(record.deadline())) {
+            return Optional.of(Refusal.DEADLINE_PASSED);
+        }
+        return Optional.empty();
     }
 
     /**
@@ -239,8 +248,11 @@ public class AccountRecoveryProofVerifier {
         return attributes;
     }
 
-    /** Returns the SHA-256 in the proof file, after the checks on the file, its owner and its deadline. */
-    private byte[] readExpectedDigest(Path file, PosixFileAttributes directoryAttributes)
+    /**
+     * Returns the SHA-256 and the deadline in the proof file, after the checks on the file, its owner and its
+     * deadline.
+     */
+    private ProofRecord readProofRecord(Path file, PosixFileAttributes directoryAttributes)
             throws IOException, RefusedException {
         // A symbolic link is not followed, so it is not a regular file here.
         PosixFileAttributes attributes =
@@ -302,7 +314,7 @@ public class AccountRecoveryProofVerifier {
         if (deadline.isAfter(now.plus(MAX_TIME_TO_DEADLINE))) {
             throw new RefusedException(Refusal.DEADLINE_TOO_FAR_AHEAD);
         }
-        return HexFormat.of().parseHex(sha256.textValue());
+        return new ProofRecord(HexFormat.of().parseHex(sha256.textValue()), deadline);
     }
 
     /** Reads the proof file without following a symbolic link. Not private, so a test can replace it. */
@@ -340,6 +352,9 @@ public class AccountRecoveryProofVerifier {
             throw new IllegalStateException(e);
         }
     }
+
+    /** What a proof file holds, after its checks: the SHA-256 of the proof, and the deadline of the proof. */
+    private record ProofRecord(byte[] sha256, Instant deadline) {}
 
     private static final class RefusedException extends Exception {
         private final Refusal refusal;

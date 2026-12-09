@@ -198,7 +198,10 @@ export interface GenerateRecoveryLinkModalProps {
 interface ModalFormProps {
   lockedEmail?: string;
   onClose: () => void;
-  /** Called with true while a link that has not expired is on screen. */
+  /**
+   * Called with true while a link that has not expired is on screen, and
+   * while a request for a link is pending.
+   */
   onLiveLinkChange: (isLive: boolean) => void;
 }
 
@@ -274,11 +277,13 @@ function ModalForm(props: ModalFormProps) {
 
   useEffect(
     function reportLiveLink() {
-      onLiveLinkChange(isLinkOnScreen);
+      // A pending request counts. The server may already have replaced the
+      // account's previous link, and the new link is about to arrive.
+      onLiveLinkChange(isLinkOnScreen || isSubmitting);
 
       return () => onLiveLinkChange(false);
     },
-    [isLinkOnScreen, onLiveLinkChange],
+    [isLinkOnScreen, isSubmitting, onLiveLinkChange],
   );
 
   useEffect(
@@ -316,6 +321,7 @@ function ModalForm(props: ModalFormProps) {
 
   const handlePasswordChange = useCallback((value: string) => {
     setPassword(value);
+    setError((current) => (current === "wrongPassword" ? null : current));
   }, []);
 
   const submit = useCallback(async () => {
@@ -534,7 +540,9 @@ function ModalForm(props: ModalFormProps) {
               aria-describedby={emailError ? EMAIL_ERROR_ID : undefined}
               aria-invalid={emailError ? true : undefined}
               data-testid={ACCOUNT_RECOVERY_TEST_IDS.email}
-              isReadOnly={isEmailLocked}
+              // Read-only during a request, so an error from the server
+              // is always about the email in the field.
+              isReadOnly={isEmailLocked || isSubmitting}
               isRequired
               isValid={!emailError}
               label={createMessage(ACCOUNT_RECOVERY.emailLabel)}
@@ -681,8 +689,9 @@ export function GenerateRecoveryLinkModal(
     hasLiveLinkRef.current = isLive;
   }, []);
 
-  // A click outside must not close the dialog while it shows a live link,
-  // because the link cannot be shown again. Esc and Done still close it.
+  // A click outside must not close the dialog while it shows a live link or
+  // waits for one, because the link cannot be shown again. Esc, Cancel and
+  // Done still close it.
   const keepOpenWithLiveLink = useCallback((event: Event) => {
     if (hasLiveLinkRef.current) event.preventDefault();
   }, []);

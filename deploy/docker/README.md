@@ -263,7 +263,8 @@ kubectl exec -it <pod> -- appsmithctl recover-account
 
 The command asks for the email of an instance administrator. It prints a link that sets a new password. The link works once and expires after 15 minutes.
 
-- The Appsmith server must be running, and `APPSMITH_BASE_URL` must be set.
+- The Appsmith server must be running.
+- Set `APPSMITH_BASE_URL`. This is recommended. The link then starts with that address. When it is not set, the command asks for the address of the instance and uses it for the link.
 - When form login is turned off, run `appsmithctl enable-form-login` first.
 - The command does not run in a script, a pipe, or `heroku run`.
 - The server does not write this link, or any password reset link, to its log. The Caddy access log shows `token=REDACTED` in place of the token.

@@ -16,6 +16,11 @@ const RATE_LIMIT = parseInt(process.env.APPSMITH_RATE_LIMIT || 100, 10)
 // Hashed bundle assets under /static/ get their own zone at ten times the base limit.
 const STATIC_RATE_LIMIT = RATE_LIMIT * 10
 
+// Matches a `token` query key and its value in a URL that a header holds. Each
+// letter of the key may be percent-encoded, as in `%74oken`.
+const tokenInUrlPattern =
+  "(?i)([?&;](?:t|%74)(?:o|%6f)(?:k|%6b)(?:e|%65)(?:n|%6e)=)[^&#;]*"
+
 // Which upstream proxy IPs Caddy may trust for X-Forwarded-* / Forwarded headers.
 // Default: private ranges only (covers same-VPC / in-cluster load balancers).
 // Operators behind a public edge proxy (Cloudflare, ALB, etc.) set
@@ -135,18 +140,20 @@ parts.push(`
     # - in the headers that a proxy in front of Appsmith uses to pass on the
     #   original URL. Caddy has no wildcard for header names, so each is listed.
     # - in the Location header of a response.
+    # In a header the key is matched as text, so each letter of \`token\` may also be
+    # percent-encoded.
     format filter {
       wrap json
       fields {
         request>uri query {
           replace token REDACTED
         }
-        request>headers>Referer regexp "(?i)([?&;]token=)[^&#;]*" "\${1}REDACTED"
-        request>headers>X-Original-Url regexp "(?i)([?&;]token=)[^&#;]*" "\${1}REDACTED"
-        request>headers>X-Original-Uri regexp "(?i)([?&;]token=)[^&#;]*" "\${1}REDACTED"
-        request>headers>X-Forwarded-Uri regexp "(?i)([?&;]token=)[^&#;]*" "\${1}REDACTED"
-        request>headers>X-Rewrite-Url regexp "(?i)([?&;]token=)[^&#;]*" "\${1}REDACTED"
-        resp_headers>Location regexp "(?i)([?&;]token=)[^&#;]*" "\${1}REDACTED"
+        request>headers>Referer regexp "${tokenInUrlPattern}" "\${1}REDACTED"
+        request>headers>X-Original-Url regexp "${tokenInUrlPattern}" "\${1}REDACTED"
+        request>headers>X-Original-Uri regexp "${tokenInUrlPattern}" "\${1}REDACTED"
+        request>headers>X-Forwarded-Uri regexp "${tokenInUrlPattern}" "\${1}REDACTED"
+        request>headers>X-Rewrite-Url regexp "${tokenInUrlPattern}" "\${1}REDACTED"
+        resp_headers>Location regexp "${tokenInUrlPattern}" "\${1}REDACTED"
       }
     }
   }

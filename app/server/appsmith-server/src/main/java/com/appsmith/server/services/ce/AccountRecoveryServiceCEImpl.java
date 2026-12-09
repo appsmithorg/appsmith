@@ -67,11 +67,15 @@ public class AccountRecoveryServiceCEImpl implements AccountRecoveryServiceCE {
     /**
      * An address that is an origin and nothing else. The host is a name or an IPv4 address of letters, digits,
      * dots, hyphens and underscores, or an IPv6 address in brackets. A name may end with one dot. A name with other characters arrives in its
-     * ASCII form, because the command sends the origin as the URL parser writes it.
+     * ASCII form, because the command sends the origin as the URL parser writes it. Group 1 is the origin. Group 2
+     * is the port, when the address has one. The pattern checks only that the port has 1 to 5 digits.
+     * {@link #toOrigin} checks its value.
      */
     private static final Pattern ORIGIN_PATTERN = Pattern.compile(
-            "(https?://(?:\\[[0-9a-f:.]{2,45}]|[a-z0-9](?:[a-z0-9._-]{0,251}[a-z0-9])?\\.?)(?::[0-9]{1,5})?)/?",
+            "(https?://(?:\\[[0-9a-f:.]{2,45}]|[a-z0-9](?:[a-z0-9._-]{0,251}[a-z0-9])?\\.?)(?::([0-9]{1,5}))?)/?",
             Pattern.CASE_INSENSITIVE);
+
+    private static final int MAX_PORT = 65535;
 
     private static final String RECOVERY_METHOD_ADMINISTRATOR_LINK = "admin_link";
     private static final String RECOVERY_METHOD_EMERGENCY_COMMAND = "emergency_command";
@@ -426,14 +430,22 @@ public class AccountRecoveryServiceCEImpl implements AccountRecoveryServiceCE {
      * Returns the address as {@code scheme://host} or {@code scheme://host:port} in lower case, or nothing when it
      * is not an origin. An origin has the scheme {@code http} or {@code https} and a host. It may have a port and
      * one {@code /} at the end. It has no user name, no path, no query and no fragment. See
-     * {@link #ORIGIN_PATTERN}.
+     * {@link #ORIGIN_PATTERN}. A port must be from 1 to 65535.
      */
     private static Optional<String> toOrigin(String address) {
         if (address == null) {
             return Optional.empty();
         }
         Matcher origin = ORIGIN_PATTERN.matcher(address.trim());
-        return origin.matches() ? Optional.of(origin.group(1).toLowerCase(Locale.ROOT)) : Optional.empty();
+        if (!origin.matches()) {
+            return Optional.empty();
+        }
+        String port = origin.group(2);
+        // The pattern allows at most 5 digits, so the number fits an int.
+        if (port != null && (Integer.parseInt(port) < 1 || Integer.parseInt(port) > MAX_PORT)) {
+            return Optional.empty();
+        }
+        return Optional.of(origin.group(1).toLowerCase(Locale.ROOT));
     }
 
     /**
@@ -452,11 +464,14 @@ public class AccountRecoveryServiceCEImpl implements AccountRecoveryServiceCE {
      *   <li>The log line is the record that is always written. It holds the issuer, the user id of the account
      *       and the link type only. The issuer is the user id of the administrator or the name of the emergency
      *       command.</li>
-     *   <li>The analytics event is best effort. In EE it also writes the audit log entry. Its properties never hold
-     *       the link, the token, the proof or a password. A failure of the event is logged, and the link is still
-     *       returned.</li>
-     *   <li>Nobody is signed in when the emergency command asks for a link. So that event also names the issuer,
-     *       and the audit log entry shows the emergency command.</li>
+     *   <li>The analytics event is best effort. Its properties never hold the link, the token, the proof or a
+     *       password. A failure of the event is logged, and the link is still returned.</li>
+     *   <li>{@code AnalyticsService.sendObjectEvent} sends the analytics event only when a user is signed in.
+     *       Nobody is signed in when the emergency command asks for a link. Then the event is not sent, and in CE
+     *       the log line is the only record.</li>
+     *   <li>In EE, the same call also writes the audit log entry, when the audit log is on. That entry is written
+     *       also when nobody is signed in. So the properties of the emergency command also name the issuer, and
+     *       the audit log entry shows the emergency command.</li>
      * </ul>
      */
     private Mono<Void> recordLinkGenerated(LinkIssuer issuer, User account, AccountRecoveryLinkType linkType) {
