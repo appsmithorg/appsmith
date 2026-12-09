@@ -136,6 +136,10 @@ class AccountRecoveryCommandContractTest {
                 "const HEADING_BY_LINK_TYPE: Record<string, string> = {",
                 "  RECOVERY: \"Recovery link:\",",
                 "  // ACTIVATION: \"Activation link:\",",
+                "  /* ACTIVATION: \"Activation link:\", */",
+                "  /*",
+                "  ACTIVATION: \"Activation link:\",",
+                "  */",
                 "  \"SSO_LOCAL_PASSWORD\": \"ACTIVATION: a local password\",",
                 "};",
                 "const OTHER = { ACTIVATION: 1 };");
@@ -181,7 +185,9 @@ class AccountRecoveryCommandContractTest {
                 .as("%s must define the object %s", COMMAND_SOURCE, HEADING_BY_LINK_TYPE)
                 .isTrue();
         Set<String> keys = new LinkedHashSet<>();
-        Matcher key = HEADING_KEY.matcher(object.group(1));
+        // A key inside a block comment is no key.
+        String properties = object.group(1).replaceAll("(?s)/\\*.*?\\*/", "");
+        Matcher key = HEADING_KEY.matcher(properties);
         while (key.find()) {
             keys.add(key.group(1));
         }

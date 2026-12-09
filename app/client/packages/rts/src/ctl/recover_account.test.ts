@@ -1017,6 +1017,7 @@ describe("recover_account", () => {
 
   describe("a server that cannot be reached", () => {
     const NOT_RUNNING = "The Appsmith server is not running or not ready";
+    const TIMED_OUT = "The server did not answer in time";
 
     test("connection refused: says so, exits non-zero and removes the proof file", async () => {
       // Close the server so that its port refuses connections.
@@ -1106,7 +1107,9 @@ describe("recover_account", () => {
       expect(options.timeout).toBe(10000);
       expect(proofFileDuringRequest).not.toBeNull();
       expect(exitCode).not.toBe(0);
-      expect(stderr.join("\n")).toContain(NOT_RUNNING);
+      // The server may have generated a link, so the text does not deny it.
+      expect(stderr.join("\n")).toContain(TIMED_OUT);
+      expect(stderr.join("\n")).not.toContain("No link was generated");
       expect(allOutput()).not.toContain(JSON.parse(body).proof);
       expect(fs.existsSync(proofPath)).toBe(false);
     });
@@ -1147,32 +1150,38 @@ describe("recover_account", () => {
           exitCode = code;
         });
 
+        // Waits until that many more chunks were sent. Stops when the command
+        // ends, or after many turns, so a failure cannot hang the test.
+        const waitForChunks = async (more: number) => {
+          const target = slowChunksSent + more;
+
+          for (
+            let turn = 0;
+            turn < 5000 && exitCode === undefined && slowChunksSent < target;
+            turn++
+          ) {
+            await nextTurn();
+          }
+        };
+
         // Each chunk restarts the socket timeout, so only the limit can stop this.
-        while (slowChunksSent < 3) await nextTurn();
+        await waitForChunks(3);
+        expect(slowChunksSent).toBeGreaterThanOrEqual(3);
 
         jest.advanceTimersByTime(9999);
-
-        const chunksBeforeTheLimit = slowChunksSent;
-
-        while (slowChunksSent < chunksBeforeTheLimit + 3) await nextTurn();
+        await waitForChunks(3);
 
         expect(exitCode).toBeUndefined();
 
         jest.advanceTimersByTime(1);
 
-        const chunksAtTheLimit = slowChunksSent;
-
         // Give the command time to stop. Without the limit it never does.
-        while (
-          exitCode === undefined &&
-          slowChunksSent < chunksAtTheLimit + 40
-        ) {
-          await nextTurn();
-        }
+        await waitForChunks(40);
 
         expect(exitCode).toBe(1);
         await finished;
-        expect(stderr.join("\n")).toContain(NOT_RUNNING);
+        expect(stderr.join("\n")).toContain(TIMED_OUT);
+        expect(stderr.join("\n")).not.toContain("No link was generated");
         expect(stdout).toEqual([]);
         expect(fs.existsSync(proofPath)).toBe(false);
       });

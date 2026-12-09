@@ -74,8 +74,18 @@ interface RecoveryResponse {
   errorCode: string;
 }
 
+// A request that timed out can have reached the server. So this text does not
+// say that no link was generated.
+const SERVER_TIMED_OUT =
+  "The command did not get a link. The server did not answer in time.\n" +
+  "The server may have generated a link all the same. If it did, that link replaced the earlier link of the account.\n" +
+  "Run this command again to get a new link.";
+
 /** A failure with a message that is safe to show to the operator. */
 class OperatorError extends Error {}
+
+/** The request was stopped because the server did not answer in time. */
+class RequestTimedOut extends Error {}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -339,17 +349,20 @@ async function postRecoveryRequest(
 
     // The `timeout` option counts idle time only and restarts on each chunk.
     // This deadline limits the whole exchange.
-    const deadline = setTimeout(
-      () => request.destroy(new Error("Timeout")),
-      REQUEST_TIMEOUT_MS,
-    );
+    let timedOut = false;
+    const stopOnTimeout = () => {
+      timedOut = true;
+      request.destroy(new Error("Timeout"));
+    };
+    const deadline = setTimeout(stopOnTimeout, REQUEST_TIMEOUT_MS);
 
     request.on("close", () => clearTimeout(deadline));
 
     // Do not pass the cause on. A caller could print it.
-    const fail = () => reject(new Error("Request failed"));
+    const fail = () =>
+      reject(timedOut ? new RequestTimedOut() : new Error("Request failed"));
 
-    request.on("timeout", () => request.destroy(new Error("Timeout")));
+    request.on("timeout", stopOnTimeout);
     request.on("error", fail);
     request.on("response", (response) => {
       const chunks: Buffer[] = [];
@@ -399,8 +412,10 @@ async function requestLink(
       },
       getExpectedOrigin(enteredOrigin),
     );
-  } catch {
-    throw new OperatorError(SERVER_NOT_RUNNING);
+  } catch (error) {
+    throw new OperatorError(
+      error instanceof RequestTimedOut ? SERVER_TIMED_OUT : SERVER_NOT_RUNNING,
+    );
   } finally {
     // The server deletes the file when it reads it. This covers the other
     // cases, for example when the server is down.
