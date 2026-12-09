@@ -186,34 +186,36 @@ export function ResetPassword(props: ResetPasswordProps) {
       {(showSuccessMessage || showFailureMessage) && (
         <Callout {...messageTagProps} />
       )}
-      <StyledForm onSubmit={handleSubmit(resetPasswordSubmitHandler)}>
-        <StyledFormGroup
-          className="text-[color:var(--ads-v2\-color-fg)]"
-          intent={error ? "danger" : "none"}
-          label={createMessage(RESET_PASSWORD_PAGE_PASSWORD_INPUT_LABEL)}
-        >
-          <FormTextField
-            disabled={submitSucceeded}
-            name="password"
-            placeholder={createMessage(
-              RESET_PASSWORD_PAGE_PASSWORD_INPUT_PLACEHOLDER,
-            )}
-            type="password"
-          />
-        </StyledFormGroup>
-        <Field component="input" name="email" type="hidden" />
-        <Field component="input" name="token" type="hidden" />
-        <FormActions>
-          <Button
-            isDisabled={pristine || submitSucceeded}
-            isLoading={submitting}
-            size="md"
-            type="submit"
+      {/* After a reset, the field that holds the new password and the button go away. */}
+      {!showSuccessMessage && (
+        <StyledForm onSubmit={handleSubmit(resetPasswordSubmitHandler)}>
+          <StyledFormGroup
+            className="text-[color:var(--ads-v2\-color-fg)]"
+            intent={error ? "danger" : "none"}
+            label={createMessage(RESET_PASSWORD_PAGE_PASSWORD_INPUT_LABEL)}
           >
-            {createMessage(RESET_PASSWORD_SUBMIT_BUTTON_TEXT)}
-          </Button>
-        </FormActions>
-      </StyledForm>
+            <FormTextField
+              name="password"
+              placeholder={createMessage(
+                RESET_PASSWORD_PAGE_PASSWORD_INPUT_PLACEHOLDER,
+              )}
+              type="password"
+            />
+          </StyledFormGroup>
+          <Field component="input" name="email" type="hidden" />
+          <Field component="input" name="token" type="hidden" />
+          <FormActions>
+            <Button
+              isDisabled={pristine}
+              isLoading={submitting}
+              size="md"
+              type="submit"
+            >
+              {createMessage(RESET_PASSWORD_SUBMIT_BUTTON_TEXT)}
+            </Button>
+          </FormActions>
+        </StyledForm>
+      )}
     </Container>
   );
 }

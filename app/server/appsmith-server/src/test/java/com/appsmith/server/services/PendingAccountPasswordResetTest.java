@@ -160,10 +160,12 @@ class PendingAccountPasswordResetTest {
         String token = UUID.randomUUID().toString();
         PasswordResetToken resetToken = new PasswordResetToken();
         resetToken.setEmail(user.getEmail());
+        resetToken.setUserId(user.getId());
         resetToken.setOrganizationId(user.getOrganizationId());
         resetToken.setRequestCount(1);
         resetToken.setFirstRequestTime(Instant.now());
         resetToken.setTokenHash(passwordEncoder.encode(token));
+        resetToken.setExpiresAt(Instant.now().plusSeconds(600));
         passwordResetTokenRepository.save(resetToken).block();
 
         List<NameValuePair> params =
