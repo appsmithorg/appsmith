@@ -47,7 +47,7 @@ const getSentMetadata = () =>
     string | null
   >;
 
-describe("BetterbugsUtil metadata", () => {
+describe("BetterbugsUtil.init", () => {
   beforeEach(() => {
     mockBetterbugsConstructor.mockClear();
     BetterbugsUtil.destroy();
@@ -81,6 +81,16 @@ describe("BetterbugsUtil metadata", () => {
       workflow_id: "workflow-1",
       package_id: "package-1",
       module_id: "module-1",
+    });
+  });
+
+  it("passes captureRewind and preferNativeCapture as false to the SDK", async () => {
+    await BetterbugsUtil.init(undefined, baseMetadata);
+
+    expect(mockBetterbugsConstructor).toHaveBeenCalledTimes(1);
+    expect(mockBetterbugsConstructor.mock.calls[0][0]).toMatchObject({
+      captureRewind: false,
+      preferNativeCapture: false,
     });
   });
 });
