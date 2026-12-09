@@ -40,7 +40,6 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -141,7 +140,10 @@ class BannerServiceCEImplTest {
     }
 
     private JsonNode takeRequestBody() throws Exception {
-        RecordedRequest request = server.takeRequest();
+        RecordedRequest request = server.takeRequest(5, TimeUnit.SECONDS);
+        assertThat(request)
+                .as("a request should reach the banners endpoint within 5 seconds")
+                .isNotNull();
         assertThat(request.getMethod()).isEqualTo("POST");
         assertThat(request.getPath()).isEqualTo("/api/v1/banners");
         return OBJECT_MAPPER.readTree(request.getBody().readUtf8());
@@ -860,29 +862,33 @@ class BannerServiceCEImplTest {
     }
 
     @Test
-    void should_returnEmptyListWithoutCalling_when_pauseStartsWhileRequestIsBuilding() throws Exception {
+    void should_returnEmptyListWithoutCalling_when_pauseStartsWhileRequestIsBuilding() {
         // Given
         Sinks.Empty<Void> releaseBuild = Sinks.empty();
         service = newServiceHoldingFirstBuild(releaseBuild);
-        CompletableFuture<List<BannerDTO>> heldCall = service.getBanners().toFuture();
+        AtomicBoolean heldCallDone = new AtomicBoolean();
+        StepVerifier heldCall = StepVerifier.create(service.getBanners().doOnTerminate(() -> heldCallDone.set(true)))
+                .assertNext(banners -> assertThat(banners).isEmpty())
+                .expectComplete()
+                .verifyLater();
         switchToOtherUser();
         server.enqueue(new MockResponse().setResponseCode(500));
         enqueueBanners("[" + banner("a", "First") + "]");
         StepVerifier.create(service.getBanners())
                 .assertNext(banners -> assertThat(banners).isEmpty())
                 .verifyComplete();
-        assertThat(heldCall).isNotDone();
+        assertThat(heldCallDone).isFalse();
 
         // When
         releaseBuild.tryEmitEmpty();
 
         // Then
-        assertThat(heldCall.get(10, TimeUnit.SECONDS)).isEmpty();
+        heldCall.verify(Duration.ofSeconds(5));
         assertThat(server.getRequestCount()).isEqualTo(1);
     }
 
     @Test
-    void should_returnListCachedByOverlappingCall_when_inFlightCallForSameKeyFails() throws Exception {
+    void should_returnListCachedByOverlappingCall_when_inFlightCallForSameKeyFails() throws InterruptedException {
         // Given
         CountDownLatch firstCallArrived = new CountDownLatch(1);
         CountDownLatch releaseFirstCall = new CountDownLatch(1);
@@ -899,45 +905,52 @@ class BannerServiceCEImplTest {
             }
         });
         service = newService(Duration.ofSeconds(10));
-        CompletableFuture<List<BannerDTO>> inFlightCall = service.getBanners().toFuture();
+        AtomicBoolean inFlightCallDone = new AtomicBoolean();
+        StepVerifier inFlightCall = StepVerifier.create(
+                        service.getBanners().doOnTerminate(() -> inFlightCallDone.set(true)))
+                .assertNext(banners ->
+                        assertThat(banners).extracting(BannerDTO::getKey).containsExactly("b"))
+                .expectComplete()
+                .verifyLater();
         assertThat(firstCallArrived.await(10, TimeUnit.SECONDS)).isTrue();
         StepVerifier.create(service.getBanners())
                 .assertNext(banners ->
                         assertThat(banners).extracting(BannerDTO::getKey).containsExactly("b"))
                 .verifyComplete();
-        assertThat(inFlightCall).isNotDone();
+        assertThat(inFlightCallDone).isFalse();
 
         // When
         releaseFirstCall.countDown();
 
         // Then
-        assertThat(inFlightCall.get(10, TimeUnit.SECONDS))
-                .extracting(BannerDTO::getKey)
-                .containsExactly("b");
+        inFlightCall.verify(Duration.ofSeconds(5));
         assertThat(server.getRequestCount()).isEqualTo(2);
     }
 
     @Test
-    void should_returnListCachedDuringBuildWithoutCalling_when_sameKeyWasFetchedMeanwhile() throws Exception {
+    void should_returnListCachedDuringBuildWithoutCalling_when_sameKeyWasFetchedMeanwhile() {
         // Given
         Sinks.Empty<Void> releaseBuild = Sinks.empty();
         service = newServiceHoldingFirstBuild(releaseBuild);
-        CompletableFuture<List<BannerDTO>> heldCall = service.getBanners().toFuture();
+        AtomicBoolean heldCallDone = new AtomicBoolean();
+        StepVerifier heldCall = StepVerifier.create(service.getBanners().doOnTerminate(() -> heldCallDone.set(true)))
+                .assertNext(banners ->
+                        assertThat(banners).extracting(BannerDTO::getKey).containsExactly("b"))
+                .expectComplete()
+                .verifyLater();
         enqueueBanners("[" + banner("b", "Second") + "]");
         enqueueBanners("[" + banner("c", "Third") + "]");
         StepVerifier.create(service.getBanners())
                 .assertNext(banners ->
                         assertThat(banners).extracting(BannerDTO::getKey).containsExactly("b"))
                 .verifyComplete();
-        assertThat(heldCall).isNotDone();
+        assertThat(heldCallDone).isFalse();
 
         // When
         releaseBuild.tryEmitEmpty();
 
         // Then
-        assertThat(heldCall.get(10, TimeUnit.SECONDS))
-                .extracting(BannerDTO::getKey)
-                .containsExactly("b");
+        heldCall.verify(Duration.ofSeconds(5));
         assertThat(server.getRequestCount()).isEqualTo(1);
     }
 
