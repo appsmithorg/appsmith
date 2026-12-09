@@ -26,6 +26,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
@@ -39,7 +40,6 @@ import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.data.redis.connection.ReactiveRedisConnectionFactory;
 import org.springframework.data.redis.core.ReactiveRedisOperations;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
-import org.springframework.data.redis.serializer.SerializationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -501,21 +501,27 @@ class PasswordResetTokenLifecycleTest {
         }
     }
 
-    @Test
-    void should_resetPassword_when_anotherSessionEntryCannotBeDeserialized() {
+    /** A value that is no serialized object, and a session value of Appsmith that holds no session. */
+    @ParameterizedTest(name = "the stored value is \"{0}\"")
+    @CsvSource({
+        "not a serialized object, org.springframework.data.redis.serializer.SerializationException",
+        "appsmith-session:null, java.lang.IllegalArgumentException"
+    })
+    void should_resetPassword_when_anotherSessionEntryCannotBeDeserialized(
+            String storedValue, Class<? extends Throwable> readError) {
         // Given
         User account = saveActiveAccount();
         String encryptedToken = requestEncryptedToken(account);
         String unreadableSessionKey = "spring:session:sessions:unreadable-" + UUID.randomUUID();
         new ReactiveStringRedisTemplate(redisConnectionFactory)
                 .opsForHash()
-                .put(unreadableSessionKey, "sessionAttr:SPRING_SECURITY_CONTEXT", "not a serialized object")
+                .put(unreadableSessionKey, "sessionAttr:SPRING_SECURITY_CONTEXT", storedValue)
                 .block();
 
         try {
             // The stored value cannot be deserialized, so this test reaches the handler for that error.
             StepVerifier.create(redisOperations.opsForHash().entries(unreadableSessionKey))
-                    .expectError(SerializationException.class)
+                    .expectError(readError)
                     .verify();
 
             // When

@@ -2,6 +2,7 @@ import { rest } from "msw";
 import type { SetupServerApi } from "msw/node";
 import store from "store";
 import AccountRecoveryApi from "ee/api/AccountRecoveryApi";
+import { appsmithTelemetry } from "instrumentation";
 
 /**
  * These tests run the real `api/Api` client and its interceptors. Only the
@@ -53,11 +54,15 @@ function failureBody(status: number, code: string) {
 
 describe("AccountRecoveryApi.generateLink through the interceptors", () => {
   let dispatch: jest.SpyInstance;
+  let captureException: jest.SpyInstance;
   let consoleSpies: jest.SpyInstance[];
 
   beforeEach(() => {
     sentBody = undefined;
     dispatch = jest.spyOn(store, "dispatch").mockImplementation();
+    captureException = jest
+      .spyOn(appsmithTelemetry, "captureException")
+      .mockImplementation();
     consoleSpies = (["log", "info", "warn", "error", "debug"] as const).map(
       (level) => jest.spyOn(console, level).mockImplementation(),
     );
@@ -67,11 +72,12 @@ describe("AccountRecoveryApi.generateLink through the interceptors", () => {
     jest.restoreAllMocks();
   });
 
-  /** Nothing the caller, Redux or the console gets may hold the password. */
+  /** Nothing the caller, Redux, telemetry or the console gets may hold the password. */
   function expectPasswordWasNotExposed(result: unknown) {
     const seen = JSON.stringify([
       result,
       dispatch.mock.calls,
+      captureException.mock.calls,
       ...consoleSpies.map((spy) => spy.mock.calls),
     ]);
 
@@ -152,6 +158,8 @@ describe("AccountRecoveryApi.generateLink through the interceptors", () => {
     // The interceptor starts the sign-out. That action must not hold the
     // request.
     expect(dispatch).toHaveBeenCalledTimes(1);
+    // Telemetry is told about the 401, without the request.
+    expect(captureException).toHaveBeenCalledTimes(1);
     expectPasswordWasNotExposed(result);
   });
 
