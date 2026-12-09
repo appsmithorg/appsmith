@@ -24,6 +24,10 @@ public class UrlCE {
     public static final String ASSET_URL = BASE_URL + VERSION + "/assets";
     public static final String INSTANCE_ADMIN_URL = BASE_URL + VERSION + "/admin";
     public static final String SUPPORT_DIAGNOSTICS_URL = INSTANCE_ADMIN_URL + "/support/diagnostics";
+    public static final String ACCOUNT_RECOVERY_URL = INSTANCE_ADMIN_URL + "/account-recovery";
+    // Caddy does not forward /internal paths to the server. AccountRecoveryProofVerifier gates this path: the
+    // request must arrive directly on a loopback connection and match the one-time proof file.
+    public static final String INTERNAL_ACCOUNT_RECOVERY_URL = "/internal" + VERSION + "/account-recovery";
     public static final String GIT_URL = BASE_URL + VERSION + "/git";
     public static final String THEME_URL = BASE_URL + VERSION + "/themes";
     public static final String APP_TEMPLATE_URL = BASE_URL + VERSION + "/app-templates";

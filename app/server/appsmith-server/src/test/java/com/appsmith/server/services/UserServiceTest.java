@@ -914,6 +914,7 @@ public class UserServiceTest {
         String testEmail = "abc@example.org";
         PasswordResetToken passwordResetToken = new PasswordResetToken();
         passwordResetToken.setTokenHash(passwordEncoder.encode(token1));
+        passwordResetToken.setExpiresAt(Instant.now().plusSeconds(600));
 
         // mock the passwordResetTokenRepository to return empty
         Mockito.when(passwordResetTokenRepository.findByEmailAndOrganizationId(any(), any()))
