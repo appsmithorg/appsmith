@@ -8,6 +8,7 @@ import { TooltipContentWrapper } from "../TableStyledWrappers";
 import AutoToolTipComponent from "./AutoToolTipComponent";
 import { importSvg } from "@appsmith/ads-old";
 import { ColumnTypes } from "widgets/TableWidgetV2/constants";
+import { isAllowedNavigationURL } from "utils/URLUtils";
 
 const EditIcon = importSvg(
   async () => import("assets/icons/control/edit-variant1.svg"),
@@ -129,8 +130,13 @@ export const BasicCell = React.forwardRef(
       },
       [onEdit, disabledEditIcon, isCellEditable],
     );
+    // A URL cell whose scheme is not allowed renders as plain text.
+    const cellColumnType =
+      columnType === ColumnTypes.URL && !(url && isAllowedNavigationURL(url))
+        ? ColumnTypes.TEXT
+        : columnType;
     const contentToRender = useMemo(() => {
-      switch (columnType) {
+      switch (cellColumnType) {
         case ColumnTypes.URL:
           return (
             <a href={url} rel="noopener noreferrer" target="_blank">
@@ -140,7 +146,7 @@ export const BasicCell = React.forwardRef(
         default:
           return value;
       }
-    }, [columnType, url, value]);
+    }, [cellColumnType, url, value]);
 
     return (
       <Wrapper
@@ -156,7 +162,7 @@ export const BasicCell = React.forwardRef(
           allowCellWrapping={allowCellWrapping}
           cellBackground={cellBackground}
           className={isCellEditable ? "editable-cell" : ""}
-          columnType={columnType}
+          columnType={cellColumnType}
           compactMode={compactMode}
           fontStyle={fontStyle}
           horizontalAlignment={horizontalAlignment}
