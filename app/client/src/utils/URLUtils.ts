@@ -28,14 +28,50 @@ export function convertObjectToQueryParams(object: any): string {
   }
 }
 
-export function isValidURL(url: string): boolean {
+/**
+ * Parses `value` as a URL. Returns null when it does not parse. A relative
+ * value resolves against `base` when one is given.
+ */
+export function parseURL(value: string, base?: string): URL | null {
   try {
-    new URL(url);
-
-    return true;
+    return new URL(value, base);
   } catch (e) {
-    return false;
+    return null;
   }
+}
+
+/** Checks URL syntax only. It accepts every scheme. */
+export function isValidURL(url: string): boolean {
+  return parseURL(url) !== null;
+}
+
+/** URL schemes that navigateTo and table URL cells may open. */
+export const ALLOWED_EXTERNAL_NAVIGATION_PROTOCOLS: ReadonlySet<string> =
+  new Set(["http:", "https:", "mailto:", "tel:", "sms:", "ftp:"]);
+
+/**
+ * Checks the scheme of a parsed URL against an allowlist. Read the scheme
+ * from the parsed URL, never from the raw string: the parser lower-cases it
+ * and removes the spaces and control characters that browsers ignore.
+ */
+export function hasAllowedURLProtocol(
+  url: URL,
+  allowedProtocols: ReadonlySet<string>,
+): boolean {
+  return allowedProtocols.has(url.protocol);
+}
+
+/**
+ * Checks a link that opens in the browser, such as a table URL cell. A
+ * relative value resolves against the current page and is allowed.
+ */
+export function isAllowedNavigationURL(value: string): boolean {
+  const url = parseURL(value, window.location.href);
+
+  return (
+    url !== null &&
+    hasAllowedURLProtocol(url, ALLOWED_EXTERNAL_NAVIGATION_PROTOCOLS)
+  );
 }
 
 export function matchesURLPattern(url: string) {
