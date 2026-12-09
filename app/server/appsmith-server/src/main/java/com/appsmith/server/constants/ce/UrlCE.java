@@ -35,6 +35,7 @@ public class UrlCE {
     public static final String ORGANIZATION_URL = BASE_URL + VERSION + "/tenants";
     public static final String CUSTOM_JS_LIB_URL = BASE_URL + VERSION + "/libraries";
     public static final String PRODUCT_ALERT = BASE_URL + VERSION + "/product-alert";
+    public static final String BANNER_URL = BASE_URL + VERSION + "/banners";
     public static final String SEARCH_ENTITY_URL = BASE_URL + VERSION + "/search-entities";
     public static final String CONSOLIDATED_API_URL = BASE_URL + VERSION + "/consolidated-api";
     public static final String GIT_APPLICATION_URL = BASE_URL + VERSION + "/git/applications";
