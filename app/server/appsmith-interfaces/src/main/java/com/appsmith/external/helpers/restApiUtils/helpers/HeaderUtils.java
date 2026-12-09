@@ -104,20 +104,31 @@ public class HeaderUtils {
         return null;
     }
 
+    public boolean isSendSessionEnabled(DatasourceConfiguration datasourceConfiguration) {
+        boolean isSendSessionEnabled = false;
+
+        if (!isEmpty(datasourceConfiguration.getProperties())) {
+            for (Property property : datasourceConfiguration.getProperties()) {
+                if (property != null && IS_SEND_SESSION_ENABLED_KEY.equals(property.getKey())) {
+                    isSendSessionEnabled = "Y".equals(property.getValue());
+                }
+            }
+        }
+
+        return isSendSessionEnabled;
+    }
+
     public String getSignatureKey(DatasourceConfiguration datasourceConfiguration) throws AppsmithPluginException {
         if (!isEmpty(datasourceConfiguration.getProperties())) {
-            boolean isSendSessionEnabled = false;
             String secretKey = null;
 
             for (Property property : datasourceConfiguration.getProperties()) {
-                if (IS_SEND_SESSION_ENABLED_KEY.equals(property.getKey())) {
-                    isSendSessionEnabled = "Y".equals(property.getValue());
-                } else if (SESSION_SIGNATURE_KEY_KEY.equals(property.getKey())) {
+                if (SESSION_SIGNATURE_KEY_KEY.equals(property.getKey())) {
                     secretKey = (String) property.getValue();
                 }
             }
 
-            if (isSendSessionEnabled) {
+            if (isSendSessionEnabled(datasourceConfiguration)) {
                 if (StringUtils.isEmpty(secretKey) || secretKey.length() < 32) {
                     throw new AppsmithPluginException(
                             AppsmithPluginError.PLUGIN_DATASOURCE_ARGUMENT_ERROR,
