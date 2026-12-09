@@ -128,6 +128,10 @@ export const FORGOT_PASSWORD_PAGE_SUB_TITLE = () =>
 export const FORGOT_PASSWORD_PAGE_SUBTITLE = () =>
   `We will send a reset link to the email below`;
 export const FORGOT_PASSWORD_PAGE_SUBMIT_BUTTON_TEXT = () => `Send reset link`;
+export const FORGOT_PASSWORD_NO_EMAIL_SERVICE = () =>
+  `Email is not set up on this instance, so a reset link cannot be sent. Ask your administrator to reset your password.`;
+export const FORGOT_PASSWORD_CONFIGURE_EMAIL_LINK = () =>
+  `Configure email service`;
 export const FORGOT_PASSWORD_SUCCESS_TEXT = (email: string) =>
   `A password reset link has been sent to your email address ${email} registered with Appsmith.`;
 
@@ -196,6 +200,12 @@ export const INVITE_USER_SUBMIT_SUCCESS = (
 ) => `The user has been invited successfully`;
 export const INVITE_USERS_VALIDATION_EMAILS_EMPTY = () =>
   `Please enter the user emails`;
+export const INVITE_USERS_NO_EMAIL_GENERATE_LINK = () =>
+  `No email was sent, because email is not set up on this instance. To let a new user sign in, generate an activation link for them in Account recovery.`;
+export const INVITE_USERS_NO_EMAIL_OPEN_ACCOUNT_RECOVERY = () =>
+  `Open Account recovery`;
+export const INVITE_USERS_NO_EMAIL_ASK_ADMIN = () =>
+  `No email was sent, because email is not set up on this instance. Ask an instance administrator to generate an activation link for each new user.`;
 export const INVITE_USER_RAMP_TEXT = () =>
   "Users will have access to all applications in the workspace. For application-level access, try out our ";
 export const CUSTOM_ROLES_RAMP_TEXT = () =>
@@ -3110,4 +3120,64 @@ export const SUPPORT_DIAGNOSTICS = {
   listFailed: () => "Could not load the diagnostics.",
   forbidden: () => "Only instance administrators can use this page.",
   loading: () => "Loading diagnostics",
+};
+
+export const ACCOUNT_RECOVERY = {
+  title: () => "Account recovery",
+  subText: () =>
+    "Generate a one-time link for a person who cannot sign in. Use it when a person forgot their password, or was invited and never activated their account, and email is not available or not working.",
+  passwordNote: () => "You need your own current password to generate a link.",
+  openModal: () => "Generate link",
+  rowAction: () => "Generate recovery link",
+  modalTitle: () => "Generate recovery link",
+  explanation: () =>
+    "The link works once and lasts 15 minutes. It replaces any earlier link for this account. Anyone who has the link can set the password for this account. For an invited account that was never activated, the link activates the account.",
+  emailLabel: () => "Account email",
+  passwordLabel: () => "Your current password",
+  passwordHelp: () =>
+    "Enter the password you sign in with, not this account's password. It confirms that you are making this request. A wrong password uses one of your 5 sign-in attempts in 24 hours.",
+  selfWarning: () =>
+    "This is your own account. Using the link signs you out everywhere.",
+  generate: () => "Generate link",
+  cancel: () => "Cancel",
+  done: () => "Done",
+  generateAnother: () => "Generate a new link",
+  resultRecovery: (email: string) =>
+    `This recovery link lets ${email} set a new password.`,
+  resultActivation: (email: string) =>
+    `This activation link lets ${email} set a password and activate their account.`,
+  recoveryLinkLabel: () => "Recovery link",
+  activationLinkLabel: () => "Activation link",
+  copy: () => "Copy link",
+  copied: () => "Link copied to clipboard",
+  copyFailed: () => "Could not copy the link. Select the link and copy it.",
+  expiresAt: (time: string) => `Expires at ${time}.`,
+  timeLeft: (time: string) => `Time left: ${time}`,
+  expired: () => "This link has expired. Generate a new link.",
+  shareNote: () =>
+    "Copy the link now. You cannot see it again after you close this window. Send it only through a channel you trust, and ask the person to open it before it expires.",
+  serverCommand: () => "appsmithctl recover-account",
+  errors: {
+    wrongPassword: () =>
+      "The password is not correct. Enter the password you sign in with.",
+    adminNoPassword: (command: string) =>
+      `You sign in with single sign-on and have no password, so you cannot generate a link here. Run ${command} on the server, or ask an administrator who has a password.`,
+    notEligible: () =>
+      "Cannot generate a link for this email. One of these is true: no account uses this email, the account is a system account, or the account signs in with single sign-on. Check the spelling. A person who uses single sign-on signs in through your identity provider and does not need a link.",
+    formLoginDisabled: () =>
+      "Form login is turned off for this instance, so a link would not work. Turn on form login in Admin settings > Authentication, then try again.",
+    baseUrlNotSet: () =>
+      "APPSMITH_BASE_URL is not set on this instance. Set it to the address people use to open Appsmith, restart the instance, then try again.",
+    originMismatch: () =>
+      "You opened Appsmith through an address that differs from APPSMITH_BASE_URL. Open Appsmith through its configured address, then try again.",
+    forbidden: () => "Only instance administrators can generate a link.",
+    notSupported: () =>
+      "Recovery links are not available on this instance. They work only on a self-hosted instance with one organization.",
+    tooManyAttempts: (command: string) =>
+      `Too many attempts. Try again in up to 24 hours, or run ${command} on the server.`,
+    sessionExpired: () => "Your session has ended. Sign in again.",
+    network: () =>
+      "Could not reach the server. Check your connection and try again.",
+    generic: () => "Could not generate the link. Try again.",
+  },
 };

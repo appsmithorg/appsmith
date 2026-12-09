@@ -62,3 +62,59 @@ tests:
     asserts:
       - hasDocuments:
           count: 0
+
+  # Local storage: persistence.localCluster is the list of node hostnames
+  # that the PV's nodeAffinity matches.
+  - it: PV nodeAffinity should list the localCluster node hostnames when localStorage is enabled
+    template: persistentVolume.yaml
+    set:
+      autoscaling:
+        enabled: true
+      persistence:
+        localStorage: true
+        localCluster:
+          - node-a
+          - node-b
+    asserts:
+      - equal:
+          path: spec.nodeAffinity.required.nodeSelectorTerms[0].matchExpressions[0].values
+          value:
+            - node-a
+            - node-b
+
+  # Values files written against the previous default carry `localCluster: {}`.
+  - it: should accept an empty map for persistence.localCluster
+    template: persistentVolume.yaml
+    set:
+      autoscaling:
+        enabled: true
+      persistence:
+        localCluster: {}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: should reject a map for persistence.localCluster
+    template: persistentVolume.yaml
+    set:
+      autoscaling:
+        enabled: true
+      persistence:
+        localStorage: true
+        localCluster:
+          hostname: node-a
+    asserts:
+      - failedTemplate:
+          errorPattern: "/persistence/localCluster"
+
+  - it: should reject non-string entries in persistence.localCluster
+    template: persistentVolume.yaml
+    set:
+      autoscaling:
+        enabled: true
+      persistence:
+        localStorage: true
+        localCluster:
+          - 42
+    asserts:
+      - failedTemplate:
+          errorPattern: "/persistence/localCluster/0"
