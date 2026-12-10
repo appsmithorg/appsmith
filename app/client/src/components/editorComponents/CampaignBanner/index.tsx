@@ -1,6 +1,6 @@
 import React, { useEffect } from "react";
 import { useDispatch, useSelector } from "react-redux";
-import styled from "styled-components";
+import styled, { css } from "styled-components";
 import { Banner, type CalloutKind } from "@appsmith/ads";
 import {
   dismissCampaignBanner,
@@ -56,15 +56,20 @@ const StyledBanner = styled(Banner)<{ $isMobile: boolean }>`
   }
 `;
 
-// The padding leaves room for the focus ring of a body link, which the hidden
-// overflow would cut. The negative margin keeps the layout height unchanged.
-const BannerText = styled.span`
-  min-width: 0;
+// The padding leaves room for the focus ring of a body link and for the CTA
+// underline, which the hidden overflow would cut. The negative margin keeps the
+// layout height unchanged.
+const singleLine = css`
   padding: var(--ads-v2-spaces-2) 0;
   margin: calc(-1 * var(--ads-v2-spaces-2)) 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+`;
+
+const BannerText = styled.span`
+  ${singleLine}
+  min-width: 0;
 `;
 
 // Matches the design-system secondary link. `&&` outranks Blueprint's `a:hover`.
@@ -91,9 +96,12 @@ const BannerLink = styled.a`
   }
 `;
 
+// The width limit keeps a long label clear of the close button and leaves room
+// for the text.
 const BannerCta = styled(BannerLink)`
+  ${singleLine}
   flex-shrink: 0;
-  white-space: nowrap;
+  max-width: 40vw;
   text-underline-offset: var(--ads-v2-spaces-2);
 `;
 
@@ -162,7 +170,12 @@ export default function CampaignBanner(): JSX.Element | null {
         {bodyNodes.map(renderBodyNode)}
       </BannerText>
       {ctaUrl && isSafeBannerUrl(ctaUrl) && ctaLabel?.trim() && (
-        <BannerCta href={ctaUrl} rel="noopener noreferrer" target="_blank">
+        <BannerCta
+          href={ctaUrl}
+          rel="noopener noreferrer"
+          target="_blank"
+          title={ctaLabel}
+        >
           {ctaLabel}
         </BannerCta>
       )}

@@ -15,7 +15,7 @@ import campaignBannerSagasListener, {
 } from "./CampaignBannerSagas";
 
 jest.mock("localforage", () => {
-  const instance = { getItem: jest.fn(), setItem: jest.fn() };
+  const instance = { keys: jest.fn(), setItem: jest.fn() };
 
   return { __esModule: true, default: { createInstance: () => instance } };
 });
@@ -63,10 +63,10 @@ describe("CampaignBannerSagas", () => {
 
     it("shows the banners when the stored dismissals cannot be read", async () => {
       const banners = [{ key: "a", title: "A" }];
-      const { getItem } = localforage.createInstance({});
+      const { keys } = localforage.createInstance({});
 
       jest.spyOn(log, "warn").mockImplementation(() => undefined);
-      (getItem as jest.Mock).mockRejectedValue(new Error("denied"));
+      (keys as jest.Mock).mockRejectedValue(new Error("denied"));
       jest
         .spyOn(CampaignBannerApi, "fetchBanners")
         .mockResolvedValue(ok(banners) as never);
@@ -74,7 +74,7 @@ describe("CampaignBannerSagas", () => {
       expect(await run(fetchCampaignBannersSaga)).toEqual([
         fetchCampaignBannersSuccess({ banners, dismissedKeys: [] }),
       ]);
-      expect(getItem).toHaveBeenCalledTimes(1);
+      expect(keys).toHaveBeenCalledTimes(1);
     });
 
     it("drops items without a non-blank string key", async () => {

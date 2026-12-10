@@ -259,6 +259,21 @@ describe("CampaignBanner", () => {
       expect(screen.getByTitle("Title")).not.toContainElement(cta);
     });
 
+    it("cuts a long label, so it cannot reach the close button", () => {
+      const ctaLabel = "Read this important announcement about your instance";
+
+      renderCampaignBanner({
+        banners: [bannerWith({ ctaLabel, ctaUrl: "https://x.io" })],
+      });
+
+      const cta = screen.getByRole("link", { name: ctaLabel });
+
+      expect(cta).toHaveStyleRule("max-width", "40vw");
+      expect(cta).toHaveStyleRule("overflow", "hidden");
+      expect(cta).toHaveStyleRule("text-overflow", "ellipsis");
+      expect(cta).toHaveAttribute("title", ctaLabel);
+    });
+
     it("keeps a URL on the current domain as a full URL", () => {
       const ctaUrl = `${window.location.origin}/user/profile`;
 
