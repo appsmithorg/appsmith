@@ -4796,16 +4796,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@mongodb-js/saslprep@npm:^1.1.9":
-  version: 1.5.0
-  resolution: "@mongodb-js/saslprep@npm:1.5.0"
-  dependencies:
-    sparse-bitfield: ^3.0.3
-  checksum: f5f56b90da10e9060db3d930c56b1b19ef701f007f2247bbac7c444fad7ba4ad5299eae1cd640bb24ec6041b9ec73081f0a48fb04c2e1e9baf07e754ecf15991
-  languageName: node
-  linkType: hard
-
-"@mongodb-js/saslprep@npm:^1.3.0, @mongodb-js/saslprep@npm:^1.5.0":
+"@mongodb-js/saslprep@npm:^1.1.9, @mongodb-js/saslprep@npm:^1.5.0":
   version: 1.6.5
   resolution: "@mongodb-js/saslprep@npm:1.6.5"
   dependencies:
@@ -13791,7 +13782,7 @@ __metadata:
     jest: ^29.3.1
     llamaindex: 0.9.0
     loglevel: ^1.8.1
-    mongodb: ^6.22.0
+    mongodb: ^7.8.0
     mongodb-connection-string-url: ^3.0.2
     nodemailer: ^10.0.9
     readline-sync: 1.4.10
@@ -15469,14 +15460,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"bson@npm:^6.10.4":
-  version: 6.10.4
-  resolution: "bson@npm:6.10.4"
-  checksum: 5b0b625ac9b3661497aa1baec58c8e8979cc501a5c490a5740001b3cc415d0d5d51f16bf9da433b28ffd1303b6f98c1427e8192cf4220b13b09a9a4184bfceb2
-  languageName: node
-  linkType: hard
-
-"bson@npm:^7.3.4":
+"bson@npm:^7.3.2":
   version: 7.3.4
   resolution: "bson@npm:7.3.4"
   checksum: a86a8acbef7db0f783dd772efae06990f56cd6e92d7b799b4bb2e3c92ad21f3d13e3f9da88735aa4205e46a16f1a17e2aee76f3dc8e014b261c46c3e7ae653b5
@@ -26078,40 +26062,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"mongodb@npm:^6.22.0":
-  version: 6.22.0
-  resolution: "mongodb@npm:6.22.0"
-  dependencies:
-    "@mongodb-js/saslprep": ^1.3.0
-    bson: ^6.10.4
-    mongodb-connection-string-url: ^3.0.2
-  peerDependencies:
-    "@aws-sdk/credential-providers": ^3.188.0
-    "@mongodb-js/zstd": ^1.1.0 || ^2.0.0
-    gcp-metadata: ^5.2.0
-    kerberos: ^2.0.1
-    mongodb-client-encryption: ">=6.0.0 <7"
-    snappy: ^7.3.2
-    socks: ^2.7.1
-  peerDependenciesMeta:
-    "@aws-sdk/credential-providers":
-      optional: true
-    "@mongodb-js/zstd":
-      optional: true
-    gcp-metadata:
-      optional: true
-    kerberos:
-      optional: true
-    mongodb-client-encryption:
-      optional: true
-    snappy:
-      optional: true
-    socks:
-      optional: true
-  checksum: 808a70ec4ee9910d2f0184960eddc1f69bd577a1db3be59569e813620d534f5a54fc8bd3900ca831d88da953027fe4116295537f6db11ccfa831e915fd311fe5
-  languageName: node
-  linkType: hard
-
 "mongodb@npm:^6.7.0":
   version: 6.13.0
   resolution: "mongodb@npm:6.13.0"
@@ -26147,11 +26097,11 @@ __metadata:
   linkType: hard
 
 "mongodb@npm:^7.8.0":
-  version: 7.10.0
-  resolution: "mongodb@npm:7.10.0"
+  version: 7.8.0
+  resolution: "mongodb@npm:7.8.0"
   dependencies:
     "@mongodb-js/saslprep": ^1.5.0
-    bson: ^7.3.4
+    bson: ^7.3.2
     mongodb-connection-string-url: ^7.0.2
   peerDependencies:
     "@aws-sdk/credential-providers": ^3.806.0
@@ -26176,7 +26126,7 @@ __metadata:
       optional: true
     socks:
       optional: true
-  checksum: d338861c5243e59cbafcb32f3b9d46525bd052c31da1cc9c21ed5e54f0e5568fc20de048d1d0c22a2bbc18bcbddf5ad0821722ee5643922f61e7b767580aa4a7
+  checksum: 3feb92fc61923cf4533b2f4dc4c13d299b75e741b13e807433a3eebaf1ac682412675c4f9e4d58bf2c424276cac04ccacb0bba92c7993c90cda93ebbffde9f64
   languageName: node
   linkType: hard
 
