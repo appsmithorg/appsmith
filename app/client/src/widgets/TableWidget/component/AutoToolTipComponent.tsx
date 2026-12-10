@@ -7,6 +7,7 @@ import { ColumnTypes } from "./Constants";
 import styled from "styled-components";
 import equal from "fast-deep-equal/es6";
 import { importSvg } from "@appsmith/ads-old";
+import { isAllowedNavigationURL } from "utils/URLUtils";
 
 const OpenNewTabIcon = importSvg(
   async () => import("assets/icons/control/open-new-tab.svg"),
@@ -66,7 +67,7 @@ function LinkWrapper(props: Props) {
       isPadding
       isTextType
       onClick={() => {
-        window.open(props.title, "_blank");
+        window.open(props.title, "_blank", "noopener,noreferrer");
       }}
       useLinkToolTip={useToolTip}
     >
@@ -109,7 +110,11 @@ function AutoToolTipComponent(props: Props) {
     }
   }, [props.children, ref.current]);
 
-  if (props.columnType === ColumnTypes.URL && props.title) {
+  if (
+    props.columnType === ColumnTypes.URL &&
+    props.title &&
+    isAllowedNavigationURL(props.title)
+  ) {
     return <LinkWrapper {...props} />;
   }
 
