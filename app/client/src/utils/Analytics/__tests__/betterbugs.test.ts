@@ -84,13 +84,12 @@ describe("BetterbugsUtil.init", () => {
     });
   });
 
-  it("passes captureRewind and preferNativeCapture as false to the SDK", async () => {
+  it("passes captureRewind as false to the SDK", async () => {
     await BetterbugsUtil.init(undefined, baseMetadata);
 
     expect(mockBetterbugsConstructor).toHaveBeenCalledTimes(1);
     expect(mockBetterbugsConstructor.mock.calls[0][0]).toMatchObject({
       captureRewind: false,
-      preferNativeCapture: false,
     });
   });
 });

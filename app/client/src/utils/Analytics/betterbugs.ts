@@ -61,10 +61,6 @@ class BetterbugsUtil {
       recordType: "recordVideo",
       // Reports carry no DOM replay of the session.
       captureRewind: false,
-      // Requests DOM-rendered screenshots with no screen-share prompt.
-      // SDK 0.0.52 does not pass this option to its widget, so screenshots
-      // still use the browser's screen capture and show the prompt.
-      preferNativeCapture: false,
       position: { bottom: "30px", right: "20px" },
       successMessageHeaderText: "Information received",
       successMessageSubHeaderText:
