@@ -241,7 +241,7 @@ public class GetStructureMethodTest {
         GetStructureMethod getStructureMethod = new GetStructureMethod(new ObjectMapper());
         getStructureMethod
                 .getExecutionClient(webClient, methodConfig)
-                .exchange()
+                .exchangeToMono(ClientResponse::releaseBody)
                 .block();
 
         assertNotNull(capturedUri.get());
@@ -273,7 +273,7 @@ public class GetStructureMethodTest {
         GetStructureMethod getStructureMethod = new GetStructureMethod(new ObjectMapper());
         getStructureMethod
                 .getExecutionClient(webClient, methodConfig)
-                .exchange()
+                .exchangeToMono(ClientResponse::releaseBody)
                 .block();
 
         assertNotNull(capturedUri.get());
@@ -305,7 +305,7 @@ public class GetStructureMethodTest {
         GetStructureMethod getStructureMethod = new GetStructureMethod(new ObjectMapper());
         getStructureMethod
                 .getExecutionClient(webClient, methodConfig)
-                .exchange()
+                .exchangeToMono(ClientResponse::releaseBody)
                 .block();
 
         assertNotNull(capturedUri.get());

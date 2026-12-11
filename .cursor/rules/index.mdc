@@ -27,7 +27,7 @@ alwaysApply: true
 ```
 
 - **Client** (`app/client/`) — React + TypeScript SPA, Redux-Saga, Yarn monorepo
-- **Server** (`app/server/`) — Java 17, Spring Boot 3.x (Reactive WebFlux), Maven, MongoDB
+- **Server** (`app/server/`) — Java 25, Spring Boot 4.x (Reactive WebFlux), Maven, MongoDB
 - **RTS** (`app/client/packages/rts/`) — Node.js Express real-time server, SCIM, workflow proxy
 - **Deploy** (`deploy/`) — Docker, Helm, AWS, Ansible, Caddy reverse proxy
 - **Orchestration** — supervisord in Docker, optional Keycloak (SSO)
