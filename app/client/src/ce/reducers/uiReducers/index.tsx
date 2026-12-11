@@ -29,6 +29,7 @@ import tableFilterPaneReducer from "reducers/uiReducers/tableFilterPaneReducer";
 import jsPaneReducer from "reducers/uiReducers/jsPaneReducer";
 import canvasSelectionReducer from "reducers/uiReducers/canvasSelectionReducer";
 import gitSyncReducer from "reducers/uiReducers/gitSyncReducer";
+import campaignBannersReducer from "reducers/uiReducers/campaignBannersReducer";
 import crudInfoModalReducer from "reducers/uiReducers/crudInfoModalReducer";
 import { widgetReflowReducer } from "reducers/uiReducers/reflowReducer";
 import jsObjectNameReducer from "reducers/uiReducers/jsObjectNameReducer";
@@ -85,6 +86,7 @@ export const uiReducerObject = {
   canvasSelection: canvasSelectionReducer,
   gitSync: gitSyncReducer,
   crudInfoModal: crudInfoModalReducer,
+  campaignBanners: campaignBannersReducer,
   widgetReflow: widgetReflowReducer,
   appTheming: appThemingReducer,
   windowDimensions: windowReducer,

@@ -4,6 +4,7 @@ import SuperUserSagas from "ee/sagas/SuperUserSagas";
 import organizationSagas from "ee/sagas/organizationSagas";
 import userSagas from "ee/sagas/userSagas";
 import workspaceSagas from "ee/sagas/WorkspaceSagas";
+import campaignBannerSagasListener from "sagas/CampaignBannerSagas";
 import favoritesSagasListener from "sagas/FavoritesSagas";
 import { watchPluginActionExecutionSagas } from "sagas/ActionExecution/PluginActionSaga";
 import { watchActionSagas } from "sagas/ActionSagas";
@@ -122,6 +123,7 @@ export const sagas = [
   gitApplicationSagas,
   PostEvaluationSagas,
   favoritesSagasListener,
+  campaignBannerSagasListener,
   copyToAppSagas,
   aiAssistantSagas,
 ];
