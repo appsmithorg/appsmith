@@ -8,10 +8,18 @@ import { ThemeProvider } from "styled-components";
 import CreateNewAppsOption from "./CreateNewAppsOption";
 import { BrowserRouter as Router } from "react-router-dom";
 import { unitTestBaseMockStore } from "layoutSystems/common/dropTarget/unitTestUtils";
+import { useIsMobileDevice } from "utils/hooks/useDeviceDetect";
 
 jest.mock("selectors/gitModSelectors", () => ({
   selectCombinedPreviewMode: jest.fn(() => false),
 }));
+
+jest.mock("utils/hooks/useDeviceDetect", () => ({
+  ...jest.requireActual("utils/hooks/useDeviceDetect"),
+  useIsMobileDevice: jest.fn(),
+}));
+
+const mockIsMobile = useIsMobileDevice as unknown as jest.Mock;
 
 const defaultStoreState = {
   ...unitTestBaseMockStore,
@@ -122,6 +130,45 @@ describe("CreateNewAppsOption", () => {
 
     // Check that the skip button to be present in the document
     expect(button).toHaveLength(1);
+  });
+
+  it.each([
+    ["a campaign banner on desktop", 1, false, 40],
+    ["a campaign banner on mobile", 1, true, 70],
+    ["the header only, without a banner, on desktop", 0, false, 0],
+    ["the header only, without a banner, on mobile", 0, true, 0],
+  ])("starts below %s", (_name, bannerCount, isMobile, bannerHeight) => {
+    mockIsMobile.mockReturnValue(isMobile);
+    window.history.pushState({}, "", "/applications");
+
+    render(
+      <Provider
+        store={mockStore({
+          ...defaultStoreState,
+          ui: {
+            ...defaultStoreState.ui,
+            campaignBanners: {
+              banners: [{ key: "a", title: "Title" }].slice(0, bannerCount),
+              dismissedKeys: [],
+            },
+          },
+        })}
+      >
+        <ThemeProvider theme={lightTheme}>
+          <Router>
+            <CreateNewAppsOption currentApplicationIdForCreateNewApp="test" />
+          </Router>
+        </ThemeProvider>
+      </Provider>,
+    );
+
+    const navigation = screen.getByTestId(
+      "t--create-new-app-option-goback",
+    ).parentElement;
+    const start = `${lightTheme.homePage.header + bannerHeight}px`;
+
+    expect(navigation).toHaveStyle({ position: "sticky", top: start });
+    expect(navigation?.parentElement).toHaveStyle({ marginTop: start });
   });
 
   afterAll(() => {
