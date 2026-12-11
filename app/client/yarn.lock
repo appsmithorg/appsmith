@@ -2578,9 +2578,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@betterbugs/web-sdk@npm:^0.0.40":
-  version: 0.0.40
-  resolution: "@betterbugs/web-sdk@npm:0.0.40"
+"@betterbugs/web-sdk@npm:^0.0.52":
+  version: 0.0.52
+  resolution: "@betterbugs/web-sdk@npm:0.0.52"
   peerDependencies:
     react: ">=16.8.0"
     react-dom: ">=16.8.0"
@@ -2589,7 +2589,7 @@ __metadata:
       optional: false
     react-dom:
       optional: false
-  checksum: b31b1ce0c8fa92285ae3570012518e63461d1de5d6b72b0a6454b09b1a01cd803a953eddea7ca5e26d987f86ce538b90c4e46c7994b33bc35dbd224d246ccc0c
+  checksum: 97706e555784e54b715a892d26455b2d0e840e3044f41c3d94a987429e7d275c1867478cdac16f85361083ef088f821056700d324d3aef837e0635ba9258472e
   languageName: node
   linkType: hard
 
@@ -4796,12 +4796,21 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@mongodb-js/saslprep@npm:^1.1.9, @mongodb-js/saslprep@npm:^1.4.11":
+"@mongodb-js/saslprep@npm:^1.1.9":
   version: 1.5.0
   resolution: "@mongodb-js/saslprep@npm:1.5.0"
   dependencies:
     sparse-bitfield: ^3.0.3
   checksum: f5f56b90da10e9060db3d930c56b1b19ef701f007f2247bbac7c444fad7ba4ad5299eae1cd640bb24ec6041b9ec73081f0a48fb04c2e1e9baf07e754ecf15991
+  languageName: node
+  linkType: hard
+
+"@mongodb-js/saslprep@npm:^1.3.0, @mongodb-js/saslprep@npm:^1.5.0":
+  version: 1.6.5
+  resolution: "@mongodb-js/saslprep@npm:1.6.5"
+  dependencies:
+    sparse-bitfield: ^3.0.3
+  checksum: 3f777f1a8fd8e6e6ebc90d7148b2196e1f9ceb228be5acc497643719afa21e9bbc5975229aa6cf20a869b01ceff9dcc3d88d2e1a2beb7a38585920bdd00745d1
   languageName: node
   linkType: hard
 
@@ -13748,7 +13757,7 @@ __metadata:
     "@types/supertest": ^6.0.2
     esbuild: ^0.25.0
     jest: ^29.6.1
-    mongodb: ^7.5.0
+    mongodb: ^7.8.0
     redis: ^6.1.0
     supertest: ^6.3.3
     ts-jest: ^29.1.0
@@ -13782,7 +13791,7 @@ __metadata:
     jest: ^29.3.1
     llamaindex: 0.9.0
     loglevel: ^1.8.1
-    mongodb: ^6.7.0
+    mongodb: ^6.22.0
     mongodb-connection-string-url: ^3.0.2
     nodemailer: ^10.0.9
     readline-sync: 1.4.10
@@ -13808,7 +13817,7 @@ __metadata:
     "@axe-core/playwright": ^4.11.1
     "@babel/core": ^7.26.10
     "@babel/standalone": ^7.26.10
-    "@betterbugs/web-sdk": ^0.0.40
+    "@betterbugs/web-sdk": ^0.0.52
     "@blueprintjs/core": ^3.43.0
     "@blueprintjs/datetime": ^3.23.6
     "@blueprintjs/icons": 3.22.0
@@ -15460,10 +15469,17 @@ __metadata:
   languageName: node
   linkType: hard
 
-"bson@npm:^7.2.0":
-  version: 7.3.2
-  resolution: "bson@npm:7.3.2"
-  checksum: 78768a6baa887a26796df815c87ec9c64e3216bace8af89bdf9c1ef3da7c5dbdb766e19dfb261d52804d363b244f4c73bfc9d909e95735a9eb91cd65c3b28e1a
+"bson@npm:^6.10.4":
+  version: 6.10.4
+  resolution: "bson@npm:6.10.4"
+  checksum: 5b0b625ac9b3661497aa1baec58c8e8979cc501a5c490a5740001b3cc415d0d5d51f16bf9da433b28ffd1303b6f98c1427e8192cf4220b13b09a9a4184bfceb2
+  languageName: node
+  linkType: hard
+
+"bson@npm:^7.3.4":
+  version: 7.3.4
+  resolution: "bson@npm:7.3.4"
+  checksum: a86a8acbef7db0f783dd772efae06990f56cd6e92d7b799b4bb2e3c92ad21f3d13e3f9da88735aa4205e46a16f1a17e2aee76f3dc8e014b261c46c3e7ae653b5
   languageName: node
   linkType: hard
 
@@ -26052,13 +26068,47 @@ __metadata:
   languageName: node
   linkType: hard
 
-"mongodb-connection-string-url@npm:^7.0.1":
-  version: 7.0.2
-  resolution: "mongodb-connection-string-url@npm:7.0.2"
+"mongodb-connection-string-url@npm:^7.0.2":
+  version: 7.0.3
+  resolution: "mongodb-connection-string-url@npm:7.0.3"
   dependencies:
     "@types/whatwg-url": ^13.0.0
-    whatwg-url: ^14.1.0
-  checksum: 6e48f4c2251c04ed4a494a4b2a244208939bd832b08d2f0c9af1c73a7670790af7b62159326d58b69f3b4f6e89aae15adde61d0a7ef91ab3475b7ace9008a5e2
+    whatwg-url: ^15.0.1
+  checksum: 24a58b4bca2ebc7a831f0ebeff57c67265ad73a178ecccc180a229284c97e63531e1a67f08197178e98b474d523667e35475ed1f7a0ed0f6f3b8ae71625d6a58
+  languageName: node
+  linkType: hard
+
+"mongodb@npm:^6.22.0":
+  version: 6.22.0
+  resolution: "mongodb@npm:6.22.0"
+  dependencies:
+    "@mongodb-js/saslprep": ^1.3.0
+    bson: ^6.10.4
+    mongodb-connection-string-url: ^3.0.2
+  peerDependencies:
+    "@aws-sdk/credential-providers": ^3.188.0
+    "@mongodb-js/zstd": ^1.1.0 || ^2.0.0
+    gcp-metadata: ^5.2.0
+    kerberos: ^2.0.1
+    mongodb-client-encryption: ">=6.0.0 <7"
+    snappy: ^7.3.2
+    socks: ^2.7.1
+  peerDependenciesMeta:
+    "@aws-sdk/credential-providers":
+      optional: true
+    "@mongodb-js/zstd":
+      optional: true
+    gcp-metadata:
+      optional: true
+    kerberos:
+      optional: true
+    mongodb-client-encryption:
+      optional: true
+    snappy:
+      optional: true
+    socks:
+      optional: true
+  checksum: 808a70ec4ee9910d2f0184960eddc1f69bd577a1db3be59569e813620d534f5a54fc8bd3900ca831d88da953027fe4116295537f6db11ccfa831e915fd311fe5
   languageName: node
   linkType: hard
 
@@ -26096,13 +26146,13 @@ __metadata:
   languageName: node
   linkType: hard
 
-"mongodb@npm:^7.5.0":
-  version: 7.6.0
-  resolution: "mongodb@npm:7.6.0"
+"mongodb@npm:^7.8.0":
+  version: 7.10.0
+  resolution: "mongodb@npm:7.10.0"
   dependencies:
-    "@mongodb-js/saslprep": ^1.4.11
-    bson: ^7.2.0
-    mongodb-connection-string-url: ^7.0.1
+    "@mongodb-js/saslprep": ^1.5.0
+    bson: ^7.3.4
+    mongodb-connection-string-url: ^7.0.2
   peerDependencies:
     "@aws-sdk/credential-providers": ^3.806.0
     "@mongodb-js/zstd": ^7.0.0
@@ -26126,7 +26176,7 @@ __metadata:
       optional: true
     socks:
       optional: true
-  checksum: 0b8a1bc515457f6999593641bdeef4d4e8b6ffc82d4e8ead4303f0d0c38ad7feb8306619e4e4ccf384060fdb1740d84cbf00eaae74dbf59d42704d271f62c4bd
+  checksum: d338861c5243e59cbafcb32f3b9d46525bd052c31da1cc9c21ed5e54f0e5568fc20de048d1d0c22a2bbc18bcbddf5ad0821722ee5643922f61e7b767580aa4a7
   languageName: node
   linkType: hard
 
@@ -33634,6 +33684,15 @@ __metadata:
   languageName: node
   linkType: hard
 
+"tr46@npm:^6.0.0":
+  version: 6.0.0
+  resolution: "tr46@npm:6.0.0"
+  dependencies:
+    punycode: ^2.3.1
+  checksum: e7e95d847a63a90ac82c8d9358320671a68b99a661bef905c39aca365c0028accc9c68a2ba052fecf740bc954099c8db83bef288b3ddbc4f19ac57f2f34af0e5
+  languageName: node
+  linkType: hard
+
 "tr46@npm:~0.0.3":
   version: 0.0.3
   resolution: "tr46@npm:0.0.3"
@@ -35028,6 +35087,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"webidl-conversions@npm:^8.0.0":
+  version: 8.0.1
+  resolution: "webidl-conversions@npm:8.0.1"
+  checksum: c96c267a6c2946b688108737b796f20b29687f5fd6796a44f6bd2296e66ad891c62b43e720b6695b6b327345e20b2124b0daf6c8da50128e2379e6b33605c2e7
+  languageName: node
+  linkType: hard
+
 "webpack-dev-middleware@npm:^7.4.6":
   version: 7.4.6
   resolution: "webpack-dev-middleware@npm:7.4.6"
@@ -35238,13 +35304,23 @@ __metadata:
   languageName: node
   linkType: hard
 
-"whatwg-url@npm:^14.1.0, whatwg-url@npm:^14.1.0 || ^13.0.0":
+"whatwg-url@npm:^14.1.0 || ^13.0.0":
   version: 14.2.0
   resolution: "whatwg-url@npm:14.2.0"
   dependencies:
     tr46: ^5.1.0
     webidl-conversions: ^7.0.0
   checksum: c4f1ae1d353b9e56ab3c154cd73bf2b621cea1a2499fd2a9b2a17d448c2ed5e73a8922a0f395939de565fc3661461140111ae2aea26d4006a1ad0cfbf021c034
+  languageName: node
+  linkType: hard
+
+"whatwg-url@npm:^15.0.1":
+  version: 15.1.0
+  resolution: "whatwg-url@npm:15.1.0"
+  dependencies:
+    tr46: ^6.0.0
+    webidl-conversions: ^8.0.0
+  checksum: 30c7a3f9fcf73435e7a1f6d7bb9ae114a5a05e32f30b7c92e1a80e29a54981fdace8afe7f7e0903c770e2a29da591061f29c3efa737732e7cfa1e57bc44afec3
   languageName: node
   linkType: hard
 

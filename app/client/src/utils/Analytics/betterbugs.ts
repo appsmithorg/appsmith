@@ -59,6 +59,8 @@ class BetterbugsUtil {
       styles: this.getDefaultStyles(),
       mainHeading: "Send support info",
       recordType: "recordVideo",
+      // Reports carry no DOM replay of the session.
+      captureRewind: false,
       position: { bottom: "30px", right: "20px" },
       successMessageHeaderText: "Information received",
       successMessageSubHeaderText:
