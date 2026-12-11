@@ -525,6 +525,7 @@
     "minimatch@^9.0.4": "^11.0.1",
     "cross-spawn": "^7.1.0",
     "terser": "^5.51.3",
-    "websocket-driver": "^0.8.1"
+    "websocket-driver": "^0.8.1",
+    "mongodb@^6.7.0": "^6.22.0"
   }
 }
