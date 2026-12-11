@@ -92,7 +92,7 @@
         <dependency>
             <groupId>io.quarkus</groupId>
             <artifactId>quarkus-junit4-mock</artifactId>
-            <version>2.14.2.Final</version>
+            <version>3.30.8</version>
             <scope>test</scope>
         </dependency>
 
