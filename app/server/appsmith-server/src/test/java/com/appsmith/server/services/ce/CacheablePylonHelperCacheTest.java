@@ -97,7 +97,9 @@ class CacheablePylonHelperCacheTest {
         StepVerifier.create(helper.getEmailHash(user())).expectNext("hash").verifyComplete();
 
         // Then
-        assertThat(redis.getExpire(CACHE_KEY).block()).isBetween(Duration.ofMinutes(719), Duration.ofHours(12));
+        StepVerifier.create(redis.getExpire(CACHE_KEY))
+                .assertNext(ttl -> assertThat(ttl).isBetween(Duration.ofMinutes(719), Duration.ofHours(12)))
+                .verifyComplete();
     }
 
     @Test
@@ -119,13 +121,17 @@ class CacheablePylonHelperCacheTest {
         // Given
         doReturn(Mono.just("hash")).when(helper).fetchEmailHash(any());
         StepVerifier.create(helper.getEmailHash(user())).expectNext("hash").verifyComplete();
-        redis.expire(CACHE_KEY, Duration.ofMinutes(5)).block();
+        StepVerifier.create(redis.expire(CACHE_KEY, Duration.ofMinutes(5)))
+                .expectNext(true)
+                .verifyComplete();
 
         // When
         StepVerifier.create(helper.getEmailHash(user())).expectNext("hash").verifyComplete();
 
         // Then
-        assertThat(redis.getExpire(CACHE_KEY).block()).isLessThanOrEqualTo(Duration.ofMinutes(5));
+        StepVerifier.create(redis.getExpire(CACHE_KEY))
+                .assertNext(ttl -> assertThat(ttl).isLessThanOrEqualTo(Duration.ofMinutes(5)))
+                .verifyComplete();
     }
 
     @Test
@@ -138,7 +144,7 @@ class CacheablePylonHelperCacheTest {
 
         // Then
         StepVerifier.create(result).verifyComplete();
-        assertThat(redis.hasKey(CACHE_KEY).block()).isFalse();
+        StepVerifier.create(redis.hasKey(CACHE_KEY)).expectNext(false).verifyComplete();
     }
 
     @Test
