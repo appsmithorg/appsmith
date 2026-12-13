@@ -75,6 +75,18 @@ public class AwsLambdaPlugin extends BasePlugin {
         static final String INVALID_REGION_MESSAGE =
                 "Invalid AWS region. Please enter a region code such as us-east-1.";
 
+        static final String INVALID_AUTHENTICATION_TYPE_MESSAGE =
+                "Invalid authentication mechanism provided. Please choose valid authentication type.";
+
+        static final String INSTANCE_ROLE_ON_CLOUD_HOSTING_MESSAGE =
+                "Instance role is not supported for cloud hosting. Please choose a different authentication type.";
+
+        static final String MISSING_ACCESS_KEY_MESSAGE =
+                "Unable to find an AWS access key. Please add a valid access key.";
+
+        static final String MISSING_SECRET_KEY_MESSAGE =
+                "Unable to find an AWS secret key. Please add a valid secret key.";
+
         /** An AWS region code: lowercase letters, digits and single hyphens, ending in a number (e.g. us-gov-west-1). */
         private static final Pattern REGION_PATTERN = Pattern.compile("[a-z]{2,}(?:-[a-z0-9]+)*-[0-9]{1,2}");
 
@@ -459,27 +471,25 @@ public class AwsLambdaPlugin extends BasePlugin {
                     || datasourceConfiguration.getAuthentication() == null
                     || !StringUtils.hasText(
                             datasourceConfiguration.getAuthentication().getAuthenticationType())) {
-                invalids.add("Invalid authentication mechanism provided. Please choose valid authentication type.");
+                invalids.add(INVALID_AUTHENTICATION_TYPE_MESSAGE);
                 return invalids;
             }
 
             DBAuth authentication = (DBAuth) datasourceConfiguration.getAuthentication();
 
-            if ("instanceRole".equals(authentication.getAuthenticationType())
-                    && "true".equalsIgnoreCase(System.getenv("APPSMITH_CLOUD_HOSTING"))) {
+            if ("instanceRole".equals(authentication.getAuthenticationType()) && isCloudHosting()) {
                 // Instance role is not supported for cloud hosting. It's only supported for self-hosted environments.
                 // This is to prevent a security risk where a user can use the instance role to access resources in a
                 // hosted environment.
-                invalids.add(
-                        "Instance role is not supported for cloud hosting. Please choose a different authentication type.");
+                invalids.add(INSTANCE_ROLE_ON_CLOUD_HOSTING_MESSAGE);
             } else if ("accessKey".equals(authentication.getAuthenticationType())) {
                 // Only check for access key and secret key if accessKey authentication is selected.
                 if (!StringUtils.hasText(authentication.getUsername())) {
-                    invalids.add("Unable to find an AWS access key. Please add a valid access key.");
+                    invalids.add(MISSING_ACCESS_KEY_MESSAGE);
                 }
 
                 if (!StringUtils.hasText(authentication.getPassword())) {
-                    invalids.add("Unable to find an AWS secret key. Please add a valid secret key.");
+                    invalids.add(MISSING_SECRET_KEY_MESSAGE);
                 }
             }
 
@@ -490,6 +500,15 @@ public class AwsLambdaPlugin extends BasePlugin {
             }
 
             return invalids;
+        }
+
+        /**
+         * Whether this instance is cloud-hosted. Tests override it. It is a method rather than a constructor argument
+         * because pf4j-spring creates the executor through Spring constructor autowiring, so the executor keeps a
+         * single no-argument constructor and Spring never chooses what decides the cloud-hosting rule.
+         */
+        boolean isCloudHosting() {
+            return "true".equalsIgnoreCase(System.getenv("APPSMITH_CLOUD_HOSTING"));
         }
     }
 }
