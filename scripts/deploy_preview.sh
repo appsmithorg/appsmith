@@ -16,7 +16,6 @@ echo "Pull Request Number: $PULL_REQUEST_NUMBER"
 # Set naming context
 export NAMESPACE="$edition$PULL_REQUEST_NUMBER"
 export CHARTNAME="$edition$PULL_REQUEST_NUMBER"
-export SECRET="$edition$PULL_REQUEST_NUMBER"
 export DBNAME="$edition$PULL_REQUEST_NUMBER"
 export DOMAINNAME="$edition-$PULL_REQUEST_NUMBER.dp.appsmith.com"
 export HELMCHART="appsmith"
@@ -32,8 +31,23 @@ export APPSMITH_BETTERBUGS_API_KEY="$APPSMITH_BETTERBUGS_API_KEY"
 export APPSMITH_PYLON_APP_ID="${APPSMITH_PYLON_APP_ID:-}"
 export APPSMITH_SEGMENT_CE_KEY="${APPSMITH_SEGMENT_CE_KEY:-}"
 
+aws_account_id="$(aws sts get-caller-identity --region "$region" --query Account --output text)"
+if [[ ! "$aws_account_id" =~ ^[0-9]{12}$ ]]; then
+  echo "Could not read the AWS account ID" >&2
+  exit 1
+fi
+echo "::add-mask::$aws_account_id"
+
 # Update kubeconfig
 aws eks update-kubeconfig --region "$region" --name "$cluster_name"
+
+# Pin the image by digest. The pull-through cache can serve an older image for
+# a reused tag for up to 24 hours.
+: "${IMAGE_DIGEST:?IMAGE_DIGEST must be the digest of the image to deploy}"
+image_registry="$aws_account_id.dkr.ecr.$region.amazonaws.com"
+image_repository="upstream/dockerhub/${IMAGE_REPOSITORY:-$DOCKER_HUB_ORGANIZATION/appsmith-dp}"
+image_tag="${IMAGE_TAG:-$IMAGE_HASH}@$IMAGE_DIGEST"
+echo "Image: $image_registry/$image_repository:$image_tag"
 
 # Optional cleanup logic
 if [[ -n "${RECREATE-}" ]]; then
@@ -47,7 +61,7 @@ if [[ -n "${RECREATE-}" ]]; then
   echo "DP wiped from MongoDB and Kubernetes"
 fi
 
-# Create namespace and image pull secret
+# Create namespace
 kubectl create ns "$NAMESPACE" || true
 
 # Each preview's EFS volume is provisioned by the appsmith-dp-efs-<edition>
@@ -70,12 +84,6 @@ spec:
     requests:
       storage: 10Gi
 EOF
-
-kubectl create secret docker-registry "$SECRET" \
-  --docker-server=https://index.docker.io/v1/ \
-  --docker-username="$DOCKER_HUB_USERNAME" \
-  --docker-password="$DOCKER_HUB_ACCESS_TOKEN" \
-  -n "$NAMESPACE" || true
 
 # A preview runs against staging, so the staging license server URL and analytics keys
 # override the image defaults. APPSMITH_MIXPANEL_KEY must be empty, and the chart omits
@@ -115,10 +123,10 @@ echo "Deploying Appsmith Helm chart..."
 # A preview's first boot runs every migration against a remote Atlas cluster, so the startup probe allows 30 minutes.
 helm upgrade -i "$CHARTNAME" "appsmith-ee/$HELMCHART" -n "$NAMESPACE" --create-namespace \
   --set-string podAnnotations.deploy-preview/rollout="$(date -u +%Y%m%dT%H%M%SZ)" \
-  --set _image.repository="${IMAGE_REPOSITORY:-$DOCKER_HUB_ORGANIZATION/appsmith-dp}" \
-  --set _image.tag="${IMAGE_TAG:-$IMAGE_HASH}" \
-  --set _image.pullPolicy="Always" \
-  --set image.pullSecrets="$SECRET" \
+  --set-string _image.registry="$image_registry" \
+  --set-string _image.repository="$image_repository" \
+  --set-string _image.tag="$image_tag" \
+  --set _image.pullPolicy="IfNotPresent" \
   --set autoscaling.enabled=true \
   --set autoscaling.minReplicas=1 \
   --set autoscaling.maxReplicas=1 \

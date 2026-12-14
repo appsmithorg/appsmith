@@ -20,7 +20,9 @@ export const handleUnauthorizedError = async (error: AxiosError) => {
       }),
     );
 
-    appsmithTelemetry.captureException(error, {
+    // Telemetry gets the message only. The Axios error also holds the
+    // request, and a request body can hold a password.
+    appsmithTelemetry.captureException(new Error(error.message), {
       errorName: "UnauthorizedError",
     });
 

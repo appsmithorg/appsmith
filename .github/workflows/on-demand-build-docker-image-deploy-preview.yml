@@ -273,6 +273,7 @@ jobs:
           echo "base_tag=$base_tag" >> $GITHUB_OUTPUT
 
       - name: Push to Docker Hub
+        id: push
         uses: depot/build-push-action@v1
         with:
           context: .
@@ -294,6 +295,7 @@ jobs:
 
     outputs:
       imageHash: ${{ vars.EDITION }}-${{ needs.resolve-params.outputs.pr_number }}
+      imageDigest: ${{ steps.push.outputs.digest }}
 
   build-deploy-preview:
     needs: [resolve-params, push-image]
@@ -347,10 +349,9 @@ jobs:
       - name: Deploy Helm chart
         env:
           IMAGE_HASH: ${{ needs.push-image.outputs.imageHash }}
+          IMAGE_DIGEST: ${{ needs.push-image.outputs.imageDigest }}
           AWS_RELEASE_CERT: ${{ secrets.APPSMITH_AWS_RELEASE_CERT_RELEASE }}
           DOCKER_HUB_ORGANIZATION: ${{ vars.DOCKER_HUB_ORGANIZATION }}
-          DOCKER_HUB_USERNAME: ${{ secrets.DOCKER_HUB_USERNAME }}
-          DOCKER_HUB_ACCESS_TOKEN: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN }}
           PULL_REQUEST_NUMBER: ${{ needs.resolve-params.outputs.pr_number }}
           RECREATE: ${{ github.event.client_payload.slash_command.args.named.recreate }}
           DB_USERNAME: ${{ secrets.DB_USERNAME }}

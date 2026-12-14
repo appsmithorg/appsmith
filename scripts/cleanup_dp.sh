@@ -14,6 +14,13 @@ case "${EDITION:-}" in
     ;;
 esac
 
+aws_account_id="$(aws sts get-caller-identity --region "$region" --query Account --output text)"
+if [[ ! "$aws_account_id" =~ ^[0-9]{12}$ ]]; then
+  echo "Could not read the AWS account ID" >&2
+  exit 1
+fi
+echo "::add-mask::$aws_account_id"
+
 # Update kubeconfig
 aws eks update-kubeconfig --region "$region" --name "$cluster_name"
 

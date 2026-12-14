@@ -220,7 +220,37 @@ How it works, and what it costs:
 - Prompt budgets (per confirmation and per session) and the git-state read cache are still counted per pod, so
   with N replicas they are bounded by N× the documented limits.
 - The raw bearer is never stored; the record carries its SHA-256 and every request is re-authenticated upstream.
-- Fail-loud: MCP never falls back to per-pod memory. At startup:
+- Idle while `APPSMITH_MCP_INTERNAL_SECRET` is empty. The MCP process runs in every container, even while MCP
+  Server is off in Admin Settings. The backend creates the secret when MCP is turned on and clears it when MCP is
+  turned off. While the secret is empty (or only whitespace), MCP:
+
+  - opens no Redis or MongoDB connection, and skips the startup checks below;
+  - answers `/health` with 200 and `"status": "idle"`, so an unused MCP does not mark the container unhealthy;
+  - answers `/mcp` with 503;
+  - logs one line at startup that says it is idle.
+
+  MCP leaves idle when the `mcp` program restarts with a secret. Save & Restart in Admin Settings does that. So does
+  the backend's startup repair when MCP is on but the secret is empty: it writes the secret and restarts `mcp`. If
+  MCP Server is on and MCP still logs that it is idle, the backend log says why the secret is missing.
+
+  On a multi-org EE instance, turning MCP on writes the secret but restarts nothing. So, while idle, MCP reads
+  `/appsmith-stacks/configuration/docker.env` every 5 seconds. When the secret appears there, MCP logs it and stops.
+  supervisord (`autorestart=true`) restarts it with the secret. It waits until it has run 10 seconds, longer than
+  `startsecs`, so supervisord counts the run as a successful start. MCP does not watch when `docker.env` already has
+  a secret at idle start: something loaded later empties it, and a restart would not help. Limits:
+
+  - On a multi-pod install, the backend on the other pods keeps its empty copy of the secret until that container
+    restarts. Restart the containers once after first turning MCP on.
+  - A secret set only outside `docker.env` is never seen. Restart the container after setting it.
+  - If the secret is written in the second between `run-with-env.sh` loading `docker.env` and MCP's first read,
+    MCP logs that the secret is overridden and stays idle. Restart the container.
+  - On a shared network volume, file attribute caching can delay the wake-up by up to about a minute.
+
+  A secret set outside `docker.env`, such as a container environment variable or `pre-define.json`, takes
+  precedence. MCP then never idles, even while MCP Server is off. The backend still refuses MCP calls while it is
+  off.
+
+- Fail-loud: MCP never falls back to per-pod memory. At startup, once the secret is set:
 
   - A missing `APPSMITH_REDIS_URL`, or one that is not `redis://`, `rediss://` or `redis-cluster://`, stops the
     MCP process within a second. supervisord stops retrying after `startretries` (FATAL).

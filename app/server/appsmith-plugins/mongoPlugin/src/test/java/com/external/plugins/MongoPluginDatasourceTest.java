@@ -27,6 +27,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.testcontainers.containers.MongoDBContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -39,6 +41,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import static com.appsmith.external.constants.DisplayDataType.JSON;
 import static com.appsmith.external.constants.DisplayDataType.RAW;
@@ -847,6 +850,100 @@ public class MongoPluginDatasourceTest {
             // When / Then
             expectHostNotAllowed(pluginExecutor.datasourceCreate(dsConfig));
         } finally {
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
+    }
+
+    /** One datasource configuration per way of naming a host of the platform database, see APPSMITH_DB_URL in pom.xml. */
+    private static Stream<DatasourceConfiguration> platformDatabaseDatasources() {
+        return Stream.of(
+                endpointDatasource("10.255.255.1"),
+                endpointDatasource("platform-db.appsmith.test"),
+                uriDatasource("mongodb://10.255.255.1:27017/test"),
+                uriDatasource("mongodb://Platform-DB.appsmith.test.:27017/test"),
+                uriDatasource("mongodb://db.example.org:27017,platform-db.appsmith.test:27017/test"));
+    }
+
+    private static DatasourceConfiguration endpointDatasource(String host) {
+        DatasourceConfiguration dsConfig = new DatasourceConfiguration();
+        Connection connection = new Connection();
+        connection.setMode(Connection.Mode.READ_WRITE);
+        connection.setType(Connection.Type.DIRECT);
+        connection.setDefaultDatabaseName("test");
+        connection.setSsl(new SSLDetails());
+        connection.getSsl().setAuthType(SSLDetails.AuthType.DEFAULT);
+        dsConfig.setConnection(connection);
+        Endpoint endpoint = new Endpoint();
+        endpoint.setHost(host);
+        endpoint.setPort(27017L);
+        dsConfig.setEndpoints(List.of(endpoint));
+        return dsConfig;
+    }
+
+    private static DatasourceConfiguration uriDatasource(String uri) {
+        DatasourceConfiguration dsConfig = new DatasourceConfiguration();
+        List<Property> properties = new ArrayList<>();
+        properties.add(new Property("isUriString", "Yes"));
+        properties.add(new Property("uriString", uri));
+        dsConfig.setProperties(properties);
+        DBAuth auth = new DBAuth();
+        auth.setDatabaseName("test");
+        dsConfig.setAuthentication(auth);
+        return dsConfig;
+    }
+
+    @ParameterizedTest
+    @MethodSource("platformDatabaseDatasources")
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_rejectDatasourceCreate_when_hostBelongsToPlatformDatabase(DatasourceConfiguration dsConfig) {
+        // Given: the policy is on and the datasource names a host of the platform database
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        try {
+            // When / Then
+            expectHostNotAllowed(pluginExecutor.datasourceCreate(dsConfig));
+        } finally {
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_reportHostNotAllowed_when_testDatasourceTargetsPlatformDatabase() {
+        // Given: the Test button path for a datasource that names the platform database
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        try {
+            DatasourceConfiguration dsConfig =
+                    uriDatasource("mongodb://platform-db.appsmith.test:27017/test?serverSelectionTimeoutMS=2000");
+
+            // When
+            Mono<DatasourceTestResult> testResultMono = pluginExecutor.testDatasource(dsConfig);
+
+            // Then
+            StepVerifier.create(testResultMono)
+                    .assertNext(result -> assertThat(result.getInvalids())
+                            .anySatisfy(invalid -> assertThat(invalid).contains(RestrictedHostFilter.HOST_NOT_ALLOWED)))
+                    .verifyComplete();
+        } finally {
+            RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        }
+    }
+
+    @Test
+    @DisplayName("GHSA-3jvg-r75w-78hj")
+    void should_createClient_when_mongoSwitchIsOnAndHostBelongsToPlatformDatabase() {
+        // Given: the policy is on, and the operator turned it off for Mongo to query the platform's own MongoDB
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        MongoHostPolicy.setDisabledForTesting(true);
+        try {
+            // When / Then
+            StepVerifier.create(pluginExecutor.datasourceCreate(endpointDatasource("10.255.255.1")))
+                    .assertNext(client -> {
+                        assertThat(client).isNotNull();
+                        client.close();
+                    })
+                    .verifyComplete();
+        } finally {
+            MongoHostPolicy.resetDisabledForTesting();
             RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
         }
     }

@@ -475,8 +475,15 @@
                     }
                 },
                 "localCluster": {
-                    "description": "Local cluster configuration for local-storage scenarios.",
-                    "type": "object"
+                    "description": "Node hostnames the PV is pinned to when localStorage is true.",
+                    "type": [
+                        "array",
+                        "object"
+                    ],
+                    "items": {
+                        "type": "string"
+                    },
+                    "maxProperties": 0
                 },
                 "localStorage": {
                     "description": "Use local storage for the PVC.",

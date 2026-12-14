@@ -167,3 +167,63 @@ describe("validate propertypane input : docUrl", () => {
     expect(result5).toStrictEqual(expected5);
   });
 });
+
+describe("GHSA-q9w9-q42f-6rq7: document URL scheme allowlist", () => {
+  const invalidResult = {
+    isValid: false,
+    parsed: "",
+    messages: [
+      {
+        name: "ValidationError",
+        message: "Provided URL / Base64 is invalid.",
+      },
+    ],
+  };
+
+  it.each([
+    "custom-app:example.com",
+    "CUSTOM-APP:example.com",
+    "other-app:example.com",
+    "data:text/plain,example.com",
+    "data:text/plain,hello",
+    "data:,hello",
+    "blob:https://example.com/0000",
+    "file://example.com/report.pdf",
+    "ftp://example.com/report.pdf",
+  ])(
+    "GHSA-q9w9-q42f-6rq7: rejects a document URL whose scheme is not allowed (%s)",
+    (value) => {
+      expect(documentUrlValidation(value)).toStrictEqual(invalidResult);
+    },
+  );
+
+  it("GHSA-q9w9-q42f-6rq7: rejects data whose base64 marker is not at the end of its media type", () => {
+    expect(
+      documentUrlValidation(
+        "data:text/vnd.example;charset=ascii,hello;base64,AAAA",
+      ),
+    ).toStrictEqual(invalidResult);
+  });
+
+  it.each([
+    "data:application/pdf;BASE64,JVBERi0xLjIK",
+    "data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;Base64,UEsDBA==",
+  ])("accepts base64 document data with an uppercase marker (%s)", (value) => {
+    expect(documentUrlValidation(value)).toStrictEqual({
+      isValid: true,
+      parsed: value,
+    });
+  });
+
+  it.each([
+    ["http://example.com/report.pdf", "http://example.com/report.pdf"],
+    ["https://example.com/report.pdf", "https://example.com/report.pdf"],
+    ["HTTPS://example.com/report.pdf", "https://example.com/report.pdf"],
+    ["www.example.com/report.pdf", "https://www.example.com/report.pdf"],
+  ])("accepts a web document URL (%s)", (value, parsed) => {
+    expect(documentUrlValidation(value)).toStrictEqual({
+      isValid: true,
+      parsed,
+    });
+  });
+});
