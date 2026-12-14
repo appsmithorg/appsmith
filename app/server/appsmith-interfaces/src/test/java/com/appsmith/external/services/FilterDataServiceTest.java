@@ -1569,4 +1569,45 @@ public class FilterDataServiceTest {
 
         assertThat(expression).isEqualTo(" ( \"na\"\"me\" = ? ) ");
     }
+
+    @Test
+    public void testFilterDataNew_numericFirstRowWithAlphanumericRows_preservesAllValues() throws IOException {
+        String data = "["
+                + "{\"code\": \"101\", \"note\": \"\", \"amount\": \"10\"},"
+                + "{\"code\": \"A102\", \"note\": \"42\", \"amount\": \"20.5\"},"
+                + "{\"code\": \"103B\", \"note\": \"B7\", \"amount\": \"30\"},"
+                + "{\"code\": \"\", \"note\": \"\", \"amount\": \"\"}"
+                + "]";
+        ArrayNode items = (ArrayNode) objectMapper.readTree(data);
+        Map<DataType, DataType> numericAsDouble = Map.of(
+                DataType.INTEGER, DataType.DOUBLE,
+                DataType.LONG, DataType.DOUBLE,
+                DataType.FLOAT, DataType.DOUBLE);
+
+        // No where children with plugin conversion map: previously wiped "A102", "103B", and "B7" to "".
+        ArrayNode allRows = filterDataService.filterDataNew(
+                items, new UQIDataFilterParams(new Condition(), null, null, null), numericAsDouble);
+
+        assertEquals(4, allRows.size());
+        assertEquals("101", allRows.get(0).get("code").asText());
+        assertEquals("A102", allRows.get(1).get("code").asText());
+        assertEquals("103B", allRows.get(2).get("code").asText());
+        assertEquals("", allRows.get(3).get("code").asText());
+        assertEquals("B7", allRows.get(2).get("note").asText());
+
+        // Filtering directly on the alphanumeric value should match the row rather than throwing a DOUBLE parse error.
+        Condition eqAlpha = whereClause(Map.of("condition", "EQ", "key", "code", "value", "A102"));
+        ArrayNode matched = filterDataService.filterDataNew(
+                items, new UQIDataFilterParams(eqAlpha, null, null, null), numericAsDouble);
+
+        assertEquals(1, matched.size());
+        assertEquals("A102", matched.get(0).get("code").asText());
+
+        // Strictly numeric columns keep numeric comparison semantics.
+        Condition gtFifteen = whereClause(Map.of("condition", "GT", "key", "amount", "value", "15"));
+        ArrayNode numericFiltered = filterDataService.filterDataNew(
+                items, new UQIDataFilterParams(gtFifteen, null, null, null), numericAsDouble);
+
+        assertEquals(2, numericFiltered.size());
+    }
 }

@@ -1,6 +1,8 @@
 package com.external.config;
 
 import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginException;
+import com.appsmith.external.helpers.PluginUtils;
+import com.appsmith.external.models.Condition;
 import com.appsmith.external.models.TriggerRequestDTO;
 import com.external.constants.ErrorMessages;
 import com.external.constants.FieldName;
@@ -338,5 +340,51 @@ public class RowsGetMethodTest {
         assertTrue(
                 rawQuery.contains("ranges='My%20Sheet'!A2:ZZZ"),
                 "Expected range parameter to be URL-encoded with %20 for spaces, but got: " + rawQuery);
+    }
+
+    @Test
+    public void testTransformResponse_numericFirstRowWithAlphanumericRows_preservesAllValues()
+            throws JsonProcessingException {
+        ObjectMapper objectMapper = new ObjectMapper();
+        final String jsonString = "{\"valueRanges\":["
+                + "{\"range\":\"Sheet1!A1:B1\",\"majorDimension\":\"ROWS\",\"values\":[[\"Key\",\"Name\"]]},"
+                + "{\"range\":\"Sheet1!A2:B4\",\"majorDimension\":\"ROWS\",\"values\":["
+                + "[\"123\",\"Alice\"],"
+                + "[\"abc456\",\"Bob\"],"
+                + "[\"789\",\"Charlie\"]"
+                + "]}"
+                + "]}";
+        JsonNode jsonNode = objectMapper.readTree(jsonString);
+
+        MethodConfig methodConfig = MethodConfig.builder()
+                .tableHeaderIndex("1")
+                .queryFormat("ROWS")
+                .whereConditions(new Condition())
+                .build();
+
+        RowsGetMethod rowsGetMethod = new RowsGetMethod(objectMapper);
+        JsonNode result = rowsGetMethod.transformExecutionResponse(jsonNode, methodConfig, null);
+
+        assertEquals(3, result.size());
+        assertEquals("123", result.get(0).get("Key").asText());
+        assertEquals("abc456", result.get(1).get("Key").asText());
+        assertEquals("789", result.get(2).get("Key").asText());
+
+        Condition filterAlpha = PluginUtils.parseWhereClause(Map.of(
+                "condition",
+                "AND",
+                "children",
+                java.util.List.of(Map.of("condition", "EQ", "key", "Key", "value", "abc456"))));
+        MethodConfig filteredConfig = MethodConfig.builder()
+                .tableHeaderIndex("1")
+                .queryFormat("ROWS")
+                .whereConditions(filterAlpha)
+                .build();
+
+        JsonNode filteredResult = rowsGetMethod.transformExecutionResponse(jsonNode, filteredConfig, null);
+
+        assertEquals(1, filteredResult.size());
+        assertEquals("abc456", filteredResult.get(0).get("Key").asText());
+        assertEquals("Bob", filteredResult.get(0).get("Name").asText());
     }
 }
