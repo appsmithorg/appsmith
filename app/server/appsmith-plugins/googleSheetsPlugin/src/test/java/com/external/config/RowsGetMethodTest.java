@@ -339,4 +339,70 @@ public class RowsGetMethodTest {
                 rawQuery.contains("ranges='My%20Sheet'!A2:ZZZ"),
                 "Expected range parameter to be URL-encoded with %20 for spaces, but got: " + rawQuery);
     }
+
+    @Test
+    void testGetExecutionClient_sheetNameWithPlus_properlyUrlEncoded() {
+        // Given
+        AtomicReference<URI> capturedUri = new AtomicReference<>();
+        WebClient webClient = WebClient.builder()
+                .exchangeFunction(clientRequest -> {
+                    capturedUri.set(clientRequest.url());
+                    return Mono.just(ClientResponse.create(HttpStatus.OK).build());
+                })
+                .build();
+
+        MethodConfig methodConfig = MethodConfig.builder()
+                .spreadsheetId("testSpreadsheetId")
+                .sheetName("List+1 Test")
+                .tableHeaderIndex("1")
+                .queryFormat("ROWS")
+                .build();
+
+        RowsGetMethod rowsGetMethod = new RowsGetMethod(new ObjectMapper());
+
+        // When
+        rowsGetMethod.getExecutionClient(webClient, methodConfig).exchange().block();
+
+        // Then
+        assertNotNull(capturedUri.get());
+        String rawQuery = capturedUri.get().getRawQuery();
+        assertTrue(
+                rawQuery.contains("ranges='List%2B1%20Test'!1:1"),
+                "Expected range parameter to encode '+' as %2B and space as %20, but got: " + rawQuery);
+        assertTrue(
+                rawQuery.contains("ranges='List%2B1%20Test'!A2:ZZZ"),
+                "Expected range parameter to encode '+' as %2B and space as %20, but got: " + rawQuery);
+    }
+
+    @Test
+    void testGetExecutionClient_rangeFormatWithPlus_properlyUrlEncoded() {
+        // Given
+        AtomicReference<URI> capturedUri = new AtomicReference<>();
+        WebClient webClient = WebClient.builder()
+                .exchangeFunction(clientRequest -> {
+                    capturedUri.set(clientRequest.url());
+                    return Mono.just(ClientResponse.create(HttpStatus.OK).build());
+                })
+                .build();
+
+        MethodConfig methodConfig = MethodConfig.builder()
+                .spreadsheetId("testSpreadsheetId")
+                .sheetName("A+B")
+                .tableHeaderIndex("1")
+                .queryFormat("RANGE")
+                .spreadsheetRange("A1:C5")
+                .build();
+
+        RowsGetMethod rowsGetMethod = new RowsGetMethod(new ObjectMapper());
+
+        // When
+        rowsGetMethod.getExecutionClient(webClient, methodConfig).exchange().block();
+
+        // Then
+        assertNotNull(capturedUri.get());
+        String rawQuery = capturedUri.get().getRawQuery();
+        assertTrue(
+                rawQuery.contains("ranges='A%2BB'!A1:C5"),
+                "Expected RANGE query parameter to encode '+' as %2B, but got: " + rawQuery);
+    }
 }

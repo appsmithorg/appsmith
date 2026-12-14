@@ -317,4 +317,40 @@ public class GetStructureMethodTest {
                 rawQuery.contains("ranges='My%20Sheet'!2:2"),
                 "Expected range parameter to be URL-encoded with %20 for spaces, but got: " + rawQuery);
     }
+
+    @Test
+    void testGetExecutionClient_sheetNameWithPlus_properlyUrlEncoded() {
+        // Given
+        AtomicReference<URI> capturedUri = new AtomicReference<>();
+        WebClient webClient = WebClient.builder()
+                .exchangeFunction(clientRequest -> {
+                    capturedUri.set(clientRequest.url());
+                    return Mono.just(ClientResponse.create(HttpStatus.OK).build());
+                })
+                .build();
+
+        MethodConfig methodConfig = MethodConfig.builder()
+                .spreadsheetId("testSpreadsheetId")
+                .sheetName("List+1+Test")
+                .tableHeaderIndex("1")
+                .build();
+
+        GetStructureMethod getStructureMethod = new GetStructureMethod(new ObjectMapper());
+
+        // When
+        getStructureMethod
+                .getExecutionClient(webClient, methodConfig)
+                .exchange()
+                .block();
+
+        // Then
+        assertNotNull(capturedUri.get());
+        String rawQuery = capturedUri.get().getRawQuery();
+        assertTrue(
+                rawQuery.contains("ranges='List%2B1%2BTest'!1:1"),
+                "Expected range parameter to encode '+' as %2B, but got: " + rawQuery);
+        assertTrue(
+                rawQuery.contains("ranges='List%2B1%2BTest'!2:2"),
+                "Expected range parameter to encode '+' as %2B, but got: " + rawQuery);
+    }
 }
