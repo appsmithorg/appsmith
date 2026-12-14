@@ -7,6 +7,7 @@ import com.appsmith.external.models.ActionConfiguration;
 import com.appsmith.external.models.ActionExecutionResult;
 import com.appsmith.external.models.DatasourceConfiguration;
 import com.appsmith.external.models.Param;
+import com.external.plugins.exceptions.ElasticSearchPluginError;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import mockwebserver3.MockResponse;
@@ -26,6 +27,7 @@ import reactor.test.StepVerifier;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -424,5 +426,104 @@ class ElasticSearchPluginSubstitutionTest {
         // Then
         StepVerifier.create(result).assertNext(this::assertRejected).verifyComplete();
         assertThat(server.getRequestCount()).isZero();
+    }
+
+    @Test
+    void should_returnRawTextBody_when_catIndicesReturnsPlainText() {
+        // Given
+        String plainTextResponse =
+                "yellow open planets 123abc 1 1 3 0 12kb 12kb\n" + "green  open logs    456def 1 0 0 0 226b 226b\n";
+        server.enqueue(new MockResponse().setBody(plainTextResponse).addHeader("Content-Type", "text/plain"));
+        ActionConfiguration action = action("/_cat/indices", null);
+
+        // When
+        Mono<ActionExecutionResult> result = executor.execute(client, new DatasourceConfiguration(), action);
+
+        // Then
+        StepVerifier.create(result)
+                .assertNext(execution -> {
+                    assertThat(execution.getIsExecutionSuccess()).isTrue();
+                    assertThat(execution.getBody()).isEqualTo(plainTextResponse);
+                })
+                .verifyComplete();
+    }
+
+    @Test
+    void should_returnListBody_when_catIndicesReturnsJsonArray() {
+        // Given
+        String jsonArrayResponse = "[{\"health\":\"green\",\"index\":\"planets\"}]";
+        server.enqueue(new MockResponse().setBody(jsonArrayResponse).addHeader("Content-Type", "application/json"));
+        ActionConfiguration action = action("/_cat/indices?format=json", null);
+
+        // When
+        Mono<ActionExecutionResult> result = executor.execute(client, new DatasourceConfiguration(), action);
+
+        // Then
+        StepVerifier.create(result)
+                .assertNext(execution -> {
+                    assertThat(execution.getIsExecutionSuccess()).isTrue();
+                    assertThat(execution.getBody()).isInstanceOf(List.class);
+                    @SuppressWarnings("unchecked")
+                    List<Map<String, Object>> rows = (List<Map<String, Object>>) execution.getBody();
+                    assertThat(rows).hasSize(1);
+                    assertThat(rows.get(0)).containsEntry("index", "planets");
+                })
+                .verifyComplete();
+    }
+
+    @Test
+    void should_returnFullText_when_plainTextStartsWithNumber() {
+        // Given
+        String healthText = "1700000000 12:00:00 es-cluster green 1 1 2 2 0 0 0 0 - 100.0%";
+        server.enqueue(new MockResponse().setBody(healthText).addHeader("Content-Type", "text/plain"));
+        ActionConfiguration action = action("/_cat/health", null);
+
+        // When
+        Mono<ActionExecutionResult> result = executor.execute(client, new DatasourceConfiguration(), action);
+
+        // Then
+        StepVerifier.create(result)
+                .assertNext(execution -> {
+                    assertThat(execution.getIsExecutionSuccess()).isTrue();
+                    assertThat(execution.getBody()).isEqualTo(healthText);
+                })
+                .verifyComplete();
+    }
+
+    @Test
+    void should_returnEmptyString_when_responseBodyIsBlank() {
+        // Given
+        server.enqueue(new MockResponse().setBody("").addHeader("Content-Type", "text/plain"));
+        ActionConfiguration action = action("/_cat/indices", null);
+
+        // When
+        Mono<ActionExecutionResult> result = executor.execute(client, new DatasourceConfiguration(), action);
+
+        // Then
+        StepVerifier.create(result)
+                .assertNext(execution -> {
+                    assertThat(execution.getIsExecutionSuccess()).isTrue();
+                    assertThat(execution.getBody()).isEqualTo("");
+                })
+                .verifyComplete();
+    }
+
+    @Test
+    void should_failWithQueryExecutionError_when_elasticsearchReturnsHttpError() {
+        // Given
+        server.enqueue(new MockResponse().setResponseCode(400).setBody("{\"error\":\"bad_request\"}"));
+        ActionConfiguration action = action("/_cat/invalid", null);
+
+        // When
+        Mono<ActionExecutionResult> result = executor.execute(client, new DatasourceConfiguration(), action);
+
+        // Then
+        StepVerifier.create(result)
+                .assertNext(execution -> {
+                    assertThat(execution.getIsExecutionSuccess()).isFalse();
+                    assertThat(execution.getPluginErrorDetails().getAppsmithErrorCode())
+                            .isEqualTo(ElasticSearchPluginError.QUERY_EXECUTION_FAILED.getAppErrorCode());
+                })
+                .verifyComplete();
     }
 }
