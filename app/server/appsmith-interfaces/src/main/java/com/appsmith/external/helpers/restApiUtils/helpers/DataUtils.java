@@ -225,9 +225,10 @@ public class DataUtils {
                         byte[] valueBytesArray = new byte[0];
                         if (StringUtils.hasLength(String.valueOf(property.getValue()))) {
                             valueBytesArray =
-                                    String.valueOf(property.getValue()).getBytes(StandardCharsets.ISO_8859_1);
+                                    String.valueOf(property.getValue()).getBytes(StandardCharsets.UTF_8);
                         }
-                        bodyBuilder.part(key, valueBytesArray, MediaType.TEXT_PLAIN);
+                        bodyBuilder.part(
+                                key, valueBytesArray, new MediaType(MediaType.TEXT_PLAIN, StandardCharsets.UTF_8));
                         break;
                     case FILE:
                         try {
@@ -364,7 +365,7 @@ public class DataUtils {
             ClientHttpRequest outputMessage,
             String filename,
             String mimeType) {
-        byte[] bytes = data.getBytes(StandardCharsets.ISO_8859_1);
+        byte[] bytes = data.getBytes(StandardCharsets.UTF_8);
         addPartToBody(bodyBuilder, key, bytes, outputMessage, filename, mimeType);
     }
 

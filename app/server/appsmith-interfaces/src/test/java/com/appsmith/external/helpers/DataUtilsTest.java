@@ -400,4 +400,43 @@ public class DataUtilsTest {
                 .expectComplete()
                 .verify();
     }
+
+    @Test
+    void should_preserveCyrillicTextAsUtf8_when_parsingMultipartFormData() {
+        // Given
+        List<Property> properties = new ArrayList<>();
+        Property textPart = new Property("greeting", "Привет мир");
+        textPart.setType("text");
+        properties.add(textPart);
+
+        Property filePart = new Property(
+                "notes", "{\"name\": \"notes.txt\", \"type\": \"text/plain\", \"data\": \"Кириллица в файле\"}");
+        filePart.setType("file");
+        properties.add(filePart);
+
+        BodyInserter<Object, MockClientHttpRequest> bodyInserter =
+                (BodyInserter<Object, MockClientHttpRequest>) dataUtils.parseMultipartFileData(properties);
+        MockClientHttpRequest request = new MockClientHttpRequest(HttpMethod.POST, URI.create("https://example.com"));
+
+        // When
+        Mono<Void> result = bodyInserter.insert(request, this.context);
+
+        // Then
+        StepVerifier.create(result).expectComplete().verify();
+        StepVerifier.create(DataBufferUtils.join(request.getBody()))
+                .consumeNextWith(dataBuffer -> {
+                    byte[] resultBytes = new byte[dataBuffer.readableByteCount()];
+                    dataBuffer.read(resultBytes);
+                    DataBufferUtils.release(dataBuffer);
+                    String content = new String(resultBytes, StandardCharsets.UTF_8);
+
+                    Assertions.assertThat(content)
+                            .contains("Content-Type: text/plain;charset=UTF-8")
+                            .contains("Content-Disposition: form-data; name=\"greeting\"")
+                            .contains("Привет мир")
+                            .contains("Кириллица в файле");
+                })
+                .expectComplete()
+                .verify();
+    }
 }
