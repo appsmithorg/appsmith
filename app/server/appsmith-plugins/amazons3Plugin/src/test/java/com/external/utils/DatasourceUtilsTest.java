@@ -1,17 +1,21 @@
 package com.external.utils;
 
+import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginException;
 import com.appsmith.external.models.DBAuth;
 import com.appsmith.external.models.DatasourceConfiguration;
 import com.appsmith.external.models.Endpoint;
 import com.appsmith.external.models.Property;
+import com.external.plugins.exceptions.S3ErrorMessages;
 import com.external.utils.DatasourceUtils.S3ConnectionSettings;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class DatasourceUtilsTest {
 
@@ -69,6 +73,51 @@ class DatasourceUtilsTest {
         // Then
         assertThat(settings.endpoint()).hasToString(expectedEndpoint);
         assertThat(settings.pathStyleAccess()).isEqualTo(expectedPathStyle);
+    }
+
+    @ParameterizedTest(name = "{0} -> region={1}, endpoint={2}")
+    @CsvSource({
+        "fra1.digitaloceanspaces.com, fra1, https://fra1.digitaloceanspaces.com",
+        "https://nyc3.digitaloceanspaces.com/, nyc3, https://nyc3.digitaloceanspaces.com",
+        "http://sfo3.digitaloceanspaces.com, sfo3, http://sfo3.digitaloceanspaces.com",
+        "my-space.nyc3.digitaloceanspaces.com, nyc3, https://nyc3.digitaloceanspaces.com",
+        "https://appsmithmedia.sfo3.digitaloceanspaces.com/, sfo3, https://sfo3.digitaloceanspaces.com",
+        "http://my-space.fra1.digitaloceanspaces.com, fra1, http://fra1.digitaloceanspaces.com",
+        "https://appsmithmedia.sfo3.cdn.digitaloceanspaces.com, sfo3, https://sfo3.digitaloceanspaces.com",
+        "https://cdn.nyc3.digitaloceanspaces.com/, nyc3, https://nyc3.digitaloceanspaces.com"
+    })
+    void should_extractRegionAndNormalizeServiceEndpoint_when_digitalOceanSpacesEndpointIsValid(
+            String endpoint, String expectedRegion, String expectedServiceEndpoint) throws AppsmithPluginException {
+        // Given
+        DatasourceConfiguration configuration = datasourceConfiguration("digital-ocean-spaces", endpoint);
+
+        // When
+        S3ConnectionSettings settings = DatasourceUtils.getS3ConnectionSettings(configuration);
+
+        // Then
+        assertThat(settings.region().id()).isEqualTo(expectedRegion);
+        assertThat(settings.endpoint()).hasToString(expectedServiceEndpoint);
+        assertThat(settings.pathStyleAccess()).isFalse();
+    }
+
+    @ParameterizedTest(name = "invalid endpoint: {0}")
+    @ValueSource(
+            strings = {
+                "digitaloceanspaces.com",
+                "appsmith..sfo3.digitaloceanspaces.com",
+                "a.b.nyc3.digitaloceanspaces.com",
+                "https://nyc3.digitaloceanspaces.com/my-bucket",
+                "ftp://nyc3.digitaloceanspaces.com",
+                "https://nyc3.example.com"
+            })
+    void should_rejectEndpoint_when_digitalOceanSpacesEndpointIsInvalid(String endpoint) {
+        // Given
+        DatasourceConfiguration configuration = datasourceConfiguration("digital-ocean-spaces", endpoint);
+
+        // When / Then
+        assertThatThrownBy(() -> DatasourceUtils.getS3ConnectionSettings(configuration))
+                .isInstanceOf(AppsmithPluginException.class)
+                .hasMessage(S3ErrorMessages.INCORRECT_S3_ENDPOINT_URL_ERROR_MSG);
     }
 
     private static DatasourceConfiguration datasourceConfiguration(String provider, String endpoint) {
