@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
+import { destroyRedisClient, redactUrlCredentials } from "../startup.js";
 
 // Cross-pod delivery of JSON-RPC RESPONSES. During a destructive confirm the server sends the client an
 // elicitation request and awaits the answer; that answer arrives as a separate HTTP POST which, behind a
@@ -91,6 +92,8 @@ export interface RelaySubscriber {
     listener: (message: string, channel: string) => void,
   ): Promise<unknown>;
   close(): Promise<unknown>;
+  // Drops the socket and queued commands at once. Optional so test fakes need not provide it.
+  destroy?(): void;
   // node-redis emits `error` for runtime socket failures and reconnects on its own; an unhandled `error` event
   // would instead throw and take the whole process down.
   on?(event: "error", listener: (error: Error) => void): unknown;
@@ -119,6 +122,9 @@ export function relayChannel(podId: string): string {
 
 export class RedisSessionRelay implements McpSessionRelay {
   private subscriber: RelaySubscriber | undefined;
+  // The subscriber that connect() is still opening. See connect().
+  private pendingSubscriber: RelaySubscriber | undefined;
+  private lastSubscriberError: string | undefined;
   private onForwarded: ((payload: RelayedPayload) => void) | undefined;
 
   constructor(
@@ -177,26 +183,57 @@ export class RedisSessionRelay implements McpSessionRelay {
 
     const subscriber = this.redis.duplicate();
 
+    // Visible to close() and abandon() while connect() is still waiting. Startup gives up on a connect() that takes
+    // too long and calls abandon() before it retries. Without this, the abandoned subscriber would keep reconnecting
+    // and logging forever, and each failed attempt would add another one.
+    this.pendingSubscriber = subscriber;
+
+    // Until SUBSCRIBE succeeds, node-redis reports each internal reconnect here, several times a second. Keep only
+    // the latest error for the startup timeout message (see lastError()). Log errors once subscribed.
+    let subscribed = false;
+
     subscriber.on?.("error", (error) => {
-      this.logSink(
-        `Appsmith MCP session relay subscriber error: ${error.message}\n`,
-      );
+      this.lastSubscriberError = redactUrlCredentials(error.message);
+
+      if (subscribed) {
+        this.logSink(
+          `Appsmith MCP session relay subscriber error: ${this.lastSubscriberError}\n`,
+        );
+      }
     });
-    await subscriber.connect();
 
     try {
+      await subscriber.connect();
       await subscriber.subscribe(relayChannel(this.podId), (raw) => {
         const payload = parseRelayedPayload(raw);
 
         if (payload) this.onForwarded?.(payload);
       });
+
+      // close() or abandon() ran while this connect() was waiting.
+      if (this.pendingSubscriber !== subscriber) {
+        throw new Error("session relay closed while connecting");
+      }
+
+      subscribed = true;
     } catch (error) {
-      // Don't leak the connection behind a failed probe; the caller exits the process anyway.
-      await subscriber.close().catch(() => {});
+      // Don't leak the connection behind a failed probe. Startup retries, so it would otherwise stay open. destroy(),
+      // not close(): close() waits for queued commands, which a server that never answers never runs.
+      await destroyRedisClient(subscriber);
       throw error;
+    } finally {
+      if (this.pendingSubscriber === subscriber) {
+        this.pendingSubscriber = undefined;
+      }
     }
 
     this.subscriber = subscriber;
+  }
+
+  // The subscriber's most recent connection error, with URL credentials removed. Startup adds it to the timeout
+  // message, because connect() itself does not reject while node-redis keeps retrying.
+  lastError(): string | undefined {
+    return this.lastSubscriberError;
   }
 
   async start(onForwarded: (payload: RelayedPayload) => void): Promise<void> {
@@ -208,10 +245,29 @@ export class RedisSessionRelay implements McpSessionRelay {
 
   async close(): Promise<void> {
     const subscriber = this.subscriber;
+    const pending = this.pendingSubscriber;
 
     this.subscriber = undefined;
+    this.pendingSubscriber = undefined;
     this.onForwarded = undefined;
-    await subscriber?.close().catch(() => {});
+    // A pending subscriber is destroyed, not closed: it may never have reached the server. See destroyRedisClient.
+    await Promise.allSettled([
+      subscriber?.close().catch(() => {}),
+      pending && destroyRedisClient(pending),
+    ]);
+  }
+
+  // Cleanup after a failed startup attempt. Unlike close(), it does not wait for Redis to answer queued commands.
+  async abandon(): Promise<void> {
+    const clients = [this.subscriber, this.pendingSubscriber];
+
+    this.subscriber = undefined;
+    this.pendingSubscriber = undefined;
+    this.onForwarded = undefined;
+
+    await Promise.all(
+      clients.map(async (client) => client && destroyRedisClient(client)),
+    );
   }
 
   // "<tag>#<id>". The separator never occurs in the hex tag, and JSON-RPC ids may be strings.

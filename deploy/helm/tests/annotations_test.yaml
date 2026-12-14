@@ -1,12 +1,12 @@
 templates:
   - deployment.yaml
 tests:
-  - name: no annotations on StatefulSet when none are set
+  - it: no annotations on StatefulSet when none are set
     asserts:
       - isNull:
           path: metadata.annotations
 
-  - name: annotations should be set on StatefulSet
+  - it: annotations should be set on StatefulSet
     set:
       annotations:
         reloader.stakater.com/auto: "true"
@@ -19,7 +19,7 @@ tests:
           content:
             reloader.stakater.com/auto: "true"
 
-  - name: annotations should be set on Deployment
+  - it: annotations should be set on Deployment
     set:
       workload:
         kind: Deployment
@@ -34,7 +34,7 @@ tests:
           content:
             reloader.stakater.com/auto: "true"
 
-  - name: commonAnnotations should be set on StatefulSet
+  - it: commonAnnotations should be set on StatefulSet
     set:
       commonAnnotations:
         example.com/team: platform
@@ -44,7 +44,7 @@ tests:
           content:
             example.com/team: platform
 
-  - name: annotations and commonAnnotations should merge
+  - it: annotations and commonAnnotations should merge
     set:
       annotations:
         reloader.stakater.com/auto: "true"
@@ -57,7 +57,7 @@ tests:
             reloader.stakater.com/auto: "true"
             example.com/team: platform
 
-  - name: multiple annotations should all be set
+  - it: multiple annotations should all be set
     set:
       annotations:
         reloader.stakater.com/auto: "true"

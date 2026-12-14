@@ -3,7 +3,7 @@ suite: health probes
 templates:
   - deployment.yaml
 tests:
-  - name: default probes tolerate in-app server restarts
+  - it: default probes tolerate in-app server restarts
     asserts:
       - equal:
           path: spec.template.spec.containers[0].startupProbe
@@ -35,7 +35,7 @@ tests:
 
   # `helm upgrade --reuse-values` from a chart without `probes` in values.yaml renders
   # without these values, so the template fallbacks must match the values.yaml defaults.
-  - name: template fallbacks match the values.yaml defaults when probes is unset
+  - it: template fallbacks match the values.yaml defaults when probes is unset
     set:
       probes: null
     asserts:
@@ -49,7 +49,7 @@ tests:
           path: spec.template.spec.containers[0].readinessProbe
           value: *defaultReadinessProbe
 
-  - name: a partial override changes only the keys it sets
+  - it: a partial override changes only the keys it sets
     set:
       probes:
         livenessProbe:
@@ -69,7 +69,7 @@ tests:
           path: spec.template.spec.containers[0].readinessProbe.timeoutSeconds
           value: 5
 
-  - name: rejects a probe timeoutSeconds below 1
+  - it: rejects a probe timeoutSeconds below 1
     set:
       probes:
         readinessProbe:
@@ -79,7 +79,7 @@ tests:
 
   # Chart 3.9.1 rendered quoted numbers from probes overrides as integers.
   # Upgrades that keep those values must still pass the schema.
-  - name: accepts a quoted positive number from an older override
+  - it: accepts a quoted positive number from an older override
     set:
       probes:
         livenessProbe:
@@ -93,7 +93,7 @@ tests:
           path: spec.template.spec.containers[0].livenessProbe.failureThreshold
           value: 3
 
-  - name: rejects a quoted probe number that is not a positive integer
+  - it: rejects a quoted probe number that is not a positive integer
     set:
       probes:
         startupProbe:
@@ -101,7 +101,7 @@ tests:
     asserts:
       - failedTemplate: {}
 
-  - name: rejects a probe number that is not numeric
+  - it: rejects a probe number that is not numeric
     set:
       probes:
         startupProbe:

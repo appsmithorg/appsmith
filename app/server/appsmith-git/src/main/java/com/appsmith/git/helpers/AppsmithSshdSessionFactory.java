@@ -8,11 +8,15 @@ import org.bouncycastle.jcajce.spec.OpenSSHPrivateKeySpec;
 import org.bouncycastle.jcajce.spec.OpenSSHPublicKeySpec;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.util.io.pem.PemReader;
+import org.eclipse.jgit.errors.TransportException;
 import org.eclipse.jgit.transport.CredentialsProvider;
+import org.eclipse.jgit.transport.URIish;
 import org.eclipse.jgit.transport.sshd.DefaultProxyDataFactory;
 import org.eclipse.jgit.transport.sshd.ProxyDataFactory;
 import org.eclipse.jgit.transport.sshd.ServerKeyDatabase;
+import org.eclipse.jgit.transport.sshd.SshdSession;
 import org.eclipse.jgit.transport.sshd.SshdSessionFactory;
+import org.eclipse.jgit.util.FS;
 
 import java.io.File;
 import java.io.IOException;
@@ -137,6 +141,16 @@ public class AppsmithSshdSessionFactory extends SshdSessionFactory {
     }
 
     // ==================== Overridden Methods ====================
+
+    @Override
+    public SshdSession getSession(URIish uri, CredentialsProvider credentialsProvider, FS fs, int timeout)
+            throws TransportException {
+        // Redirect at connection time so cached origins and app metadata need no migration.
+        if ("bitbucket.org".equalsIgnoreCase(uri.getHost())) {
+            uri = uri.setHost("ssh.bitbucket.org");
+        }
+        return super.getSession(uri, credentialsProvider, fs, timeout);
+    }
 
     @Override
     protected ServerKeyDatabase getServerKeyDatabase(File homeDir, File sshDir) {

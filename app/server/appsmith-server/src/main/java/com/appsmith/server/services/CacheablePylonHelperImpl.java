@@ -4,6 +4,7 @@ import com.appsmith.server.configurations.CloudServicesConfig;
 import com.appsmith.server.services.ce.CacheablePylonHelperCEImpl;
 import com.appsmith.server.solutions.ReleaseNotesService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.ReactiveRedisOperations;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -12,7 +13,8 @@ public class CacheablePylonHelperImpl extends CacheablePylonHelperCEImpl impleme
     public CacheablePylonHelperImpl(
             ConfigService configService,
             CloudServicesConfig cloudServicesConfig,
-            ReleaseNotesService releaseNotesService) {
-        super(configService, cloudServicesConfig, releaseNotesService);
+            ReleaseNotesService releaseNotesService,
+            ReactiveRedisOperations<String, String> redisOperations) {
+        super(configService, cloudServicesConfig, releaseNotesService, redisOperations);
     }
 }

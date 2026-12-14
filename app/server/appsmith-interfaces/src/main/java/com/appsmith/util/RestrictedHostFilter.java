@@ -42,10 +42,19 @@ import java.util.Set;
  *     every address through {@link #resolveAllIfAllowed(String)}, installed as the AWS SDK
  *     Apache HTTP client's DNS resolver. The operator's configured proxy host is resolved
  *     without the check.</li>
+ *     <li>The Mongo datasource plugin: a create-time check of every host named by the endpoints
+ *     or the connection string, and of every host the driver reads from the connection string,
+ *     through {@link #assertHostAllowed(String)}, and a connect-time check of every server
+ *     address through {@link #resolveAllIfAllowed(String)}, installed as the driver's
+ *     {@code InetAddressResolver}. Both checks use the typed variants for
+ *     {@link PlatformDatastore#MONGODB}, which also refuse the hosts of the platform's own
+ *     MongoDB from {@link PlatformDatastoreHosts}. The plugin skips these checks when
+ *     {@code APPSMITH_DISABLE_SSRF_FILTER} or {@code APPSMITH_DISABLE_MONGODB_SSRF_FILTER} is
+ *     {@code true}.</li>
  * </ul>
  *
  * <p>Not applied to the JDBC plugins (Postgres, MySQL, MSSQL, Oracle, Redshift, Snowflake,
- * Databricks), Mongo, or ArangoDB. Several of those support SSH tunneling, where the
+ * Databricks) or ArangoDB. Several of those support SSH tunneling, where the
  * user-entered host is resolved on the SSH server rather than in the Java process — a
  * literal/IP check here would false-positive any datasource tunneling to loopback or an
  * RFC1918 address on the far side of the tunnel. Closing those gaps needs per-plugin design,
@@ -195,6 +204,15 @@ public final class RestrictedHostFilter {
     private static boolean computeSsrfFilterDisabled() {
         return "true".equalsIgnoreCase(System.getenv("APPSMITH_DISABLE_SSRF_FILTER"))
                 || "true".equalsIgnoreCase(System.getProperty("appsmith.test.bypass.ssrf"));
+    }
+
+    /**
+     * True when the restricted host policy is off for every plugin: {@code APPSMITH_DISABLE_SSRF_FILTER}
+     * was {@code true} at startup, or a test turned the policy off. A plugin that refuses a destination
+     * without one of this class's checks consults this, so the switch also lifts that refusal.
+     */
+    public static boolean isSsrfFilterDisabled() {
+        return ssrfFilterDisabled;
     }
 
     /** Visible for testing only. Pairs with the {@code APPSMITH_DISABLE_SSRF_FILTER} env var. */
@@ -464,6 +482,53 @@ public final class RestrictedHostFilter {
     }
 
     /**
+     * Create-time check for a datasource plugin that connects to the given type of datastore:
+     * {@link #assertHostAllowed(String)}, and a refusal of the hosts the platform runs for itself
+     * for that type (see {@link PlatformDatastoreHosts}). Resolves DNS, so call it from a path
+     * that tolerates blocking I/O.
+     *
+     * @throws AppsmithPluginException with {@link #HOST_NOT_ALLOWED} when the host is blocked
+     */
+    public static void assertHostAllowed(String host, PlatformDatastore datastore) throws AppsmithPluginException {
+        assertHostAllowed(host);
+        if (!isPlatformDatastoreHost(host, datastore)) {
+            return;
+        }
+        log.warn(
+                "Blocked a datasource pointed at the platform's own {} host '{}' — restricted-host policy.",
+                datastore,
+                host);
+        throw new AppsmithPluginException(AppsmithPluginError.PLUGIN_DATASOURCE_ARGUMENT_ERROR, HOST_NOT_ALLOWED);
+    }
+
+    /**
+     * Returns {@code true} if {@code host} is a host of the platform's own datastore of the given
+     * type: the canonical host or address literal is registered, or DNS resolves it to an address
+     * that a registered host resolves to. The registered hosts are resolved again for this check,
+     * so the comparison uses their current addresses together with the ones the platform's own
+     * client recorded. Honors the
+     * {@code APPSMITH_DISABLE_SSRF_FILTER} kill-switch and the test allowlist. An unresolvable
+     * host that is not registered by name returns {@code false}, as in
+     * {@link #isHostBlocked(String)}. Resolves DNS.
+     */
+    public static boolean isPlatformDatastoreHost(String host, PlatformDatastore datastore) {
+        if (!StringUtils.hasText(host) || ssrfFilterDisabled || isExplicitlyAllowedForTesting(host)) {
+            return false;
+        }
+        if (PlatformDatastoreHosts.namesHost(datastore, normalizeHostForComparisonQuietly(host))) {
+            return true;
+        }
+        final InetAddress[] userAddresses;
+        try {
+            userAddresses = InetAddress.getAllByName(host);
+        } catch (UnknownHostException e) {
+            return false;
+        }
+        PlatformDatastoreHosts.refreshAddresses(datastore);
+        return PlatformDatastoreHosts.matchesAnyAddress(datastore, userAddresses);
+    }
+
+    /**
      * Returns {@code true} if {@code host} is definitively in the disallowed set: either the
      * literal/canonical host string is on the static denylist, the literal is a non-routable
      * address class (loopback, any-local, link-local, multicast, IPv6 ULA), the host matches
@@ -635,9 +700,9 @@ public final class RestrictedHostFilter {
     }
 
     /**
-     * Connection-time DNS resolution for HTTP clients that take a resolver, such as the Apache
-     * HTTP client of the AWS SDK. Resolves {@code host} once and returns every address it
-     * resolves to, so the client can still fail over between them, when the policy of
+     * Connection-time DNS resolution for clients that take a resolver, such as the Apache HTTP
+     * client of the AWS SDK and the Mongo driver. Resolves {@code host} once and returns every
+     * address it resolves to, so the client can still fail over between them, when the policy of
      * {@link #firstAllowedResolvedAddress(String, InetAddress[])} allows the host and all of its
      * addresses. Honors the {@code APPSMITH_DISABLE_SSRF_FILTER} kill-switch and the test
      * allowlist the same way.
@@ -649,6 +714,33 @@ public final class RestrictedHostFilter {
         final InetAddress[] resolvedAddresses = InetAddress.getAllByName(host);
         if (firstAllowedResolvedAddress(host, resolvedAddresses).isEmpty()) {
             log.warn("Refused a connection to disallowed host '{}' at connect time — restricted-host policy.", host);
+            throw new UnknownHostException(HOST_NOT_ALLOWED);
+        }
+        return resolvedAddresses;
+    }
+
+    /**
+     * Connection-time resolution for a client that connects to the given type of datastore:
+     * {@link #resolveAllIfAllowed(String)}, and a refusal of the hosts and addresses the platform
+     * runs for itself for that type (see {@link PlatformDatastoreHosts}). The extra check reads
+     * cached names and addresses and does no DNS of its own. Honors the
+     * {@code APPSMITH_DISABLE_SSRF_FILTER} kill-switch and the test allowlist the same way.
+     *
+     * @throws UnknownHostException when the host does not resolve, or with
+     *     {@link #HOST_NOT_ALLOWED} when the policy blocks the host or any of its addresses
+     */
+    public static InetAddress[] resolveAllIfAllowed(String host, PlatformDatastore datastore)
+            throws UnknownHostException {
+        final InetAddress[] resolvedAddresses = resolveAllIfAllowed(host);
+        if (ssrfFilterDisabled || isExplicitlyAllowedForTesting(host)) {
+            return resolvedAddresses;
+        }
+        if (PlatformDatastoreHosts.matchesHost(datastore, normalizeHostForComparisonQuietly(host))
+                || PlatformDatastoreHosts.matchesAnyAddress(datastore, resolvedAddresses)) {
+            log.warn(
+                    "Refused a connection to the platform's own {} host '{}' at connect time — restricted-host policy.",
+                    datastore,
+                    host);
             throw new UnknownHostException(HOST_NOT_ALLOWED);
         }
         return resolvedAddresses;
@@ -812,7 +904,7 @@ public final class RestrictedHostFilter {
         return isValidIpAddress(normalizedHost) ? normalizeIpAddress(normalizedHost) : normalizedHost;
     }
 
-    private static String normalizeHostForComparisonQuietly(String host) {
+    static String normalizeHostForComparisonQuietly(String host) {
         try {
             return normalizeHostForComparison(host);
         } catch (UnknownHostException e) {

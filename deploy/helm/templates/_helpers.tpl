@@ -156,40 +156,45 @@ Job that bootstraps the MongoDB user password Secret.
 {{/*
 Init container image used to wait for the MongoDBCommunity replica set.
 
-Follows the same registry the upstream operator uses for MongoDBCommunity pods.
-The intent is that users with a private registry or pull-through proxy only
-configure the image source in one place (mongodbOperator.mongodb.repo) and the
-init container picks up the same path automatically.
+The init container uses the same image that the MongoDB operator gives the
+mongod container, so a private registry is configured once, in the operator
+values.
 
 Resolution order:
-  1. .Values.initContainer.mongodb.image — full override from the user.
-  2. Otherwise construct "<repo>/mongodb-community-server:<version>-ubi8", where:
-       - <repo> follows .Values.mongodbOperator.mongodb.repo when set (either by
-         the subchart defaults when mongodbOperator.enabled=true, or by explicit
-         user override when the subchart is disabled).
-       - Falls back to "quay.io/mongodb" when unset (matches the subchart's
-         current default in v1.8.0).
-  The image name ("mongodb-community-server") and suffix ("-ubi8") are pinned
-  because the operator hardcodes those for MongoDBCommunity resources regardless
-  of the chart's other mongodb.* values.
-
-  An existing "-ubi8" suffix on mongodbCommunity.version is trimmed before the
-  suffix is re-appended, so the append is idempotent. The suffix is defined once
-  ($suffix) and used for both the trim and the append, so they can't drift if it
-  ever needs to change. This lets private-registry
-  users (whose mirror only carries "-ubi8" tags, and whose operator consumes the
-  CR spec.version verbatim) set mongodbCommunity.version: "8.0.20-ubi8" once and
-  drive both the CR and this init image from that single value — no separate
-  initContainer.mongodb.image override needed.
+  1. .Values.initContainer.mongodb.image: full override from the user.
+  2. mongodbOperator.community.mongodb.repo is set: build the reference the way
+     the operator builds the mongod image (getMongoDBImage in
+     mongodb-kubernetes). The bundled operator subchart always sets this value.
+       - <repo>: mongodbOperator.community.mongodb.repo, trailing slashes removed.
+       - <name>: mongodbOperator.community.mongodb.name, default
+         "mongodb-community-server".
+       - <type>: mongodbOperator.community.mongodb.imageType, default "ubi8".
+     For the official repos (docker.io/mongodb, quay.io/mongodb) the result is
+     "<repo>/<name>:<version>-<type>". For any other repo the result is
+     "<repo>/<name>:<version>", with mongodbCommunity.version used verbatim.
+  3. Otherwise (operator managed outside this chart):
+     "<repo>/mongodb-community-server:<version>-ubi8", where <repo> is
+     mongodbOperator.mongodb.repo or "quay.io/mongodb", and a trailing "-ubi8"
+     on mongodbCommunity.version is removed before the suffix is added.
 */}}
 {{- define "appsmith.mongoInitContainerImage" -}}
+{{- $op := .Values.mongodbOperator | default dict -}}
+{{- $community := ($op.community | default dict).mongodb | default dict -}}
+{{- $ver := .Values.mongodbCommunity.version | toString -}}
 {{- if ((.Values.initContainer).mongodb).image -}}
 {{- .Values.initContainer.mongodb.image -}}
+{{- else if $community.repo -}}
+{{- $repo := regexReplaceAll "/+$" $community.repo "" -}}
+{{- $name := $community.name | default "mongodb-community-server" -}}
+{{- $type := $community.imageType | default "ubi8" -}}
+{{- if has $repo (list "docker.io/mongodb" "quay.io/mongodb") -}}
+{{- printf "%s/%s:%s-%s" $repo $name $ver $type -}}
 {{- else -}}
-{{- $repo := ((.Values.mongodbOperator).mongodb).repo | default "quay.io/mongodb" -}}
-{{- $suffix := "-ubi8" -}}
-{{- $ver := .Values.mongodbCommunity.version | toString | trimSuffix $suffix -}}
-{{- printf "%s/mongodb-community-server:%s%s" $repo $ver $suffix -}}
+{{- printf "%s/%s:%s" $repo $name $ver -}}
+{{- end -}}
+{{- else -}}
+{{- $repo := ($op.mongodb | default dict).repo | default "quay.io/mongodb" -}}
+{{- printf "%s/mongodb-community-server:%s-ubi8" $repo ($ver | trimSuffix "-ubi8") -}}
 {{- end -}}
 {{- end -}}
 

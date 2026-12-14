@@ -3,7 +3,7 @@ templates:
   - persistentVolumeClaim.yaml
 tests:
   # Test PersistentVolume creation
-  - name: PV and PVC should be created when persistence enabled, no existing claim, and autoscaling enabled
+  - it: PV and PVC should be created when persistence enabled, no existing claim, and autoscaling enabled
     set:
       persistence:
         enabled: true
@@ -19,7 +19,7 @@ tests:
           of: PersistentVolume
         template: persistentVolume.yaml
 
-  - name: PVC should NOT be created when persistence is disabled
+  - it: PVC should NOT be created when persistence is disabled
     set:
       persistence:
         enabled: false
@@ -31,7 +31,7 @@ tests:
       - hasDocuments:
           count: 0
 
-  - name: PV and PVC should not be created when using existing claim
+  - it: PV and PVC should not be created when using existing claim
     set:
       persistence:
         enabled: true
@@ -43,7 +43,7 @@ tests:
       - hasDocuments:
           count: 0
 
-  - name: PV and PVC should be created when setting workload kind to Deployment
+  - it: PV and PVC should be created when setting workload kind to Deployment
     set:
       workload:
         kind: Deployment
@@ -55,10 +55,66 @@ tests:
           of: PersistentVolume
         template: persistentVolume.yaml
 
-  - name: PV and PVC should not be created when autoscaling is disabled and workload kind not set
+  - it: PV and PVC should not be created when autoscaling is disabled and workload kind not set
     set:
       autoscaling:
         enabled: false
     asserts:
       - hasDocuments:
           count: 0
+
+  # Local storage: persistence.localCluster is the list of node hostnames
+  # that the PV's nodeAffinity matches.
+  - it: PV nodeAffinity should list the localCluster node hostnames when localStorage is enabled
+    template: persistentVolume.yaml
+    set:
+      autoscaling:
+        enabled: true
+      persistence:
+        localStorage: true
+        localCluster:
+          - node-a
+          - node-b
+    asserts:
+      - equal:
+          path: spec.nodeAffinity.required.nodeSelectorTerms[0].matchExpressions[0].values
+          value:
+            - node-a
+            - node-b
+
+  # Values files written against the previous default carry `localCluster: {}`.
+  - it: should accept an empty map for persistence.localCluster
+    template: persistentVolume.yaml
+    set:
+      autoscaling:
+        enabled: true
+      persistence:
+        localCluster: {}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: should reject a map for persistence.localCluster
+    template: persistentVolume.yaml
+    set:
+      autoscaling:
+        enabled: true
+      persistence:
+        localStorage: true
+        localCluster:
+          hostname: node-a
+    asserts:
+      - failedTemplate:
+          errorPattern: "/persistence/localCluster"
+
+  - it: should reject non-string entries in persistence.localCluster
+    template: persistentVolume.yaml
+    set:
+      autoscaling:
+        enabled: true
+      persistence:
+        localStorage: true
+        localCluster:
+          - 42
+    asserts:
+      - failedTemplate:
+          errorPattern: "/persistence/localCluster/0"

@@ -240,14 +240,17 @@ public class RestAPIActivateUtils {
     public WebClient getWebClient(
             WebClient.Builder webClientBuilder,
             APIConnection apiConnection,
+            DatasourceOriginPolicy originPolicy,
+            DatasourceConfiguration datasourceConfiguration,
+            ActionConfiguration actionConfiguration,
             String reqContentType,
             ExchangeStrategies EXCHANGE_STRATEGIES,
             RequestCaptureFilter requestCaptureFilter) {
         // Right before building the webclient object, we populate it with whatever mutation the APIConnection object
-        // demands
-        if (apiConnection != null) {
-            webClientBuilder.filter(apiConnection);
-        }
+        // demands. The filter applies that mutation, the datasource headers and the signature only to a request
+        // that goes to the origin of the datasource URL.
+        webClientBuilder.filter(
+                new DatasourceOriginFilter(originPolicy, apiConnection, datasourceConfiguration, actionConfiguration));
 
         if (MediaType.MULTIPART_FORM_DATA_VALUE.equals(reqContentType)) {
             webClientBuilder.filter(new BufferingFilter());

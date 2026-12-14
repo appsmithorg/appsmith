@@ -69,6 +69,10 @@ export const LOGIN_PAGE_SUBTITLE = () => `Sign in to your account`;
 
 export const LOGIN_PAGE_LOGIN_BUTTON_TEXT = () => `Sign in`;
 export const LOGIN_PAGE_FORGOT_PASSWORD_TEXT = () => `Forgot password`;
+export const LOGIN_PAGE_ACCOUNT_ACTIVATION_NOTE = () =>
+  `Your account is not active yet. Sign in with single sign-on if your team uses it, or use "Forgot password" to set a password.`;
+export const LOGIN_PAGE_ACCOUNT_ACTIVATION_SSO_NOTE = () =>
+  `Your account is not active yet. Sign in with single sign-on to activate it.`;
 export const LOGIN_PAGE_REMEMBER_ME_LABEL = () => `Remember`;
 export const LOGIN_PAGE_SIGN_UP_LINK_TEXT = () => `Sign up`;
 export const SIGNUP_PAGE_TITLE = () => `Create your account`;
@@ -124,6 +128,10 @@ export const FORGOT_PASSWORD_PAGE_SUB_TITLE = () =>
 export const FORGOT_PASSWORD_PAGE_SUBTITLE = () =>
   `We will send a reset link to the email below`;
 export const FORGOT_PASSWORD_PAGE_SUBMIT_BUTTON_TEXT = () => `Send reset link`;
+export const FORGOT_PASSWORD_NO_EMAIL_SERVICE = () =>
+  `Email is not set up on this instance, so a reset link cannot be sent. Ask your administrator to reset your password.`;
+export const FORGOT_PASSWORD_CONFIGURE_EMAIL_LINK = () =>
+  `Configure email service`;
 export const FORGOT_PASSWORD_SUCCESS_TEXT = (email: string) =>
   `A password reset link has been sent to your email address ${email} registered with Appsmith.`;
 
@@ -192,6 +200,12 @@ export const INVITE_USER_SUBMIT_SUCCESS = (
 ) => `The user has been invited successfully`;
 export const INVITE_USERS_VALIDATION_EMAILS_EMPTY = () =>
   `Please enter the user emails`;
+export const INVITE_USERS_NO_EMAIL_GENERATE_LINK = () =>
+  `No email was sent, because email is not set up on this instance. To let a new user sign in, generate an activation link for them in Account recovery.`;
+export const INVITE_USERS_NO_EMAIL_OPEN_ACCOUNT_RECOVERY = () =>
+  `Open Account recovery`;
+export const INVITE_USERS_NO_EMAIL_ASK_ADMIN = () =>
+  `No email was sent, because email is not set up on this instance. Ask an instance administrator to generate an activation link for each new user.`;
 export const INVITE_USER_RAMP_TEXT = () =>
   "Users will have access to all applications in the workspace. For application-level access, try out our ";
 export const CUSTOM_ROLES_RAMP_TEXT = () =>
@@ -3019,3 +3033,151 @@ export const MULTI_ORG_FOOTER_CREATE_ORG_RIGHT_TEXT = () =>
   "Create an organization";
 
 export const PENDING_INVITATIONS = () => "Pending invitations";
+
+export const SUPPORT_DIAGNOSTICS = {
+  title: () => "Support",
+  subText: () =>
+    "Review the details collected about this instance, then download a ZIP to attach to a support ticket. Nothing is sent to Appsmith automatically.",
+  sectionTitles: {
+    INSTANCE: () => "Instance and runtime",
+    DEPLOYMENT: () => "Deployment and infrastructure",
+    FEATURE_FLAGS: () => "Feature flags and entitlements",
+    APPLICATIONS: () => "Applications and pages",
+    DATASOURCES: () => "Datasources and integrations",
+    WORKFLOWS: () => "Workflows and automation",
+    IDENTITY: () => "Identity, access and governance",
+    AI_MCP: () => "AI and MCP",
+    HEALTH: () => "Platform health",
+  },
+  include: (title: string) => `Include ${title} in ZIP`,
+  includeShort: () => "Include in ZIP",
+  selectAll: () => "Select all",
+  clearAll: () => "Clear all",
+  excludedHelp: () =>
+    "Sections you leave out still show on this page but are not added to the ZIP.",
+  statusTags: {
+    waiting: () => "Waiting",
+    collecting: () => "Collecting…",
+    collected: () => "Collected",
+    notSupported: () => "Not available",
+    notLicensed: () => "Not in plan",
+    unknown: () => "Unknown",
+    failed: () => "Failed",
+    timedOut: () => "Timed out",
+    busy: () => "Busy",
+  },
+  refresh: () => "Refresh",
+  retry: () => "Retry",
+  refreshSection: (title: string) => `Refresh ${title}`,
+  retrySection: (title: string) => `Retry ${title}`,
+  busy: () => "Another collection is running. Try again in a moment.",
+  failed: () => "This section could not be collected.",
+  timeout: () => "Collection took longer than 10 seconds.",
+  unknown: () => "Appsmith could not determine this section.",
+  licenseUnknown: () =>
+    "Appsmith could not check your license for this section.",
+  notSupported: () => "Not available in this edition.",
+  notLicensed: () => "Not included in your plan.",
+  failedExport: () =>
+    "If included, the ZIP records only that this section could not be collected.",
+  progress: (done: number, total: number) =>
+    `Collected ${done} of ${total} sections.`,
+  progressDone: () => "All sections collected.",
+  progressFinished: () => "Collection finished.",
+  progressFailed: (count: number) =>
+    count === 1
+      ? "1 section could not be collected."
+      : `${count} sections could not be collected.`,
+  password: () => "Password (optional)",
+  passwordHelp: () =>
+    "12 to 128 characters. The password stays in this browser. Send it to support separately from the ZIP, and use a random password.",
+  passwordInvalid: () =>
+    "Use 12 to 128 characters, or leave the password empty.",
+  showPassword: () => "Show password",
+  hidePassword: () => "Hide password",
+  aesNote: () => "Password-protected ZIPs need 7-Zip, Keka, or WinZip to open.",
+  aesWarning: () =>
+    "The built-in Windows and macOS archive tools cannot open this ZIP.",
+  download: (count: number) => {
+    if (count === 0) return "Download ZIP";
+
+    return count === 1
+      ? "Download ZIP (1 section)"
+      : `Download ZIP (${count} sections)`;
+  },
+  noneSelected: () => "Include at least one section in the ZIP.",
+  waitForCollection: () =>
+    "Wait for the included sections to finish collecting.",
+  tooLarge: () =>
+    "The report is larger than 1 MB. Leave out some sections and try again.",
+  zipFailed: () => "The ZIP could not be created. Try again.",
+  saved: (fileName: string) =>
+    `Saved ${fileName}. Attach it to your support ticket.`,
+  savedEncrypted: (fileName: string) =>
+    `Saved ${fileName}. Attach it to your support ticket, and send the password to support another way.`,
+  auditFailed: () =>
+    "The ZIP was saved, but this download could not be recorded.",
+  listFailed: () => "Could not load the diagnostics.",
+  forbidden: () => "Only instance administrators can use this page.",
+  loading: () => "Loading diagnostics",
+};
+
+export const ACCOUNT_RECOVERY = {
+  title: () => "Account recovery",
+  subText: () =>
+    "Generate a one-time link for a person who cannot sign in. Use it when a person forgot their password, or was invited and never activated their account, and email is not available or not working.",
+  passwordNote: () => "You need your own current password to generate a link.",
+  openModal: () => "Generate link",
+  rowAction: () => "Generate recovery link",
+  modalTitle: () => "Generate recovery link",
+  explanation: () =>
+    "The link works once and lasts 15 minutes. It replaces any earlier link for this account. Anyone who has the link can set the password for this account. For an invited account that was never activated, the link activates the account.",
+  emailLabel: () => "Account email",
+  passwordLabel: () => "Your current password",
+  passwordHelp: () =>
+    "Enter the password you sign in with, not this account's password. It confirms that you are making this request. A wrong password uses one of your 5 sign-in attempts in 24 hours.",
+  selfWarning: () =>
+    "This is your own account. Using the link signs you out everywhere.",
+  generate: () => "Generate link",
+  cancel: () => "Cancel",
+  done: () => "Done",
+  generateAnother: () => "Generate a new link",
+  resultRecovery: (email: string) =>
+    `This recovery link lets ${email} set a new password.`,
+  resultActivation: (email: string) =>
+    `This activation link lets ${email} set a password and activate their account.`,
+  recoveryLinkLabel: () => "Recovery link",
+  activationLinkLabel: () => "Activation link",
+  copy: () => "Copy link",
+  copied: () => "Link copied to clipboard",
+  copyFailed: () => "Could not copy the link. Select the link and copy it.",
+  expiresAt: (time: string) => `Expires at ${time}.`,
+  timeLeft: (time: string) => `Time left: ${time}`,
+  expired: () => "This link has expired. Generate a new link.",
+  shareNote: () =>
+    "Copy the link now. You cannot see it again after you close this window. Send it only through a channel you trust, and ask the person to open it before it expires.",
+  serverCommand: () => "appsmithctl recover-account",
+  errors: {
+    wrongPassword: () =>
+      "The password is not correct. Enter the password you sign in with.",
+    adminNoPassword: (command: string) =>
+      `You sign in with single sign-on and have no password, so you cannot generate a link here. Run ${command} on the server, or ask an administrator who has a password.`,
+    notEligible: () =>
+      "Cannot generate a link for this email. One of these is true: no account uses this email, the account is a system account, or the account signs in with single sign-on. Check the spelling. A person who uses single sign-on signs in through your identity provider and does not need a link.",
+    formLoginDisabled: () =>
+      "Form login is turned off for this instance, so a link would not work. Turn on form login in Admin settings > Authentication, then try again.",
+    baseUrlNotSet: () =>
+      "APPSMITH_BASE_URL is not set on this instance. Set it to the address people use to open Appsmith, restart the instance, then try again.",
+    originMismatch: () =>
+      "You opened Appsmith through an address that differs from APPSMITH_BASE_URL. Open Appsmith through its configured address, then try again.",
+    forbidden: () => "Only instance administrators can generate a link.",
+    notSupported: () =>
+      "Recovery links are not available on this instance. They work only on a self-hosted instance with one organization.",
+    tooManyAttempts: (command: string) =>
+      `Too many attempts. Try again in up to 24 hours, or run ${command} on the server.`,
+    sessionExpired: () => "Your session has ended. Sign in again.",
+    network: () =>
+      "Could not reach the server. Check your connection and try again.",
+    generic: () => "Could not generate the link. Try again.",
+  },
+};
