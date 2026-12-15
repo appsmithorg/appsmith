@@ -22,6 +22,14 @@ on:
         type: boolean
         default: true
 
+permissions:
+  # Jobs without their own block: comments on the PR (peter-evans/create-or-update-comment, github-script), the
+  # called build workflows (client-build asks for pull-requests: write; server-build may delete artifacts and comment).
+  contents: read
+  actions: write
+  issues: write
+  pull-requests: write
+
 jobs:
   resolve-params:
     runs-on: ubuntu-latest
@@ -342,7 +350,11 @@ jobs:
         run: |
           set -o errexit
           # We still need Kubectl v1.23. Once we up the cluster version, we can get rid of this step.
-          curl -LO https://storage.googleapis.com/kubernetes-release/release/v1.23.6/bin/linux/amd64/kubectl
+          kubectl_version="v1.23.6"
+          kubectl_sha256="703a06354bab9f45c80102abff89f1a62cbc2c6d80678fd3973a014acc7c500a"
+          curl --fail --silent --show-error --location --retry 3 --max-time 120 --output kubectl \
+            "https://dl.k8s.io/release/${kubectl_version}/bin/linux/amd64/kubectl"
+          echo "${kubectl_sha256}  kubectl" | sha256sum --check --strict
           sudo install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
           kubectl version || true
 
