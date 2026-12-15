@@ -4,7 +4,6 @@ import { getQueryStringfromObject } from "ee/entities/URLRedirect/URLAssembly";
 import { builderURL, viewerURL } from "ee/RouteBuilder";
 import { setDataUrl } from "ee/sagas/PageSagas";
 import { getAppMode } from "ee/selectors/applicationSelectors";
-import AnalyticsUtil from "ee/utils/AnalyticsUtil";
 import { APP_MODE } from "entities/App";
 import type { SourceEntity } from "entities/AppsmithConsole";
 import type { Page } from "entities/Page";
@@ -13,7 +12,13 @@ import { call, put, select, take } from "redux-saga/effects";
 import { getCurrentPageId, getPageList } from "selectors/editorSelectors";
 import AppsmithConsole from "utils/AppsmithConsole";
 import history, { type AppsmithLocationState } from "utils/history";
-import { isValidURL, matchesURLPattern } from "utils/URLUtils";
+import {
+  ALLOWED_EXTERNAL_NAVIGATION_PROTOCOLS,
+  hasAllowedURLProtocol,
+  isValidURL,
+  matchesURLPattern,
+  parseURL,
+} from "utils/URLUtils";
 import type { TNavigateToDescription } from "workers/Evaluation/fns/navigateTo";
 import { NavigationTargetType } from "workers/Evaluation/fns/navigateTo";
 import { TriggerFailureError } from "../errorUtils";
@@ -39,11 +44,6 @@ export default function* navigateActionSaga(
 
   if (page) {
     const currentPageId: string = yield select(getCurrentPageId);
-
-    AnalyticsUtil.logEvent("NAVIGATE", {
-      pageName: pageNameOrUrl,
-      pageParams: params,
-    });
 
     const appMode: APP_MODE = yield select(getAppMode);
     const urlBuilder = appMode === APP_MODE.EDIT ? builderURL : viewerURL;
@@ -74,7 +74,9 @@ export default function* navigateActionSaga(
     let url = pageNameOrUrl + getQueryStringfromObject(params);
 
     if (!isValidURL(url)) {
-      const looksLikeURL = matchesURLPattern(url);
+      // Check the target alone, without its query or fragment. A param value such as "report.pdf" must not make an
+      // unknown page name look like a domain, whether it is passed in params or written into the target.
+      const looksLikeURL = matchesURLPattern(pageNameOrUrl.split(/[?#]/)[0]);
 
       // Filter out cases like navigateTo("1");
       if (!looksLikeURL)
@@ -85,6 +87,15 @@ export default function* navigateActionSaga(
 
       if (!isValidURL(url))
         throw new TriggerFailureError("Enter a valid URL or page name");
+    }
+
+    const parsedURL = parseURL(url);
+
+    if (
+      !parsedURL ||
+      !hasAllowedURLProtocol(parsedURL, ALLOWED_EXTERNAL_NAVIGATION_PROTOCOLS)
+    ) {
+      throw new TriggerFailureError("Enter a valid URL or page name");
     }
 
     if (target === NavigationTargetType.SAME_WINDOW) {
@@ -98,9 +109,6 @@ export default function* navigateActionSaga(
       state: {
         params,
       },
-    });
-    AnalyticsUtil.logEvent("NAVIGATE", {
-      navUrl: pageNameOrUrl,
     });
   }
 }

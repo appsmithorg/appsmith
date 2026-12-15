@@ -3,6 +3,7 @@ package com.external.plugins;
 import com.appsmith.external.dtos.ExecuteActionDTO;
 import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginError;
 import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginException;
+import com.appsmith.external.exceptions.pluginExceptions.StaleConnectionException;
 import com.appsmith.external.helpers.DataTypeStringUtils;
 import com.appsmith.external.helpers.MustacheHelper;
 import com.appsmith.external.helpers.PluginUtils;
@@ -16,6 +17,7 @@ import com.appsmith.external.models.DatasourceTestResult;
 import com.appsmith.external.models.MustacheBindingToken;
 import com.appsmith.external.models.PaginationField;
 import com.appsmith.external.models.Param;
+import com.appsmith.external.models.Property;
 import com.appsmith.external.models.RequestParamDTO;
 import com.appsmith.external.plugins.BasePlugin;
 import com.appsmith.external.plugins.PluginExecutor;
@@ -24,34 +26,47 @@ import com.external.plugins.exceptions.FirestoreErrorMessages;
 import com.external.plugins.exceptions.FirestorePluginError;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.api.core.ApiFuture;
+import com.google.api.gax.rpc.ApiException;
+import com.google.api.gax.rpc.StatusCode;
 import com.google.auth.oauth2.GoogleCredentials;
+import com.google.cloud.Timestamp;
+import com.google.cloud.firestore.Blob;
+import com.google.cloud.firestore.BsonObjectId;
+import com.google.cloud.firestore.BsonTimestamp;
 import com.google.cloud.firestore.CollectionReference;
+import com.google.cloud.firestore.Decimal128Value;
 import com.google.cloud.firestore.DocumentReference;
 import com.google.cloud.firestore.DocumentSnapshot;
 import com.google.cloud.firestore.FieldValue;
 import com.google.cloud.firestore.Firestore;
 import com.google.cloud.firestore.FirestoreException;
+import com.google.cloud.firestore.FirestoreOptions;
+import com.google.cloud.firestore.GeoPoint;
+import com.google.cloud.firestore.Int32Value;
 import com.google.cloud.firestore.Query;
 import com.google.cloud.firestore.QuerySnapshot;
+import com.google.cloud.firestore.RegexValue;
+import com.google.cloud.firestore.VectorValue;
 import com.google.cloud.firestore.WriteResult;
-import com.google.firebase.FirebaseApp;
-import com.google.firebase.FirebaseOptions;
-import com.google.firebase.cloud.FirestoreClient;
+import com.google.common.base.Ticker;
+import io.grpc.Status;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.pf4j.Extension;
 import org.pf4j.PluginWrapper;
 import org.springframework.util.CollectionUtils;
-import reactor.core.Exceptions;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.lang.reflect.InvocationTargetException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -59,6 +74,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
@@ -105,7 +121,37 @@ public class FirestorePlugin extends BasePlugin {
     @Extension
     public static class FirestorePluginExecutor implements PluginExecutor<Firestore>, SmartSubstitutionInterface {
 
+        static final String DEFAULT_DATABASE_ID = "(default)";
+
+        // Part of the message the Firestore client uses when it is called after shutdown.
+        private static final String CLIENT_CLOSED_MESSAGE = "already been closed";
+
+        // The Database ID is the first datasource property, bound by form.json.
+        private static final int DATABASE_ID_PROPERTY_INDEX = 0;
+
+        // Firestore database IDs: 4 to 63 lowercase letters, numbers or hyphens, starting with a letter and ending
+        // with a letter or number, and not shaped like a UUID.
+        private static final Pattern DATABASE_ID_PATTERN = Pattern.compile("^[a-z][a-z0-9-]{2,61}[a-z0-9]$");
+
+        private static final Pattern UUID_LIKE_PATTERN =
+                Pattern.compile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$");
+
+        // The server creates an executor for each call, so all executors share one cache. A client can use one thread
+        // for each CPU core, and at least four. The limit also has to fit hosts that allow few processes.
+        private static final FirestoreClientCache SHARED_CLIENT_CACHE =
+                new FirestoreClientCache(100, Duration.ofHours(2), Ticker.systemTicker());
+
         private final Scheduler scheduler = Schedulers.boundedElastic();
+
+        private final FirestoreClientCache clientCache;
+
+        public FirestorePluginExecutor() {
+            this(SHARED_CLIENT_CACHE);
+        }
+
+        FirestorePluginExecutor(FirestoreClientCache clientCache) {
+            this.clientCache = clientCache;
+        }
 
         @Override
         @Deprecated
@@ -139,6 +185,21 @@ public class FirestorePlugin extends BasePlugin {
                 ActionConfiguration actionConfiguration) {
 
             log.debug(Thread.currentThread().getName() + ": executeParameterized() called for Firestore plugin.");
+            // Check before the bindings are substituted, because the retry substitutes them again.
+            return Mono.fromSupplier(() -> isClientOpen(connection, datasourceConfiguration))
+                    .flatMap(isOpen -> isOpen
+                            ? substituteAndExecute(
+                                    connection, executeActionDTO, datasourceConfiguration, actionConfiguration)
+                            : Mono.error(connectionClosed(null)))
+                    .subscribeOn(scheduler);
+        }
+
+        private Mono<ActionExecutionResult> substituteAndExecute(
+                Firestore connection,
+                ExecuteActionDTO executeActionDTO,
+                DatasourceConfiguration datasourceConfiguration,
+                ActionConfiguration actionConfiguration) {
+
             Object smartSubstitutionObject = actionConfiguration.getFormData().getOrDefault(SMART_SUBSTITUTION, TRUE);
             Boolean smartJsonSubstitution = TRUE;
             if (smartSubstitutionObject instanceof Boolean) {
@@ -304,7 +365,8 @@ public class FirestorePlugin extends BasePlugin {
                                     actionConfiguration);
                         }
                     })
-                    .onErrorResume(error -> {
+                    .onErrorMap(FirestorePluginExecutor::toStaleConnectionIfClosed)
+                    .onErrorResume(error -> !(error instanceof StaleConnectionException), error -> {
                         ActionExecutionResult result = new ActionExecutionResult();
                         result.setIsExecutionSuccess(false);
                         if (!(error instanceof AppsmithPluginException)) {
@@ -551,6 +613,10 @@ public class FirestorePlugin extends BasePlugin {
                             }
 
                         } catch (IllegalAccessException | InvocationTargetException e) {
+                            Throwable cause = toStaleConnectionIfClosed(e.getCause());
+                            if (cause instanceof StaleConnectionException) {
+                                return Mono.error(cause);
+                            }
                             /*
                              * - Printing the stack because e.getMessage() returns null for FieldValue errors.
                              */
@@ -731,14 +797,16 @@ public class FirestorePlugin extends BasePlugin {
                         final List<Object> startAfterValues = new ArrayList<>();
                         final List<Object> endBeforeValues = new ArrayList<>();
                         for (final String field : orderings) {
+                            // A leading "-" sets the direction. The row the app sends back has the plain field name.
+                            final String fieldName = field.replaceAll("^-", "");
                             q = q.orderBy(
-                                    field.replaceAll("^-", ""),
+                                    fieldName,
                                     field.startsWith("-") ? Query.Direction.DESCENDING : Query.Direction.ASCENDING);
                             if (startAfter != null) {
-                                startAfterValues.add(startAfter.get(field));
+                                startAfterValues.add(toCursorValue(startAfter.get(fieldName)));
                             }
                             if (endBefore != null) {
-                                endBeforeValues.add(endBefore.get(field));
+                                endBeforeValues.add(toCursorValue(endBefore.get(fieldName)));
                             }
                         }
                         if (PaginationField.NEXT.equals(paginationField) && !CollectionUtils.isEmpty(startAfter)) {
@@ -841,7 +909,7 @@ public class FirestorePlugin extends BasePlugin {
             if (objResult instanceof WriteResult) {
                 WriteResult writeResult = (WriteResult) objResult;
                 Map<String, Object> resultMap = new HashMap<>();
-                resultMap.put("lastUpdateTime", writeResult.getUpdateTime());
+                resultMap.put("lastUpdateTime", toJsonValue(writeResult.getUpdateTime()));
                 return resultMap;
 
             } else if (objResult instanceof DocumentSnapshot) {
@@ -891,82 +959,246 @@ public class FirestorePlugin extends BasePlugin {
                                 objResult.getClass().getName()));
             }
 
-            return objResult;
+            return toReservedMap(toJsonValue(objResult));
+        }
+
+        /**
+         * Returns a fixed JSON shape for client types, so the result does not depend on the JSON mapper: a
+         * {@link Timestamp} is {@code {seconds, nanos}}, which {@link #toCursorValue} reads back; a {@link GeoPoint} is
+         * {@code {latitude, longitude}}; and a {@link Blob} is a base64 string. Unlike {@link #toReservedMap}, a query
+         * that writes these values back stores a map or a string, not the original type.
+         */
+        private static Object toJsonValue(Object value) {
+            if (value instanceof Timestamp timestamp) {
+                return Map.of("seconds", timestamp.getSeconds(), "nanos", timestamp.getNanos());
+            }
+            if (value instanceof GeoPoint geoPoint) {
+                return Map.of("latitude", geoPoint.getLatitude(), "longitude", geoPoint.getLongitude());
+            }
+            if (value instanceof Blob blob) {
+                return Base64.getEncoder().encodeToString(blob.toBytes());
+            }
+            return value;
+        }
+
+        /**
+         * Turns a {@code {seconds, nanos}} map back into a {@link Timestamp} for {@code startAfter} and
+         * {@code endBefore}. Apps send a row they read back as {@code next} or {@code prev}, so a timestamp in it is
+         * the map that {@link #toJsonValue} returns, and Firestore orders maps after timestamps. Any other value, and a
+         * map that is not a valid timestamp, is returned as is.
+         */
+        private static Object toCursorValue(Object value) {
+            if (!(value instanceof Map<?, ?> map)
+                    || map.size() != 2
+                    || !(isIntegral(map.get("seconds")) && isIntegral(map.get("nanos")))) {
+                return value;
+            }
+            long seconds = ((Number) map.get("seconds")).longValue();
+            long nanos = ((Number) map.get("nanos")).longValue();
+            if (nanos < 0 || nanos > 999_999_999) {
+                return value;
+            }
+            try {
+                return Timestamp.ofTimeSecondsAndNanos(seconds, (int) nanos);
+            } catch (IllegalArgumentException e) {
+                // The seconds are outside the range that Firestore supports.
+                return value;
+            }
+        }
+
+        private static boolean isIntegral(Object value) {
+            return value instanceof Integer || value instanceof Long;
+        }
+
+        /**
+         * Firestore stores these values as maps with reserved keys, and the client turns them into its own types. This
+         * returns the map, because the types do not serialize to JSON in full and a query can write the map back as the
+         * same value.
+         */
+        private static Object toReservedMap(Object value) {
+            if (value instanceof VectorValue vector) {
+                return Map.of(
+                        "__type__",
+                        "__vector__",
+                        "value",
+                        Arrays.stream(vector.toArray()).boxed().toList());
+            }
+            if (value instanceof Int32Value int32) {
+                return Map.of("__int__", int32.value);
+            }
+            if (value instanceof Decimal128Value decimal) {
+                return Map.of("__decimal128__", decimal.stringValue);
+            }
+            if (value instanceof BsonObjectId objectId) {
+                return Map.of("__oid__", objectId.value);
+            }
+            if (value instanceof BsonTimestamp timestamp) {
+                return Map.of(
+                        "__request_timestamp__",
+                        Map.of("seconds", timestamp.seconds, "increment", timestamp.increment));
+            }
+            if (value instanceof RegexValue regex) {
+                return Map.of("__regex__", Map.of("pattern", regex.pattern, "options", regex.options));
+            }
+            return value;
         }
 
         @Override
         public Mono<Firestore> datasourceCreate(DatasourceConfiguration datasourceConfiguration) {
             log.debug(Thread.currentThread().getName() + ": datasourceCreate() called for Firestore plugin.");
-            final DBAuth authentication = (DBAuth) datasourceConfiguration.getAuthentication();
+            return Mono.fromSupplier(() -> {
+                        throwIfInvalid(datasourceConfiguration);
+                        return clientCache.get(
+                                clientKey(datasourceConfiguration), () -> createClient(datasourceConfiguration));
+                    })
+                    .subscribeOn(scheduler);
+        }
 
-            final Set<String> errors = validateDatasource(datasourceConfiguration);
-            if (!CollectionUtils.isEmpty(errors)) {
-                return Mono.error(new AppsmithPluginException(
+        /**
+         * Creates a client that is not shared. The caller shuts it down.
+         */
+        Firestore createClient(DatasourceConfiguration datasourceConfiguration) {
+            throwIfInvalid(datasourceConfiguration);
+            final DBAuth authentication = (DBAuth) datasourceConfiguration.getAuthentication();
+            GoogleCredentials credentials;
+            try {
+                credentials = GoogleCredentials.fromStream(
+                        new ByteArrayInputStream(authentication.getPassword().getBytes(StandardCharsets.UTF_8)));
+            } catch (IOException e) {
+                throw new AppsmithPluginException(
                         AppsmithPluginError.PLUGIN_DATASOURCE_ARGUMENT_ERROR,
-                        errors.iterator().next()));
+                        FirestoreErrorMessages.DS_VALIDATION_FAILED_FOR_SERVICE_ACC_CREDENTIALS_ERROR_MSG,
+                        e.getMessage());
             }
 
-            final String projectId = authentication.getUsername();
-            final String clientJson = authentication.getPassword();
+            // The Database URL is a Realtime Database setting, which Firestore does not use.
+            return FirestoreOptions.newBuilder()
+                    .setCredentials(credentials)
+                    .setProjectId(authentication.getUsername())
+                    .setDatabaseId(resolveDatabaseId(datasourceConfiguration))
+                    .build()
+                    .getService();
+        }
 
-            InputStream serviceAccount = new ByteArrayInputStream(clientJson.getBytes());
+        private void throwIfInvalid(DatasourceConfiguration datasourceConfiguration) {
+            final Set<String> errors = validateDatasource(datasourceConfiguration);
+            if (!CollectionUtils.isEmpty(errors)) {
+                throw new AppsmithPluginException(
+                        AppsmithPluginError.PLUGIN_DATASOURCE_ARGUMENT_ERROR,
+                        errors.iterator().next());
+            }
+        }
 
-            return Mono.fromSupplier(() -> {
-                        log.debug(Thread.currentThread().getName()
-                                + ": instantiating googlecredentials object from Firestore plugin.");
-                        GoogleCredentials credentials;
-                        try {
-                            credentials = GoogleCredentials.fromStream(serviceAccount);
-                        } catch (IOException e) {
-                            throw Exceptions.propagate(new AppsmithPluginException(
-                                    AppsmithPluginError.PLUGIN_DATASOURCE_ARGUMENT_ERROR,
-                                    FirestoreErrorMessages.DS_VALIDATION_FAILED_FOR_SERVICE_ACC_CREDENTIALS_ERROR_MSG,
-                                    e.getMessage()));
-                        }
+        private static FirestoreClientCache.Key clientKey(DatasourceConfiguration datasourceConfiguration) {
+            final DBAuth authentication = (DBAuth) datasourceConfiguration.getAuthentication();
+            return FirestoreClientCache.Key.of(
+                    authentication.getUsername(),
+                    authentication.getPassword(),
+                    resolveDatabaseId(datasourceConfiguration));
+        }
 
-                        return FirebaseOptions.builder()
-                                .setDatabaseUrl(datasourceConfiguration.getUrl())
-                                .setProjectId(projectId)
-                                .setCredentials(credentials)
-                                .build();
-                    })
-                    .onErrorMap(Exceptions::unwrap)
-                    .map(options -> {
-                        try {
-                            return FirebaseApp.getInstance(projectId);
-                        } catch (IllegalStateException e) {
-                            return FirebaseApp.initializeApp(options, projectId);
-                        }
-                    })
-                    .map(FirestoreClient::getFirestore)
-                    .subscribeOn(scheduler);
+        private boolean isClientOpen(Firestore connection, DatasourceConfiguration datasourceConfiguration) {
+            if (!(datasourceConfiguration.getAuthentication() instanceof DBAuth)) {
+                // Without credentials there is no key, so the connection did not come from the cache.
+                return true;
+            }
+            return clientCache.isOpen(clientKey(datasourceConfiguration), connection);
+        }
+
+        private static StaleConnectionException connectionClosed(Throwable cause) {
+            return new StaleConnectionException(FirestoreErrorMessages.CONNECTION_CLOSED_ERROR_MSG, cause);
+        }
+
+        /**
+         * Reads the optional Database ID from the datasource configuration. An empty or missing value selects the
+         * project's default Firestore database.
+         */
+        static String resolveDatabaseId(DatasourceConfiguration datasourceConfiguration) {
+            List<Property> properties = datasourceConfiguration.getProperties();
+            if (CollectionUtils.isEmpty(properties) || properties.get(DATABASE_ID_PROPERTY_INDEX) == null) {
+                return DEFAULT_DATABASE_ID;
+            }
+
+            Object value = properties.get(DATABASE_ID_PROPERTY_INDEX).getValue();
+            if (value == null || isBlank(value.toString())) {
+                return DEFAULT_DATABASE_ID;
+            }
+
+            return value.toString().trim();
         }
 
         @Override
         public Mono<DatasourceTestResult> testDatasource(DatasourceConfiguration datasourceConfiguration) {
             log.debug(Thread.currentThread().getName() + ": testDatasource() called for Firestore plugin.");
-            return datasourceCreate(datasourceConfiguration).flatMap(connection -> {
-                try {
-                    connection.listCollections();
-                } catch (FirestoreException e) {
-                    log.error("Invalid datasource configuration: " + e.getMessage());
-                    if (e.getMessage().contains("Metadata operations require admin authentication")) {
-                        DatasourceTestResult datasourceTestResult = new DatasourceTestResult();
-                        datasourceTestResult.setMessages(new HashSet<>(
-                                Collections.singletonList(FirestoreErrorMessages.META_DATA_ACCESS_MISSING_MESSAGE)));
-                        return Mono.just(datasourceTestResult);
-                    }
-                    return Mono.just(
-                            new DatasourceTestResult(FirestoreErrorMessages.DS_CONNECTION_FAILED_FOR_PROJECT_ID));
+            // A test uses its own client, so that testing many configurations does not remove clients in use.
+            return Mono.using(
+                            () -> createClient(datasourceConfiguration),
+                            client -> Mono.fromSupplier(
+                                    () -> testConnection(client, resolveDatabaseId(datasourceConfiguration))),
+                            FirestoreClientCache::shutDown)
+                    .subscribeOn(scheduler);
+        }
+
+        @Override
+        public Mono<DatasourceTestResult> testDatasource(
+                DatasourceConfiguration datasourceConfiguration, Boolean isDynamoDBConnectionTimeToLiveEnabled) {
+            return testDatasource(datasourceConfiguration);
+        }
+
+        private static DatasourceTestResult testConnection(Firestore connection, String databaseId) {
+            try {
+                connection.listCollections();
+            } catch (FirestoreException e) {
+                log.error("Invalid datasource configuration: " + e.getMessage());
+                if (e.getMessage().contains("Metadata operations require admin authentication")) {
+                    DatasourceTestResult datasourceTestResult = new DatasourceTestResult();
+                    datasourceTestResult.setMessages(new HashSet<>(
+                            Collections.singletonList(FirestoreErrorMessages.META_DATA_ACCESS_MISSING_MESSAGE)));
+                    return datasourceTestResult;
                 }
-                return Mono.just(new DatasourceTestResult());
-            });
+                // Firestore answers PERMISSION_DENIED when the service account has no Firestore role and when the
+                // Firestore API is disabled for the project.
+                if (isPermissionDenied(e)) {
+                    return new DatasourceTestResult(FirestoreErrorMessages.DS_PERMISSION_DENIED_ERROR_MSG);
+                }
+                // With a named database, the failure can come from the Database ID as well as the project.
+                return new DatasourceTestResult(
+                        DEFAULT_DATABASE_ID.equals(databaseId)
+                                ? FirestoreErrorMessages.DS_CONNECTION_FAILED_FOR_PROJECT_ID
+                                : FirestoreErrorMessages.DS_CONNECTION_FAILED_FOR_DATABASE_ID);
+            }
+            return new DatasourceTestResult();
+        }
+
+        /**
+         * The server error that the client wraps carries the gRPC code. {@link FirestoreException#getStatus()} covers
+         * errors that the client creates without one.
+         */
+        private static boolean isPermissionDenied(FirestoreException e) {
+            if (e.getCause() instanceof ApiException apiException) {
+                return apiException.getStatusCode().getCode() == StatusCode.Code.PERMISSION_DENIED;
+            }
+            return e.getStatus() != null && e.getStatus().getCode() == Status.Code.PERMISSION_DENIED;
         }
 
         @Override
         public void datasourceDestroy(Firestore connection) {
-            // This is empty because there's no concept of destroying a Firestore connection here.
-            // When the datasource is updated, the FirebaseApp instance will delete & re-create the app
+            // Other datasources with the same project, credentials and database use the same client, so do not shut it
+            // down here. FirestoreClientCache does that.
+        }
+
+        /**
+         * The Firestore client throws an IllegalStateException when it is called after shutdown, before it sends
+         * anything. FirestoreClientCache can shut down a client that a query is about to use. The server retries a
+         * StaleConnectionException with a new connection.
+         */
+        private static Throwable toStaleConnectionIfClosed(Throwable error) {
+            if (error instanceof IllegalStateException
+                    && error.getMessage() != null
+                    && error.getMessage().contains(CLIENT_CLOSED_MESSAGE)) {
+                return connectionClosed(error);
+            }
+            return error;
         }
 
         @Override
@@ -989,8 +1221,11 @@ public class FirestorePlugin extends BasePlugin {
                 }
             }
 
-            if (isBlank(datasourceConfiguration.getUrl())) {
-                invalids.add(FirestoreErrorMessages.DS_MISSING_FIRESTORE_URL_ERROR_MSG);
+            final String databaseId = resolveDatabaseId(datasourceConfiguration);
+            if (!DEFAULT_DATABASE_ID.equals(databaseId)
+                    && (!DATABASE_ID_PATTERN.matcher(databaseId).matches()
+                            || UUID_LIKE_PATTERN.matcher(databaseId).matches())) {
+                invalids.add(FirestoreErrorMessages.DS_INVALID_DATABASE_ID_ERROR_MSG);
             }
 
             return invalids;
@@ -1001,6 +1236,9 @@ public class FirestorePlugin extends BasePlugin {
                 Firestore connection, DatasourceConfiguration datasourceConfiguration) {
             log.debug(Thread.currentThread().getName() + ": getStructure() called for Firestore plugin.");
             return Mono.fromSupplier(() -> {
+                        if (!isClientOpen(connection, datasourceConfiguration)) {
+                            throw connectionClosed(null);
+                        }
                         log.debug(Thread.currentThread().getName()
                                 + ": invoking connection.listCollections() from Firestore plugin.");
                         Iterable<CollectionReference> collectionReferences = connection.listCollections();
@@ -1025,6 +1263,7 @@ public class FirestorePlugin extends BasePlugin {
 
                         return structure;
                     })
+                    .onErrorMap(FirestorePluginExecutor::toStaleConnectionIfClosed)
                     .subscribeOn(scheduler);
         }
 

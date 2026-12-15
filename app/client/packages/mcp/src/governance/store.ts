@@ -3,6 +3,15 @@ import { MongoClient, type Collection } from "mongodb";
 import { createClient, createCluster } from "redis";
 import type { RelayRedis } from "../session/relay.js";
 import type { SessionRedis } from "../session/store.js";
+import {
+  MONGO_STARTUP_TIMEOUT_MS,
+  cleanUpAfterSettled,
+  destroyRedisClient,
+  trackRedisErrors,
+  withStartupTimeout,
+  type RedisErrorEvent,
+  type RedisErrorTracker,
+} from "../startup.js";
 
 export interface McpChangeRecord {
   id: string;
@@ -35,6 +44,16 @@ export interface PreparedConfirmation {
   // branch the digest binds, and a display name for the prompt). Persisted WITH the one-time confirmation so
   // any replica can serve the confirm — never process memory. See DestructiveConfirmationBinding.context.
   context?: Record<string, unknown>;
+}
+
+// The definition behind a readable JS-object body (see rememberJsDefinition in builder/jsObject.ts). A readable body
+// carries no marker, so the definition an agent edits is kept here, keyed by the SHA-256 of the exact body text.
+// `definition` is the JSON text of the definition.
+export interface McpJsDefinitionRecord {
+  organizationId: string;
+  codeHash: string;
+  definition: string;
+  createdAt: Date;
 }
 
 export interface McpGovernanceStore {
@@ -72,6 +91,13 @@ export interface McpGovernanceStore {
     organizationId: string,
     limit: number,
   ): Promise<McpChangeRecord[]>;
+  // Optional: a store without them makes the server keep writing JS objects in the original one-line layout, whose
+  // marker carries the definition inside the body. Both are scoped to the caller's organization.
+  saveJsDefinition?(record: McpJsDefinitionRecord): Promise<void>;
+  findJsDefinitions?(
+    organizationId: string,
+    codeHashes: readonly string[],
+  ): Promise<McpJsDefinitionRecord[]>;
 }
 
 const LOCK_PREFIX = "appsmith:mcp:lock:";
@@ -86,6 +112,8 @@ const CONSUME_CONFIRMATION_SCRIPT =
 interface GovernanceRedis {
   connect(): Promise<unknown>;
   close(): Promise<unknown>;
+  // Drops the socket and queued commands at once. Optional so test fakes need not provide it.
+  destroy?(): void;
   set(
     key: string,
     value: string,
@@ -101,7 +129,7 @@ interface GovernanceRedis {
 // node-redis emits `error` for runtime socket failures (and reconnects on its own); with no listener the event
 // throws and takes the process down, which under supervisord's retry budget can leave MCP in FATAL.
 interface RedisEvents {
-  on(event: "error", listener: (error: Error) => void): unknown;
+  on(event: RedisErrorEvent, listener: (error: Error) => void): unknown;
 }
 
 // Everything this package ever calls on a node-redis client (standalone or cluster): the governance subset above
@@ -138,6 +166,10 @@ function reviveConfirmation(value: string): PreparedConfirmation | undefined {
 // governance metadata around authorized REST mutations made by the MCP service.
 export class MongoRedisGovernanceStore implements McpGovernanceStore {
   private readonly changes: Collection<McpChangeRecord>;
+  private readonly jsDefinitions: Collection<McpJsDefinitionRecord>;
+  // The connect() calls of the current startup attempt. See abandon().
+  private mongoConnecting: Promise<unknown> | undefined;
+  private redisConnecting: Promise<unknown> | undefined;
 
   constructor(
     private readonly mongo: MongoClient,
@@ -146,14 +178,36 @@ export class MongoRedisGovernanceStore implements McpGovernanceStore {
     // "appsmith" matches the bundled container but silently diverges on an external/Atlas deployment whose URI
     // names a different database — governance records would land in a stray db outside the operator's backups.
     databaseName?: string,
+    // Supplies the last Redis error for the startup timeout message, and starts runtime error logging once
+    // connected. Optional so tests can build a store from plain fakes.
+    private readonly redisErrors?: RedisErrorTracker,
   ) {
     this.changes = mongo
       .db(databaseName)
       .collection<McpChangeRecord>("mcp_changes");
+    this.jsDefinitions = mongo
+      .db(databaseName)
+      .collection<McpJsDefinitionRecord>("mcp_js_definitions");
   }
 
+  // Rejects with a StartupConnectError that names MongoDB or Redis and the env var behind it, so an operator can
+  // tell which URL to fix.
   async connect(): Promise<void> {
-    await Promise.all([this.mongo.connect(), this.redis.connect()]);
+    this.mongoConnecting = this.mongo.connect();
+    this.redisConnecting = this.redis.connect();
+    await Promise.all([
+      withStartupTimeout(
+        this.mongoConnecting,
+        "governance MongoDB (APPSMITH_DB_URL, or APPSMITH_MONGODB_URI when that is empty)",
+        { timeoutMs: MONGO_STARTUP_TIMEOUT_MS },
+      ),
+      withStartupTimeout(
+        this.redisConnecting,
+        "governance Redis (APPSMITH_REDIS_URL)",
+        { lastError: () => this.redisErrors?.lastError() },
+      ),
+    ]);
+    this.redisErrors?.markConnected();
     // Org-prefixed so every read's organizationId predicate is index-covered. The actor-scoped read
     // (listChanges) uses the first; the admin cross-actor read (listAllChanges: org predicate only, sort by
     // createdAt desc) uses the second.
@@ -169,10 +223,31 @@ export class MongoRedisGovernanceStore implements McpGovernanceStore {
     // Reclaims records whose stamped expiresAt has passed (see DEFAULT_CHANGE_RETENTION_MS in coordinator.ts).
     // The coordinator MUST stamp expiresAt — Mongo's TTL silently skips documents that lack the field.
     await this.changes.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+    // One record per organization and body. Records never expire: a JS object can stay unchanged for years, and
+    // without its record it reads back as editor-authored.
+    await this.jsDefinitions.createIndex(
+      { organizationId: 1, codeHash: 1 },
+      { unique: true },
+    );
   }
 
   async close(): Promise<void> {
     await Promise.allSettled([this.mongo.close(), this.redis.close()]);
+  }
+
+  // Cleanup after a failed startup attempt. Unlike close(), it does not wait for Redis to answer queued commands,
+  // which a server that accepts the connection but never replies would make wait forever.
+  // A connect() that is still pending can finish later, for example when a mongodb+srv DNS lookup answers late. It
+  // would then open sockets that nothing owns, so each client is closed again once its connect() settles.
+  async abandon(): Promise<void> {
+    cleanUpAfterSettled(this.mongoConnecting, async () => this.mongo.close());
+    cleanUpAfterSettled(this.redisConnecting, async () =>
+      destroyRedisClient(this.redis),
+    );
+    await Promise.allSettled([
+      this.mongo.close(),
+      destroyRedisClient(this.redis),
+    ]);
   }
 
   async acquireLock(
@@ -240,6 +315,29 @@ export class MongoRedisGovernanceStore implements McpGovernanceStore {
 
   async saveChange(change: McpChangeRecord): Promise<void> {
     await this.changes.insertOne(change);
+  }
+
+  async saveJsDefinition(record: McpJsDefinitionRecord): Promise<void> {
+    // The same body always comes from the same definition, so an existing record is kept as it is.
+    await this.jsDefinitions.updateOne(
+      { organizationId: record.organizationId, codeHash: record.codeHash },
+      { $setOnInsert: record },
+      { upsert: true },
+    );
+  }
+
+  async findJsDefinitions(
+    organizationId: string,
+    codeHashes: readonly string[],
+  ): Promise<McpJsDefinitionRecord[]> {
+    if (codeHashes.length === 0) return [];
+
+    return this.jsDefinitions
+      .find(
+        { organizationId, codeHash: { $in: [...codeHashes] } },
+        { projection: { _id: 0 } },
+      )
+      .toArray();
   }
 
   async getChange(
@@ -391,5 +489,26 @@ export function createGovernanceStoreFromEnv():
     return undefined;
   }
 
-  return new MongoRedisGovernanceStore(new MongoClient(mongoUrl), redis);
+  let mongo: MongoClient;
+
+  try {
+    mongo = new MongoClient(mongoUrl);
+  } catch {
+    // The driver's parse message can include the user name, for example "Username contains unescaped characters
+    // <name>". Name the env var instead. Throwing exits the process at startup, as before.
+    throw new Error(
+      "APPSMITH_DB_URL (or APPSMITH_MONGODB_URI when that is empty) is not a valid MongoDB URL. " +
+        "Check that the user name and password are URL-encoded.",
+    );
+  }
+
+  return new MongoRedisGovernanceStore(
+    mongo,
+    redis,
+    // databaseName: left to the URI on purpose. See the constructor.
+    undefined,
+    trackRedisErrors(redis, "governance Redis", (line) =>
+      process.stderr.write(line),
+    ),
+  );
 }

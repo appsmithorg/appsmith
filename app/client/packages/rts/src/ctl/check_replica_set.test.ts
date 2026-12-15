@@ -17,6 +17,23 @@ describe("createClient", () => {
 
     await client?.close();
   });
+
+  // Driver 7 throws MongoAPIError for a MONGODB-AWS URL with an access key,
+  // which driver 6 accepted. The entrypoint stops the container when this
+  // command fails.
+  test("accepts a MONGODB-AWS URL that carries an access key", async () => {
+    let client: MongoClient | undefined;
+
+    expect(() => {
+      client = createClient(
+        "mongodb://AKIAEXAMPLE:secret@localhost:27017/appsmith?authMechanism=MONGODB-AWS&authSource=%24external",
+      );
+    }).not.toThrow();
+
+    expect(client?.options.credentials?.mechanism).toBe("MONGODB-AWS");
+
+    await client?.close();
+  });
 });
 
 describe("exec", () => {

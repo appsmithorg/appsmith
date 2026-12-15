@@ -17,6 +17,7 @@ import com.appsmith.server.filters.ConditionalFilter;
 import com.appsmith.server.filters.LoginMetricsFilter;
 import com.appsmith.server.filters.LoginRateLimitFilter;
 import com.appsmith.server.filters.McpAllowlistWebFilter;
+import com.appsmith.server.filters.SignupRateLimitFilter;
 import com.appsmith.server.helpers.RedirectHelper;
 import com.appsmith.server.ratelimiting.RateLimitService;
 import com.appsmith.server.services.AnalyticsService;
@@ -302,6 +303,14 @@ public class SecurityConfig {
                                 ServerWebExchangeMatchers.pathMatchers(HttpMethod.POST, ACTION_URL + "/execute"),
                                 ServerWebExchangeMatchers.pathMatchers(HttpMethod.GET, ORGANIZATION_URL + "/current"),
                                 ServerWebExchangeMatchers.pathMatchers(HttpMethod.POST, USAGE_PULSE_URL),
+                                // The emergency account recovery route of `appsmithctl recover-account`. The
+                                // operator uses it when no instance administrator can sign in, so it cannot
+                                // need a session. AccountRecoveryProofVerifier refuses every request that has no
+                                // valid one-time proof or did not arrive directly on a loopback connection.
+                                // Only this path and method are open. Every other /internal path still needs
+                                // authentication.
+                                ServerWebExchangeMatchers.pathMatchers(
+                                        HttpMethod.POST, Url.INTERNAL_ACCOUNT_RECOVERY_URL),
                                 ServerWebExchangeMatchers.pathMatchers(HttpMethod.GET, CUSTOM_JS_LIB_URL + "/*/view"),
                                 ServerWebExchangeMatchers.pathMatchers(
                                         HttpMethod.POST, USER_URL + "/resendEmailVerification"),
@@ -320,6 +329,9 @@ public class SecurityConfig {
                         SecurityWebFiltersOrder.FORM_LOGIN)
                 .addFilterBefore(
                         new ConditionalFilter(new LoginRateLimitFilter(rateLimitService, meterRegistry), Url.LOGIN_URL),
+                        SecurityWebFiltersOrder.FORM_LOGIN)
+                .addFilterBefore(
+                        new ConditionalFilter(new SignupRateLimitFilter(rateLimitService, meterRegistry), USER_URL),
                         SecurityWebFiltersOrder.FORM_LOGIN)
                 .httpBasic(httpBasicSpec -> httpBasicSpec.authenticationFailureHandler(failureHandler))
                 .formLogin(formLoginSpec -> formLoginSpec

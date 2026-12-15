@@ -4,6 +4,6 @@
 excludeTemplates:
   - charts/*
 tests:
-  - name: manifest should match snapshot from default values
+  - it: manifest should match snapshot from default values
     asserts:
       - matchSnapshot: {}

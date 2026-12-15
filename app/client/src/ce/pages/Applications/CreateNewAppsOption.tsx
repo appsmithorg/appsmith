@@ -27,16 +27,19 @@ import { fetchMockDatasources } from "actions/datasourceActions";
 import DatasourceForm from "pages/Editor/SaaSEditor/DatasourceForm";
 import type { Datasource } from "entities/Datasource";
 import { fetchingEnvironmentConfigs } from "ee/actions/environmentAction";
+import {
+  DESKTOP_BANNER_OFFSET,
+  MOBILE_BANNER_OFFSET,
+} from "pages/common/bannerOffsets";
 import { useIsBannerVisible } from "pages/common/useIsBannerVisible";
+import { useIsMobileDevice } from "utils/hooks/useDeviceDetect";
 import { isAirgapped } from "ee/utils/airgapHelpers";
 
-const SectionWrapper = styled.div<{ isBannerVisible: boolean }>`
+const SectionWrapper = styled.div<{ bannerOffset: number }>`
   display: flex;
   flex-direction: column;
   ${(props) => `
-    margin-top: ${
-      props.theme.homePage.header + (props.isBannerVisible ? 40 : 0)
-    }px;
+    margin-top: ${props.theme.homePage.header + props.bannerOffset}px;
   `}
   background: var(--ads-v2-color-gray-50);
   ${(props) => `
@@ -44,12 +47,12 @@ const SectionWrapper = styled.div<{ isBannerVisible: boolean }>`
   `}
 `;
 
-const BackWrapper = styled.div<{ hidden?: boolean; isBannerVisible: boolean }>`
+const BackWrapper = styled.div<{ hidden?: boolean; bannerOffset: number }>`
   position: sticky;
   display: flex;
   justify-content: space-between;
   ${(props) => `
-    top: ${props.theme.homePage.header + (props.isBannerVisible ? 40 : 0)}px;
+    top: ${props.theme.homePage.header + props.bannerOffset}px;
     `}
   background: inherit;
   padding: var(--ads-v2-spaces-4) var(--ads-v2-spaces-8);
@@ -89,6 +92,10 @@ const CreateNewAppsOption = ({
   // Applications flow, and it must also offset below the global base-url-missing
   // banner, not just the license banner.
   const isBannerVisible = useIsBannerVisible({ routeGated: false });
+  const visibleBannerOffset = useIsMobileDevice()
+    ? MOBILE_BANNER_OFFSET
+    : DESKTOP_BANNER_OFFSET;
+  const bannerOffset = isBannerVisible ? visibleBannerOffset : 0;
   const dispatch = useDispatch();
 
   const startWithData = () => {
@@ -195,8 +202,8 @@ const CreateNewAppsOption = ({
   const isBackButtonHidden = !createNewAppPluginId || !selectedDatasource;
 
   return (
-    <SectionWrapper isBannerVisible={!!isBannerVisible}>
-      <BackWrapper isBannerVisible={!!isBannerVisible}>
+    <SectionWrapper bannerOffset={bannerOffset}>
+      <BackWrapper bannerOffset={bannerOffset}>
         <LinkWrapper
           className="t--create-new-app-option-goback"
           data-testid="t--create-new-app-option-goback"

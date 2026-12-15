@@ -1,7 +1,7 @@
 templates:
   - deployment.yaml
 tests:
-  - name: extra volumes should be mounted in deployment
+  - it: extra volumes should be mounted in deployment
     set:
       workload:
         kind: Deployment
@@ -27,7 +27,7 @@ tests:
             name: extra-volume
             mountPath: /appsmith-extra
             readOnly: true
-  - name: extra volumes should be mounted in statefulset
+  - it: extra volumes should be mounted in statefulset
     set:
       workload:
         kind: StatefulSet

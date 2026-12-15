@@ -90,6 +90,46 @@ describe("useIsBannerVisible (APP-16059)", () => {
     });
   });
 
+  describe("campaign banner", () => {
+    const campaignState = {
+      ui: {
+        campaignBanners: { banners: [{ key: "a" }], dismissedKeys: [] },
+      },
+    };
+
+    const renderWithCampaign = (
+      route: string,
+      options?: { routeGated?: boolean },
+    ) =>
+      renderHook(() => useIsBannerVisible(options), {
+        wrapper: ({ children }: { children: React.ReactNode }) => (
+          <Provider store={mockStore(campaignState)}>
+            <MemoryRouter initialEntries={[route]}>{children}</MemoryRouter>
+          </Provider>
+        ),
+      });
+
+    beforeEach(() => {
+      mockLicenseBanner.mockReturnValue(false);
+      mockBaseUrlBanner.mockReturnValue(false);
+    });
+
+    it("is visible on /applications", () => {
+      expect(renderWithCampaign("/applications").result.current).toBe(true);
+    });
+
+    it("is not visible on /license", () => {
+      expect(renderWithCampaign("/license").result.current).toBe(false);
+    });
+
+    it("is not visible off /applications when not route-gated", () => {
+      expect(
+        renderWithCampaign("/settings/general", { routeGated: false }).result
+          .current,
+      ).toBe(false);
+    });
+  });
+
   describe("ungated — Applications onboarding (CreateNewAppsOption)", () => {
     it("is visible for the license banner regardless of route", () => {
       mockLicenseBanner.mockReturnValue(true);

@@ -20,6 +20,7 @@ public class FieldNameCE {
     public static final String NAME = "name";
     public static final String PAGE_ID = "pageId";
     public static final String LAYOUT_ID = "layoutId";
+    public static final String EXPECTED_REVISION = "expectedRevision";
     public static final String APPLICATION_ID = "applicationId";
     public static final String SOURCE_APPLICATION_ID = "sourceApplicationId";
     public static final String PLUGIN_ID = "pluginId";
@@ -141,6 +142,12 @@ public class FieldNameCE {
     public static final String DEFAULT_PERMISSION_GROUPS = "defaultPermissionGroups";
     public static final String PUBLIC_PERMISSION_GROUP = "publicPermissionGroup";
     public static final String EVENT_DATA = "eventData";
+    public static final String PARTIAL_RESOURCE_COUNTS = "partialResourceCounts";
+    public static final String ACTION_COUNT = "actionCount";
+    public static final String ACTION_COLLECTION_COUNT = "actionCollectionCount";
+    public static final String DATASOURCE_COUNT = "datasourceCount";
+    public static final String JS_LIB_COUNT = "jsLibCount";
+    public static final String HAS_WIDGETS = "hasWidgets";
     public static final String CLOUD_HOSTED_EXTRA_PROPS = "cloudHostedExtraProps";
     public static final String MODE_OF_LOGIN = "modeOfLogin";
     public static final String FORM_LOGIN = "FormLogin";
@@ -188,6 +195,10 @@ public class FieldNameCE {
     public static final String VIEW_MODE = "viewMode";
     public static final String USER_EMAILS = "userEmails";
     public static final String NUMBER_OF_USERS_INVITED = "numberOfUsersInvited";
+    public static final String ACCOUNT_RECOVERY_ISSUED_BY = "issuedBy";
+    public static final String ACCOUNT_RECOVERY_LINK_TYPE = "linkType";
+    // The issuer of a link that the emergency command appsmithctl recover-account asked for. It is not a user id.
+    public static final String ACCOUNT_RECOVERY_ISSUER_EMERGENCY_COMMAND = "appsmithctl";
 
     public static final String ASSIGNED_USERS_TO_PERMISSION_GROUPS = "assigned_users";
     public static final String UNASSIGNED_USERS_FROM_PERMISSION_GROUPS = "unassigned_users";

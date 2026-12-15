@@ -110,6 +110,19 @@ public enum AnalyticsEvents {
 
     /** API key test or local LLM connection test from AI Assistant admin. */
     ASK_AI_ORG_TEST_RUN("ask_ai_ORG_TEST_RUN"),
+
+    /** Audit log for creating an application snapshot. Not sent to product analytics on its own. */
+    APPLICATION_SNAPSHOT_CREATED,
+    /** Audit log for publishing an application as a template. */
+    APPLICATION_PUBLISHED_AS_TEMPLATE,
+
+    /**
+     * A one-time recovery link was generated for an account. An instance administrator generated it, or the
+     * emergency command {@code appsmithctl recover-account} did.
+     */
+    ACCOUNT_RECOVERY_LINK_GENERATED,
+    /** A password was set with a recovery link from an instance administrator or the emergency command. */
+    ACCOUNT_RECOVERY_COMPLETED,
     ;
 
     private final String eventName;
