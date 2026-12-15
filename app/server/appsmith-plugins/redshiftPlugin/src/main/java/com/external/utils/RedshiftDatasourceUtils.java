@@ -5,17 +5,23 @@ import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginException
 import com.appsmith.external.exceptions.pluginExceptions.StaleConnectionException;
 import com.appsmith.external.models.DBAuth;
 import com.appsmith.external.models.DatasourceConfiguration;
+import com.appsmith.external.models.Endpoint;
 import com.external.plugins.exceptions.RedshiftErrorMessages;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.pool.HikariPool;
 import org.apache.commons.lang3.ObjectUtils;
+import org.springframework.util.CollectionUtils;
 import org.springframework.util.StringUtils;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.text.MessageFormat;
-import java.util.List;
+import java.util.LinkedHashSet;
+import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static com.appsmith.external.exceptions.pluginExceptions.BasePluginErrorMessages.CONNECTION_POOL_CLOSED_ERROR_MSG;
@@ -23,6 +29,7 @@ import static com.appsmith.external.exceptions.pluginExceptions.BasePluginErrorM
 import static com.appsmith.external.exceptions.pluginExceptions.BasePluginErrorMessages.CONNECTION_POOL_NULL_ERROR_MSG;
 import static com.appsmith.external.exceptions.pluginExceptions.BasePluginErrorMessages.UNKNOWN_CONNECTION_ERROR_MSG;
 import static com.external.plugins.RedshiftPlugin.JDBC_DRIVER;
+import static com.external.plugins.RedshiftPlugin.REDSHIFT_DEFAULT_PORT;
 
 public class RedshiftDatasourceUtils {
 
@@ -31,9 +38,63 @@ public class RedshiftDatasourceUtils {
     private static final long LEAK_DETECTION_TIME_MS = 60 * 1000;
     private static final String JDBC_PROTOCOL = "jdbc:redshift://";
 
+    private static final Pattern HOST = Pattern.compile("[a-zA-Z0-9._-]+");
+
+    public static Set<String> validateConnectionSettings(DatasourceConfiguration config) {
+        Set<String> errors = new LinkedHashSet<>();
+        if (CollectionUtils.isEmpty(config.getEndpoints())) {
+            errors.add("Missing endpoint.");
+        } else {
+            for (Endpoint endpoint : config.getEndpoints()) {
+                if (endpoint == null || !StringUtils.hasText(endpoint.getHost())) {
+                    errors.add("Missing hostname.");
+                    continue;
+                }
+                if (!HOST.matcher(endpoint.getHost()).matches()) {
+                    errors.add("Invalid Redshift hostname.");
+                }
+                Long port = endpoint.getPort();
+                if (port != null && (port < 1 || port > 65535)) {
+                    errors.add("Port must be between 1 and 65535.");
+                }
+            }
+        }
+
+        if (config.getConnection() == null || config.getConnection().getMode() == null) {
+            errors.add("Missing connection mode.");
+        }
+        if (!(config.getAuthentication() instanceof DBAuth auth)) {
+            errors.add("Missing authentication details.");
+        } else {
+            if (!StringUtils.hasLength(auth.getUsername())) {
+                errors.add("Missing username for authentication.");
+            }
+            if (!StringUtils.hasLength(auth.getPassword())) {
+                errors.add("Missing password for authentication.");
+            }
+            if (!StringUtils.hasText(auth.getDatabaseName())) {
+                errors.add("Missing database name.");
+            } else if (auth.getDatabaseName().chars().anyMatch(Character::isISOControl)) {
+                errors.add("Invalid Redshift database name.");
+            }
+        }
+        boolean hasDriverProperties = config.getProperties() != null
+                && config.getProperties().stream()
+                        .anyMatch(property -> property != null && StringUtils.hasText(property.getKey()));
+        if (StringUtils.hasText(config.getUrl()) || hasDriverProperties) {
+            errors.add("Custom JDBC URLs and driver properties are unsupported.");
+        }
+        return errors;
+    }
+
     public static HikariDataSource createConnectionPool(
             DatasourceConfiguration datasourceConfiguration, Integer socketTimeoutSeconds)
             throws AppsmithPluginException {
+        Set<String> errors = validateConnectionSettings(datasourceConfiguration);
+        if (!errors.isEmpty()) {
+            throw new AppsmithPluginException(
+                    AppsmithPluginError.PLUGIN_DATASOURCE_ARGUMENT_ERROR, String.join(" ", errors));
+        }
         HikariConfig config = new HikariConfig();
 
         config.setDriverClassName(JDBC_DRIVER);
@@ -42,28 +103,16 @@ public class RedshiftDatasourceUtils {
 
         // Set authentication properties
         DBAuth authentication = (DBAuth) datasourceConfiguration.getAuthentication();
-        if (authentication.getUsername() != null) {
-            config.setUsername(authentication.getUsername());
-        }
-        if (authentication.getPassword() != null) {
-            config.setPassword(authentication.getPassword());
-        }
+        config.setUsername(authentication.getUsername());
+        config.setPassword(authentication.getPassword());
 
-        // Set up the connection URL
-        StringBuilder urlBuilder = new StringBuilder(JDBC_PROTOCOL);
-
-        List<String> hosts = datasourceConfiguration.getEndpoints().stream()
-                .map(endpoint -> endpoint.getHost() + ":" + ObjectUtils.defaultIfNull(endpoint.getPort(), 5439L))
-                .collect(Collectors.toList());
-
-        urlBuilder.append(String.join(",", hosts)).append("/");
-
-        if (!StringUtils.isEmpty(authentication.getDatabaseName())) {
-            urlBuilder.append(authentication.getDatabaseName());
-        }
-
-        String url = urlBuilder.toString();
-        config.setJdbcUrl(url);
+        String hosts = datasourceConfiguration.getEndpoints().stream()
+                .map(endpoint ->
+                        endpoint.getHost() + ":" + ObjectUtils.defaultIfNull(endpoint.getPort(), REDSHIFT_DEFAULT_PORT))
+                .collect(Collectors.joining(","));
+        // The driver splits the URL into fields before form-decoding the database name.
+        String database = URLEncoder.encode(authentication.getDatabaseName(), StandardCharsets.UTF_8);
+        config.setJdbcUrl(JDBC_PROTOCOL + hosts + "/" + database);
 
         // Configuring leak detection threshold for 60 seconds. Any connection which hasn't been released in 60 seconds
         // should get tracked (may be falsely for long running queries) as leaked connection
