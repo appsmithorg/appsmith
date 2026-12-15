@@ -22,13 +22,9 @@ on:
         type: boolean
         default: true
 
+# Jobs that need more have their own block.
 permissions:
-  # Jobs without their own block: vercel-build's PR comment (github-script) and the called build workflows
-  # (client-build asks for pull-requests: write; server-build may delete artifacts and comment).
   contents: read
-  actions: write
-  issues: write
-  pull-requests: write
 
 jobs:
   resolve-params:
@@ -82,6 +78,12 @@ jobs:
     name: server-build
     if: github.event.client_payload.slash_command.args.named.env != 'release'
     uses: ./.github/workflows/server-build.yml
+    permissions:
+      contents: read
+      # EE's server build deletes the previous attempt's artifacts.
+      actions: write
+      # A comment on the PR that lists the failed tests.
+      pull-requests: write
     secrets: inherit
     with:
       pr: ${{ fromJSON(needs.resolve-params.outputs.pr_number) }}
@@ -93,6 +95,9 @@ jobs:
     name: client-build
     if: github.event.client_payload.slash_command.args.named.env != 'release'
     uses: ./.github/workflows/client-build.yml
+    permissions:
+      contents: read
+      pull-requests: write
     secrets: inherit
     with:
       pr: ${{ fromJSON(needs.resolve-params.outputs.pr_number) }}
@@ -123,6 +128,9 @@ jobs:
     name: vercel-build
     if: github.event.client_payload.slash_command.args.named.env == 'release'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     env:
       VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
       VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
