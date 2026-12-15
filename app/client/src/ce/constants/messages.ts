@@ -471,6 +471,8 @@ export const DATASOURCE_UPDATE = (dsName: string) =>
   `${dsName} datasource updated successfully`;
 export const DATASOURCE_VALID = (dsName: string) =>
   `${dsName} datasource is valid`;
+export const DATASOURCE_CONFIGURATION_INVALID = () =>
+  "This datasource configuration is invalid. Queries that use it will fail until you fix it:";
 export const EDIT_DATASOURCE = () => "Edit configuration";
 export const SAVE_DATASOURCE = () => "Save URL";
 export const EDIT_DATASOURCE_TOOLTIP = () => "Edit datasource";
