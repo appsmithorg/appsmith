@@ -491,6 +491,25 @@ class ElasticSearchPluginSubstitutionTest {
     }
 
     @Test
+    void should_returnRawTextBody_when_catCountReturnsScalarNumberText() {
+        // Given
+        String countText = "3\n";
+        server.enqueue(new MockResponse().setBody(countText).addHeader("Content-Type", "text/plain"));
+        ActionConfiguration action = action("/_cat/count?h=count", null);
+
+        // When
+        Mono<ActionExecutionResult> result = executor.execute(client, new DatasourceConfiguration(), action);
+
+        // Then
+        StepVerifier.create(result)
+                .assertNext(execution -> {
+                    assertThat(execution.getIsExecutionSuccess()).isTrue();
+                    assertThat(execution.getBody()).isEqualTo(countText);
+                })
+                .verifyComplete();
+    }
+
+    @Test
     void should_returnEmptyString_when_responseBodyIsBlank() {
         // Given
         server.enqueue(new MockResponse().setBody("").addHeader("Content-Type", "text/plain"));

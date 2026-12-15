@@ -374,7 +374,7 @@ public class ElasticSearchPlugin extends BasePlugin {
             }
             try (JsonParser parser = objectMapper.createParser(responseBody)) {
                 Object parsed = objectMapper.readValue(parser, Object.class);
-                if (parsed != null && parser.nextToken() == null) {
+                if ((parsed instanceof Map || parsed instanceof List) && parser.nextToken() == null) {
                     return parsed;
                 }
             } catch (IOException e) {
