@@ -154,7 +154,7 @@ describe(
       table.ClickOnEditIcon(0, 2);
       agHelper
         .GetElement(`${table._dateInputPopover} .bp3-datepicker-footer`)
-        .contains("Clear")
+        .contains("button", "Clear")
         .should("be.visible")
         .click();
 
@@ -168,11 +168,27 @@ describe(
       table.ClickOnEditIcon(0, 2);
       agHelper
         .GetText(table._popoverErrorMsg("This field is required"))
-        .then(($textData) => expect($textData).to.eq("This field is required"));
+        .then(($textData) =>
+          expect($textData, "Required error tooltip text").to.eq(
+            "This field is required",
+          ),
+        );
       agHelper
         .GetElement(`${table._dateInputPopover} .bp3-datepicker-footer`)
-        .contains("Clear")
+        .contains("button", "Clear")
         .should("not.be.visible");
+
+      // Empty cells default to the current month, so navigate to May 2021 before selecting May 26
+      agHelper
+        .GetElement(
+          `${table._dateInputPopover} .bp3-datepicker-year-select select`,
+        )
+        .select("2021");
+      agHelper
+        .GetElement(
+          `${table._dateInputPopover} .bp3-datepicker-month-select select`,
+        )
+        .select("May");
 
       // Selecting a date clears the required error
       agHelper.GetNClick(
@@ -186,7 +202,7 @@ describe(
       table.ClickOnEditIcon(0, 2);
       agHelper
         .GetElement(`${table._dateInputPopover} .bp3-datepicker-footer`)
-        .contains("Clear")
+        .contains("button", "Clear")
         .should("not.be.visible");
       agHelper.GetNClick(
         `${table._dateInputPopover} [aria-label='Wed May 26 2021']`,
