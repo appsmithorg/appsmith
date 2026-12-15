@@ -1570,44 +1570,72 @@ public class FilterDataServiceTest {
         assertThat(expression).isEqualTo(" ( \"na\"\"me\" = ? ) ");
     }
 
-    @Test
-    public void testFilterDataNew_numericFirstRowWithAlphanumericRows_preservesAllValues() throws IOException {
+    private static final Map<DataType, DataType> NUMERIC_AS_DOUBLE = Map.of(
+            DataType.INTEGER, DataType.DOUBLE,
+            DataType.LONG, DataType.DOUBLE,
+            DataType.FLOAT, DataType.DOUBLE);
+
+    private ArrayNode mixedNumericAlphanumericItems() throws IOException {
         String data = "["
                 + "{\"code\": \"101\", \"note\": \"\", \"amount\": \"10\"},"
                 + "{\"code\": \"A102\", \"note\": \"42\", \"amount\": \"20.5\"},"
                 + "{\"code\": \"103B\", \"note\": \"B7\", \"amount\": \"30\"},"
                 + "{\"code\": \"\", \"note\": \"\", \"amount\": \"\"}"
                 + "]";
+        return (ArrayNode) objectMapper.readTree(data);
+    }
+
+    @Test
+    void should_preserveAlphanumericAndArrayValues_when_columnHasNumericFirstRow() throws IOException {
+        // Given
+        String data = "["
+                + "{\"code\": \"101\", \"note\": \"\", \"tags\": \"100\"},"
+                + "{\"code\": \"A102\", \"note\": \"42\", \"tags\": \"[1,2]\"},"
+                + "{\"code\": \"103B\", \"note\": \"B7\", \"tags\": \"200\"},"
+                + "{\"code\": \"\", \"note\": \"\", \"tags\": \"\"}"
+                + "]";
         ArrayNode items = (ArrayNode) objectMapper.readTree(data);
-        Map<DataType, DataType> numericAsDouble = Map.of(
-                DataType.INTEGER, DataType.DOUBLE,
-                DataType.LONG, DataType.DOUBLE,
-                DataType.FLOAT, DataType.DOUBLE);
 
-        // No where children with plugin conversion map: previously wiped "A102", "103B", and "B7" to "".
+        // When
         ArrayNode allRows = filterDataService.filterDataNew(
-                items, new UQIDataFilterParams(new Condition(), null, null, null), numericAsDouble);
+                items, new UQIDataFilterParams(new Condition(), null, null, null), NUMERIC_AS_DOUBLE);
 
-        assertEquals(4, allRows.size());
-        assertEquals("101", allRows.get(0).get("code").asText());
-        assertEquals("A102", allRows.get(1).get("code").asText());
-        assertEquals("103B", allRows.get(2).get("code").asText());
-        assertEquals("", allRows.get(3).get("code").asText());
-        assertEquals("B7", allRows.get(2).get("note").asText());
+        // Then
+        assertThat(allRows).hasSize(4);
+        assertThat(allRows.get(0).get("code").asText()).isEqualTo("101");
+        assertThat(allRows.get(1).get("code").asText()).isEqualTo("A102");
+        assertThat(allRows.get(2).get("code").asText()).isEqualTo("103B");
+        assertThat(allRows.get(3).get("code").asText()).isEmpty();
+        assertThat(allRows.get(2).get("note").asText()).isEqualTo("B7");
+        assertThat(allRows.get(1).get("tags").asText()).isEqualTo("[1,2]");
+    }
 
-        // Filtering directly on the alphanumeric value should match the row rather than throwing a DOUBLE parse error.
+    @Test
+    void should_matchAlphanumericRow_when_equalityFilterTargetsMixedColumn() throws IOException {
+        // Given
+        ArrayNode items = mixedNumericAlphanumericItems();
         Condition eqAlpha = whereClause(Map.of("condition", "EQ", "key", "code", "value", "A102"));
+
+        // When
         ArrayNode matched = filterDataService.filterDataNew(
-                items, new UQIDataFilterParams(eqAlpha, null, null, null), numericAsDouble);
+                items, new UQIDataFilterParams(eqAlpha, null, null, null), NUMERIC_AS_DOUBLE);
 
-        assertEquals(1, matched.size());
-        assertEquals("A102", matched.get(0).get("code").asText());
+        // Then
+        assertThat(matched).hasSize(1);
+        assertThat(matched.get(0).get("code").asText()).isEqualTo("A102");
+    }
 
-        // Strictly numeric columns keep numeric comparison semantics.
+    @Test
+    void should_preserveNumericComparison_when_allColumnValuesAreNumeric() throws IOException {
+        // Given
+        ArrayNode items = mixedNumericAlphanumericItems();
         Condition gtFifteen = whereClause(Map.of("condition", "GT", "key", "amount", "value", "15"));
-        ArrayNode numericFiltered = filterDataService.filterDataNew(
-                items, new UQIDataFilterParams(gtFifteen, null, null, null), numericAsDouble);
 
-        assertEquals(2, numericFiltered.size());
+        // When
+        ArrayNode numericFiltered = filterDataService.filterDataNew(
+                items, new UQIDataFilterParams(gtFifteen, null, null, null), NUMERIC_AS_DOUBLE);
+
+        // Then
+        assertThat(numericFiltered).hasSize(2);
     }
 }

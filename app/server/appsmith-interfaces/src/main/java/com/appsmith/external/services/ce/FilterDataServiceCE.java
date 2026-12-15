@@ -96,7 +96,8 @@ public class FilterDataServiceCE implements IFilterDataServiceCE {
                             DataType.BOOLEAN,
                             DataType.DATE,
                             DataType.TIME,
-                            DataType.TIMESTAMP),
+                            DataType.TIMESTAMP,
+                            DataType.ARRAY),
             DataType.DATE, Set.of(),
             DataType.TIMESTAMP, Set.of());
 
