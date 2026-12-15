@@ -17,6 +17,7 @@ import software.amazon.awssdk.regions.Region;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -52,7 +53,7 @@ public class DatasourceUtils {
      * Group 1 match: fra1
      */
     public static String DIGITAL_OCEAN_URL_ENDPOINT_PATTERN =
-            "^(?:https?://)?(?:[^./]+\\.)?([^./]+)(?:\\.cdn)?\\.digitaloceanspaces\\.com/?$";
+            "^(?:(?i:https?)://)?(?:[^./]+\\.)?((?!cdn\\.)[^./]+)(?:\\.cdn)?\\.digitaloceanspaces\\.com/?$";
 
     public static int DIGITAL_OCEAN_REGION_GROUP_INDEX = 1;
 
@@ -271,7 +272,10 @@ public class DatasourceUtils {
         // DigitalOcean users may paste a Space origin or CDN URL (<bucket>.<region>[.cdn].digitaloceanspaces.com).
         // Normalize to the regional host so virtual-hosted bucket addressing does not prepend the bucket twice.
         URI serviceEndpoint = s3ServiceProvider == S3ServiceProvider.DIGITAL_OCEAN_SPACES
-                ? URI.create(endpointUri.getScheme() + "://" + regionName + ".digitaloceanspaces.com")
+                ? URI.create(endpointUri.getScheme().toLowerCase(Locale.ROOT)
+                        + "://"
+                        + regionName
+                        + ".digitaloceanspaces.com")
                 : serviceEndpoint(endpointUri, bucketInPath);
         RestrictedHostFilter.assertHostAllowed(serviceEndpoint.getHost());
 

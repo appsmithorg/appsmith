@@ -7,6 +7,7 @@ import com.appsmith.external.models.Endpoint;
 import com.appsmith.external.models.Property;
 import com.external.plugins.exceptions.S3ErrorMessages;
 import com.external.utils.DatasourceUtils.S3ConnectionSettings;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -79,10 +80,12 @@ class DatasourceUtilsTest {
     @CsvSource({
         "fra1.digitaloceanspaces.com, fra1, https://fra1.digitaloceanspaces.com",
         "https://nyc3.digitaloceanspaces.com/, nyc3, https://nyc3.digitaloceanspaces.com",
+        "HTTPS://nyc3.digitaloceanspaces.com, nyc3, https://nyc3.digitaloceanspaces.com",
         "http://sfo3.digitaloceanspaces.com, sfo3, http://sfo3.digitaloceanspaces.com",
         "my-space.nyc3.digitaloceanspaces.com, nyc3, https://nyc3.digitaloceanspaces.com",
         "https://appsmithmedia.sfo3.digitaloceanspaces.com/, sfo3, https://sfo3.digitaloceanspaces.com",
         "http://my-space.fra1.digitaloceanspaces.com, fra1, http://fra1.digitaloceanspaces.com",
+        "https://fra1.cdn.digitaloceanspaces.com, fra1, https://fra1.digitaloceanspaces.com",
         "https://appsmithmedia.sfo3.cdn.digitaloceanspaces.com, sfo3, https://sfo3.digitaloceanspaces.com",
         "https://cdn.nyc3.digitaloceanspaces.com/, nyc3, https://nyc3.digitaloceanspaces.com"
     })
@@ -104,6 +107,7 @@ class DatasourceUtilsTest {
     @ValueSource(
             strings = {
                 "digitaloceanspaces.com",
+                "https://cdn.digitaloceanspaces.com",
                 "appsmith..sfo3.digitaloceanspaces.com",
                 "a.b.nyc3.digitaloceanspaces.com",
                 "https://nyc3.digitaloceanspaces.com/my-bucket",
@@ -114,8 +118,11 @@ class DatasourceUtilsTest {
         // Given
         DatasourceConfiguration configuration = datasourceConfiguration("digital-ocean-spaces", endpoint);
 
-        // When / Then
-        assertThatThrownBy(() -> DatasourceUtils.getS3ConnectionSettings(configuration))
+        // When
+        ThrowingCallable settingsLookup = () -> DatasourceUtils.getS3ConnectionSettings(configuration);
+
+        // Then
+        assertThatThrownBy(settingsLookup)
                 .isInstanceOf(AppsmithPluginException.class)
                 .hasMessage(S3ErrorMessages.INCORRECT_S3_ENDPOINT_URL_ERROR_MSG);
     }
