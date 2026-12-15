@@ -38,7 +38,15 @@ public class RedshiftDatasourceUtils {
     private static final long LEAK_DETECTION_TIME_MS = 60 * 1000;
     private static final String JDBC_PROTOCOL = "jdbc:redshift://";
 
+    // Keep this rule the same as the host `validationRegex` in form.json.
     private static final Pattern HOST = Pattern.compile("[a-zA-Z0-9._-]+");
+
+    public static final String INVALID_HOST_MESSAGE =
+            "Invalid Redshift hostname. Use only letters, digits, dots, hyphens and underscores."
+                    + " Do not include a protocol, port or path.";
+
+    public static final String UNSUPPORTED_SETTINGS_MESSAGE =
+            "Custom JDBC URLs and driver properties are unsupported. Create the datasource again without them.";
 
     public static Set<String> validateConnectionSettings(DatasourceConfiguration config) {
         Set<String> errors = new LinkedHashSet<>();
@@ -51,7 +59,7 @@ public class RedshiftDatasourceUtils {
                     continue;
                 }
                 if (!HOST.matcher(endpoint.getHost()).matches()) {
-                    errors.add("Invalid Redshift hostname.");
+                    errors.add(INVALID_HOST_MESSAGE);
                 }
                 Long port = endpoint.getPort();
                 if (port != null && (port < 1 || port > 65535)) {
@@ -82,7 +90,7 @@ public class RedshiftDatasourceUtils {
                 && config.getProperties().stream()
                         .anyMatch(property -> property != null && StringUtils.hasText(property.getKey()));
         if (StringUtils.hasText(config.getUrl()) || hasDriverProperties) {
-            errors.add("Custom JDBC URLs and driver properties are unsupported.");
+            errors.add(UNSUPPORTED_SETTINGS_MESSAGE);
         }
         return errors;
     }

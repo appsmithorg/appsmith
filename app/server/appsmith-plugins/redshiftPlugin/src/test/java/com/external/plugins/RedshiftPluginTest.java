@@ -15,6 +15,7 @@ import com.appsmith.external.models.DatasourceStructure;
 import com.appsmith.external.models.Endpoint;
 import com.appsmith.external.models.Property;
 import com.appsmith.external.models.RequestParamDTO;
+import com.external.utils.RedshiftDatasourceUtils;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -118,8 +119,60 @@ public class RedshiftPluginTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"primary?", "a,b", "host name", "[::1]", "host:5439", "jdbc://host"})
+    void should_rejectHost_when_itHasCharactersOutsideTheHostRule(String host) {
+        // Given
+        DatasourceConfiguration config = createDatasourceConfiguration();
+        config.setEndpoints(List.of(new Endpoint("first.example", null), new Endpoint(host, 5439L)));
+
+        try (var pools = Mockito.mockConstruction(HikariDataSource.class)) {
+            // When
+            Set<String> invalids = pluginExecutor.validateDatasource(config);
+
+            // Then
+            assertThat(invalids).containsExactly(RedshiftDatasourceUtils.INVALID_HOST_MESSAGE);
+            assertThatThrownBy(() -> createConnectionPool(config, 60))
+                    .isInstanceOf(AppsmithPluginException.class)
+                    .hasMessage(RedshiftDatasourceUtils.INVALID_HOST_MESSAGE);
+            assertThat(pools.constructed()).isEmpty();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"my_cluster.example,1", "10.0.0.12,65535", "cluster-1.abc.redshift.amazonaws.com.,5439"})
+    void should_acceptHostAndPort_when_theyAreWithinTheRules(String host, long port) {
+        // Given
+        DatasourceConfiguration config = createDatasourceConfiguration();
+        config.setEndpoints(List.of(new Endpoint(host, port)));
+
+        // When
+        Set<String> invalids = pluginExecutor.validateDatasource(config);
+
+        // Then
+        assertThat(invalids).isEmpty();
+        assertThat(capturePoolConfig(config).getJdbcUrl())
+                .isEqualTo("jdbc:redshift://" + host + ":" + port + "/dbName");
+    }
+
+    @Test
+    void should_reportEveryError_when_severalFieldsAreInvalid() {
+        // Given
+        DatasourceConfiguration config = createDatasourceConfiguration();
+        config.setEndpoints(List.of(new Endpoint("primary", 0L)));
+        ((DBAuth) config.getAuthentication()).setDatabaseName(null);
+
+        // When
+        Set<String> invalids = pluginExecutor.validateDatasource(config);
+
+        // Then
+        assertThat(invalids).containsExactly("Port must be between 1 and 65535.", "Missing database name.");
+        assertThatThrownBy(() -> createConnectionPool(config, 60))
+                .isInstanceOf(AppsmithPluginException.class)
+                .hasMessage("Port must be between 1 and 65535. Missing database name.");
+    }
+
+    @ParameterizedTest
     @CsvSource({
-        "primary?,5439,warehouse,Invalid Redshift hostname.",
         "primary,65536,warehouse,Port must be between 1 and 65535.",
         "primary,0,warehouse,Port must be between 1 and 65535.",
         "primary,5439,,Missing database name."
@@ -282,7 +335,7 @@ public class RedshiftPluginTest {
         // Then
         StepVerifier.create(result)
                 .assertNext(response -> assertThat(response.getInvalids())
-                        .containsExactly("Custom JDBC URLs and driver properties are unsupported."))
+                        .containsExactly(RedshiftDatasourceUtils.UNSUPPORTED_SETTINGS_MESSAGE))
                 .verifyComplete();
     }
 
@@ -348,7 +401,7 @@ public class RedshiftPluginTest {
         DatasourceConfiguration dsConfig = createDatasourceConfiguration();
         dsConfig.getEndpoints().get(0).setHost("jdbc://localhost");
 
-        assertEquals(Set.of("Invalid Redshift hostname."), pluginExecutor.validateDatasource(dsConfig));
+        assertEquals(Set.of(RedshiftDatasourceUtils.INVALID_HOST_MESSAGE), pluginExecutor.validateDatasource(dsConfig));
     }
 
     /* 1. CREATE TABLE users (
