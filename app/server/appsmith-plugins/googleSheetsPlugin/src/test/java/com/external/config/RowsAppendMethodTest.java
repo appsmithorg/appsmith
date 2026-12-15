@@ -17,6 +17,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
+import reactor.test.StepVerifier;
 
 import java.net.URI;
 import java.util.Collections;
@@ -26,10 +27,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class RowsAppendMethodTest {
 
@@ -109,7 +109,7 @@ public class RowsAppendMethodTest {
     }
 
     @Test
-    void testGetExecutionClient_sheetNameWithPlusAndSpace_properlyEncodedInPath() {
+    void should_encodePlusAndSpaceInAppendPath_when_sheetNameContainsBoth() {
         // Given
         AtomicReference<URI> capturedUri = new AtomicReference<>();
         WebClient webClient = WebClient.builder()
@@ -131,13 +131,12 @@ public class RowsAppendMethodTest {
         RowsAppendMethod rowsAppendMethod = new RowsAppendMethod(new ObjectMapper());
 
         // When
-        rowsAppendMethod.getExecutionClient(webClient, methodConfig).exchange().block();
+        Mono<ClientResponse> exchange =
+                rowsAppendMethod.getExecutionClient(webClient, methodConfig).exchange();
 
         // Then
-        assertNotNull(capturedUri.get());
-        String rawPath = capturedUri.get().getRawPath();
-        assertTrue(
-                rawPath.contains("/values/'List%2B1%20Test'!1:1:append"),
-                "Expected path to encode '+' as %2B and space as %20, but got: " + rawPath);
+        StepVerifier.create(exchange).expectNextCount(1).verifyComplete();
+        assertThat(capturedUri.get()).isNotNull();
+        assertThat(capturedUri.get().getRawPath()).contains("/values/'List%2B1%20Test'!1:1:append");
     }
 }

@@ -13,10 +13,13 @@ import com.external.plugins.GoogleSheetsPlugin;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.observation.ObservationRegistry;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
+import reactor.test.StepVerifier;
 
 import java.net.URI;
 import java.util.Collections;
@@ -26,10 +29,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class RowsUpdateMethodTest {
 
@@ -108,8 +110,9 @@ public class RowsUpdateMethodTest {
         return oAuth2;
     }
 
-    @Test
-    void testGetExecutionClient_rangeWithPlusAndSpace_properlyEncodedInUpdateAndClearPaths() {
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource({"update, /values/'Sheet%2B1%20Test'!A2:B2", "clear, /values/'Sheet%2B1%20Test'!A2:B2:clear"})
+    void should_encodePlusAndSpaceInPath_when_rangeContainsBoth(String operation, String expectedPathSuffix) {
         // Given
         AtomicReference<URI> capturedUri = new AtomicReference<>();
         WebClient webClient = WebClient.builder()
@@ -122,29 +125,22 @@ public class RowsUpdateMethodTest {
         ObjectMapper objectMapper = new ObjectMapper();
         LinkedHashMap<String, String> rowMap = new LinkedHashMap<>();
         rowMap.put("Name", "Alice");
-        MethodConfig updateConfig = MethodConfig.builder()
+        MethodConfig methodConfig = MethodConfig.builder()
                 .spreadsheetId("testSpreadsheetId")
                 .spreadsheetRange("'Sheet+1 Test'!A2:B2")
                 .body(new RowObject(rowMap, 0))
                 .build();
 
-        RowsUpdateMethod rowsUpdateMethod = new RowsUpdateMethod(objectMapper);
-        ClearMethod clearMethod = new ClearMethod(objectMapper);
+        ExecutionMethod method =
+                "update".equals(operation) ? new RowsUpdateMethod(objectMapper) : new ClearMethod(objectMapper);
 
         // When
-        rowsUpdateMethod.getExecutionClient(webClient, updateConfig).exchange().block();
-        String updateRawPath = capturedUri.get().getRawPath();
-
-        clearMethod.getExecutionClient(webClient, updateConfig).exchange().block();
-        String clearRawPath = capturedUri.get().getRawPath();
+        Mono<ClientResponse> exchange =
+                method.getExecutionClient(webClient, methodConfig).exchange();
 
         // Then
-        assertNotNull(updateRawPath);
-        assertTrue(
-                updateRawPath.endsWith("/values/'Sheet%2B1%20Test'!A2:B2"),
-                "Expected update path to encode '+' as %2B and space as %20, but got: " + updateRawPath);
-        assertTrue(
-                clearRawPath.endsWith("/values/'Sheet%2B1%20Test'!A2:B2:clear"),
-                "Expected clear path to encode '+' as %2B and space as %20, but got: " + clearRawPath);
+        StepVerifier.create(exchange).expectNextCount(1).verifyComplete();
+        assertThat(capturedUri.get()).isNotNull();
+        assertThat(capturedUri.get().getRawPath()).endsWith(expectedPathSuffix);
     }
 }

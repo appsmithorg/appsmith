@@ -12,12 +12,14 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
+import reactor.test.StepVerifier;
 
 import java.net.URI;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -341,7 +343,7 @@ public class RowsGetMethodTest {
     }
 
     @Test
-    void testGetExecutionClient_sheetNameWithPlus_properlyUrlEncoded() {
+    void should_encodePlusInRanges_when_rowsSheetNameContainsPlusAndSpace() {
         // Given
         AtomicReference<URI> capturedUri = new AtomicReference<>();
         WebClient webClient = WebClient.builder()
@@ -361,21 +363,18 @@ public class RowsGetMethodTest {
         RowsGetMethod rowsGetMethod = new RowsGetMethod(new ObjectMapper());
 
         // When
-        rowsGetMethod.getExecutionClient(webClient, methodConfig).exchange().block();
+        Mono<ClientResponse> exchange =
+                rowsGetMethod.getExecutionClient(webClient, methodConfig).exchange();
 
         // Then
-        assertNotNull(capturedUri.get());
+        StepVerifier.create(exchange).expectNextCount(1).verifyComplete();
+        assertThat(capturedUri.get()).isNotNull();
         String rawQuery = capturedUri.get().getRawQuery();
-        assertTrue(
-                rawQuery.contains("ranges='List%2B1%20Test'!1:1"),
-                "Expected range parameter to encode '+' as %2B and space as %20, but got: " + rawQuery);
-        assertTrue(
-                rawQuery.contains("ranges='List%2B1%20Test'!A2:ZZZ"),
-                "Expected range parameter to encode '+' as %2B and space as %20, but got: " + rawQuery);
+        assertThat(rawQuery).contains("ranges='List%2B1%20Test'!1:1").contains("ranges='List%2B1%20Test'!A2:ZZZ");
     }
 
     @Test
-    void testGetExecutionClient_rangeFormatWithPlus_properlyUrlEncoded() {
+    void should_encodePlusInRanges_when_rangeFormatSheetNameContainsPlus() {
         // Given
         AtomicReference<URI> capturedUri = new AtomicReference<>();
         WebClient webClient = WebClient.builder()
@@ -396,13 +395,13 @@ public class RowsGetMethodTest {
         RowsGetMethod rowsGetMethod = new RowsGetMethod(new ObjectMapper());
 
         // When
-        rowsGetMethod.getExecutionClient(webClient, methodConfig).exchange().block();
+        Mono<ClientResponse> exchange =
+                rowsGetMethod.getExecutionClient(webClient, methodConfig).exchange();
 
         // Then
-        assertNotNull(capturedUri.get());
+        StepVerifier.create(exchange).expectNextCount(1).verifyComplete();
+        assertThat(capturedUri.get()).isNotNull();
         String rawQuery = capturedUri.get().getRawQuery();
-        assertTrue(
-                rawQuery.contains("ranges='A%2BB'!A1:C5"),
-                "Expected RANGE query parameter to encode '+' as %2B, but got: " + rawQuery);
+        assertThat(rawQuery).contains("ranges='A%2BB'!A1:C5");
     }
 }
