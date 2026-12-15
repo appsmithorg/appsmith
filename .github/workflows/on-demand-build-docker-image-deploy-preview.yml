@@ -23,8 +23,8 @@ on:
         default: true
 
 permissions:
-  # Jobs without their own block: comments on the PR (peter-evans/create-or-update-comment, github-script), the
-  # called build workflows (client-build asks for pull-requests: write; server-build may delete artifacts and comment).
+  # Jobs without their own block: vercel-build's PR comment (github-script) and the called build workflows
+  # (client-build asks for pull-requests: write; server-build may delete artifacts and comment).
   contents: read
   actions: write
   issues: write
@@ -59,6 +59,9 @@ jobs:
   notify-job-details:
     needs: [resolve-params]
     runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
     steps:
       # This step creates a comment on the PR with a link to this workflow run.
       - name: Add a comment on the PR with link to workflow run
@@ -387,6 +390,9 @@ jobs:
     needs: [resolve-params, build-deploy-preview]
     runs-on: ubuntu-latest
     if: success()
+    permissions:
+      issues: write
+      pull-requests: write
     steps:
       # This step creates a comment on the PR with a link to this workflow run.
       - name: Add a comment on the PR with link to Deploy-Preview
