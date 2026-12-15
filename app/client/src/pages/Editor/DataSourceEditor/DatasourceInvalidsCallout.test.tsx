@@ -10,8 +10,6 @@ import { getIDETestState } from "test/factories/AppIDEFactoryUtils";
 import type { Datasource, DatasourceStorage } from "entities/Datasource";
 import { PluginPackageName, PluginType } from "entities/Plugin";
 import type { Plugin } from "entities/Plugin";
-import { getDefaultEnvId } from "ee/api/ApiUtils";
-import { getCurrentEnvironmentId } from "ee/selectors/environmentSelectors";
 import {
   DATASOURCE_CONFIGURATION_INVALID,
   createMessage,
@@ -22,8 +20,20 @@ import { getDatasourceViewEnvironmentId } from "./datasourceViewEnvironment";
 const mockStore = configureStore([]);
 
 const PLUGIN_ID = "plugin-1";
-const CURRENT_ENV_ID = "env-staging";
-const OTHER_ENV_ID = "env-other";
+const CURRENT_ENV_ID = "env-current";
+const DEFAULT_ENV_ID = "env-default";
+
+// CE returns the same ID for the current and the default environment. Distinct
+// IDs make these tests fail when the callout reads the wrong one.
+jest.mock("ee/selectors/environmentSelectors", () => ({
+  ...jest.requireActual("ee/selectors/environmentSelectors"),
+  getCurrentEnvironmentId: () => "env-current",
+}));
+
+jest.mock("ee/api/ApiUtils", () => ({
+  ...jest.requireActual("ee/api/ApiUtils"),
+  getDefaultEnvId: () => "env-default",
+}));
 
 const buildState = (pluginType: PluginType): DefaultRootState => {
   const baseState = getIDETestState({
@@ -50,12 +60,7 @@ const buildState = (pluginType: PluginType): DefaultRootState => {
         ],
       },
     },
-    // Read by the EE environment selectors; CE state has no environments slice
-    environments: {
-      data: [],
-      currentEnvironmentDetails: { id: CURRENT_ENV_ID, name: "staging" },
-    },
-  } as unknown as DefaultRootState;
+  };
 };
 
 const buildStorage = (
@@ -90,24 +95,41 @@ const renderCallout = (state: DefaultRootState, datasource: Datasource) =>
   );
 
 describe("DatasourceInvalidsCallout", () => {
-  it("uses the current environment for a plugin with environment support", () => {
-    const state = buildState(PluginType.DB);
+  it.each([
+    ["current", "with", PluginType.DB, CURRENT_ENV_ID],
+    ["default", "without", PluginType.REMOTE, DEFAULT_ENV_ID],
+  ])(
+    "uses the %s environment for a plugin %s environment support",
+    (_environment, _support, pluginType, expectedEnvId) => {
+      const state = buildState(pluginType);
 
-    // In EE the current environment (CURRENT_ENV_ID) differs from the default
-    // one, so a helper that always returned the default would fail here
-    expect(getDatasourceViewEnvironmentId(state, PLUGIN_ID)).toBe(
-      getCurrentEnvironmentId(state),
-    );
-  });
+      expect(getDatasourceViewEnvironmentId(state, PLUGIN_ID)).toBe(
+        expectedEnvId,
+      );
 
-  it("shows every validation error of the current environment's storage", () => {
-    const state = buildState(PluginType.DB);
-    const viewEnvId = getCurrentEnvironmentId(state);
+      renderCallout(
+        state,
+        buildDatasource({
+          [DEFAULT_ENV_ID]: buildStorage(DEFAULT_ENV_ID, [
+            `Error in ${DEFAULT_ENV_ID}`,
+          ]),
+          [CURRENT_ENV_ID]: buildStorage(CURRENT_ENV_ID, [
+            `Error in ${CURRENT_ENV_ID}`,
+          ]),
+        }),
+      );
 
+      expect(
+        screen.getAllByRole("listitem").map((item) => item.textContent),
+      ).toEqual([`Error in ${expectedEnvId}`]);
+    },
+  );
+
+  it("shows every validation error of the storage", () => {
     renderCallout(
-      state,
+      buildState(PluginType.DB),
       buildDatasource({
-        [viewEnvId]: buildStorage(viewEnvId, [
+        [CURRENT_ENV_ID]: buildStorage(CURRENT_ENV_ID, [
           "Missing AWS access key",
           "Missing AWS region",
         ]),
@@ -124,19 +146,12 @@ describe("DatasourceInvalidsCallout", () => {
     expect(screen.getByText("Missing AWS region")).toBeInTheDocument();
   });
 
-  it("does not show the validation errors of another environment", () => {
-    const state = buildState(PluginType.DB);
-    const viewEnvId = getCurrentEnvironmentId(state);
-
-    expect(viewEnvId).not.toBe(OTHER_ENV_ID);
-
+  it("renders nothing when only another environment has validation errors", () => {
     renderCallout(
-      state,
-      // The other environment comes first, so a callout that read the first
-      // storage instead of the view environment's storage would show its error
+      buildState(PluginType.DB),
       buildDatasource({
-        [OTHER_ENV_ID]: buildStorage(OTHER_ENV_ID, ["Missing AWS region"]),
-        [viewEnvId]: buildStorage(viewEnvId, []),
+        [DEFAULT_ENV_ID]: buildStorage(DEFAULT_ENV_ID, ["Missing AWS region"]),
+        [CURRENT_ENV_ID]: buildStorage(CURRENT_ENV_ID, []),
       }),
     );
 
@@ -145,30 +160,15 @@ describe("DatasourceInvalidsCallout", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("uses the default environment for a plugin without environment support", () => {
-    const state = buildState(PluginType.REMOTE);
-    const viewEnvId = getDatasourceViewEnvironmentId(state, PLUGIN_ID);
-
-    expect(viewEnvId).toBe(getDefaultEnvId());
-
-    renderCallout(
-      state,
-      buildDatasource({
-        [viewEnvId]: buildStorage(viewEnvId, ["Missing AWS access key"]),
-      }),
-    );
-
-    expect(screen.getByText("Missing AWS access key")).toBeInTheDocument();
-  });
-
   it("renders nothing when the storage has no validation errors", () => {
-    const state = buildState(PluginType.DB);
-    const viewEnvId = getCurrentEnvironmentId(state);
-    const storage = buildStorage(viewEnvId, []);
+    const storage = buildStorage(CURRENT_ENV_ID, []);
 
     delete storage.invalids;
 
-    renderCallout(state, buildDatasource({ [viewEnvId]: storage }));
+    renderCallout(
+      buildState(PluginType.DB),
+      buildDatasource({ [CURRENT_ENV_ID]: storage }),
+    );
 
     expect(
       screen.queryByTestId("t--datasource-invalids-callout"),
