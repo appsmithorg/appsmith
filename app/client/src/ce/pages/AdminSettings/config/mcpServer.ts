@@ -36,7 +36,7 @@ export const config: AdminConfigType = {
   type: SettingCategories.MCP_SERVER,
   categoryType: CategoryType.ORGANIZATION,
   controlType: SettingTypes.GROUP,
-  title: "MCP Server (BETA)",
+  title: "MCP Server",
   canSave: true,
   settings: [MCP_ENABLED_SETTING],
 };
