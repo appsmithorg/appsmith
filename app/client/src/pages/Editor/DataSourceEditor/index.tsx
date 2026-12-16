@@ -86,6 +86,7 @@ import { DSFormHeader } from "./DSFormHeader";
 import type { PluginType } from "entities/Plugin";
 import { DatasourceComponentTypes, PluginPackageName } from "entities/Plugin";
 import AppsmithAIDeprecationCallout from "components/editorComponents/AppsmithAIDeprecationCallout";
+import DatasourceInvalidsCallout from "./DatasourceInvalidsCallout";
 import DSDataFilter from "ee/components/DSDataFilter";
 import { DEFAULT_ENV_ID } from "ee/api/ApiUtils";
 import { isStorageEnvironmentCreated } from "ee/utils/Environments";
@@ -1036,6 +1037,11 @@ class DatasourceEditorRouter extends React.Component<Props, State> {
                 child callout would render as a side column instead of a banner */}
             {pluginPackageName === PluginPackageName.APPSMITH_AI && (
               <AppsmithAIDeprecationCallout />
+            )}
+            {viewMode && !isInsideReconnectModal && datasource && (
+              <DatasourceInvalidsCallout
+                datasource={datasource as Datasource}
+              />
             )}
             <DSEditorWrapper
               className={!!isOnboardingFlow ? "onboarding-flow" : ""}

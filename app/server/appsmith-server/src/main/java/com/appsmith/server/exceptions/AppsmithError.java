@@ -234,6 +234,75 @@ public enum AppsmithError {
             "Invalid password length",
             ErrorType.INTERNAL_ERROR,
             null),
+    // The five errors of a recovery link request. Each has its own code, so the client can tell them apart
+    // without reading the message.
+    ACCOUNT_RECOVERY_WRONG_PASSWORD(
+            400,
+            AppsmithErrorCode.ACCOUNT_RECOVERY_WRONG_PASSWORD.getCode(),
+            "Your current password is not correct.",
+            AppsmithErrorAction.DEFAULT,
+            "Wrong password",
+            ErrorType.AUTHENTICATION_ERROR,
+            null),
+    ACCOUNT_RECOVERY_PASSWORD_NOT_SET(
+            400,
+            AppsmithErrorCode.ACCOUNT_RECOVERY_PASSWORD_NOT_SET.getCode(),
+            "You sign in with single sign-on and have no password, so you cannot generate a recovery link here.",
+            AppsmithErrorAction.DEFAULT,
+            "No password to confirm",
+            ErrorType.AUTHENTICATION_ERROR,
+            null),
+    ACCOUNT_RECOVERY_ACCOUNT_NOT_ELIGIBLE(
+            400,
+            AppsmithErrorCode.ACCOUNT_RECOVERY_ACCOUNT_NOT_ELIGIBLE.getCode(),
+            "This account cannot be recovered with a link.",
+            AppsmithErrorAction.DEFAULT,
+            "Account cannot be recovered",
+            ErrorType.BAD_REQUEST,
+            null),
+    ACCOUNT_RECOVERY_FORM_LOGIN_DISABLED(
+            400,
+            AppsmithErrorCode.ACCOUNT_RECOVERY_FORM_LOGIN_DISABLED.getCode(),
+            "Form login is turned off for this instance, so recovery links are not available.",
+            AppsmithErrorAction.DEFAULT,
+            "Form login is turned off",
+            ErrorType.CONFIGURATION_ERROR,
+            null),
+    ACCOUNT_RECOVERY_BASE_URL_NOT_SET(
+            400,
+            AppsmithErrorCode.ACCOUNT_RECOVERY_BASE_URL_NOT_SET.getCode(),
+            "Set APPSMITH_BASE_URL on this instance before you generate a recovery link.",
+            AppsmithErrorAction.DEFAULT,
+            "Base URL is not set",
+            ErrorType.CONFIGURATION_ERROR,
+            null),
+    ACCOUNT_RECOVERY_ORIGIN_MISMATCH(
+            400,
+            AppsmithErrorCode.ACCOUNT_RECOVERY_ORIGIN_MISMATCH.getCode(),
+            "Open Appsmith through the address set in APPSMITH_BASE_URL, then generate the link again.",
+            AppsmithErrorAction.DEFAULT,
+            "Address does not match the base URL",
+            ErrorType.CONFIGURATION_ERROR,
+            null),
+    // The two errors that only the emergency account recovery route returns.
+    // - Every request without a valid proof gets the first one. Its message does not say which check failed.
+    // - The second one asks the operator to confirm a local password for a single sign-on administrator.
+    ACCOUNT_RECOVERY_PROOF_REJECTED(
+            403,
+            AppsmithErrorCode.ACCOUNT_RECOVERY_PROOF_REJECTED.getCode(),
+            "This request was refused. Run appsmithctl recover-account inside the Appsmith container.",
+            AppsmithErrorAction.DEFAULT,
+            "Request refused",
+            ErrorType.AUTHENTICATION_ERROR,
+            null),
+    ACCOUNT_RECOVERY_SSO_CONFIRMATION_REQUIRED(
+            400,
+            AppsmithErrorCode.ACCOUNT_RECOVERY_SSO_CONFIRMATION_REQUIRED.getCode(),
+            "This administrator signs in with single sign-on. Confirm that the account may get a local password.",
+            AppsmithErrorAction.DEFAULT,
+            "Confirmation needed",
+            ErrorType.BAD_REQUEST,
+            null),
     JSON_PROCESSING_ERROR(
             400,
             AppsmithErrorCode.JSON_PROCESSING_ERROR.getCode(),

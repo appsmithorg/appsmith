@@ -18,6 +18,10 @@ import {
   config as SupportConfig,
   shouldRegisterSupport,
 } from "ee/pages/AdminSettings/config/support";
+import {
+  config as AccountRecoveryConfig,
+  shouldRegisterAccountRecovery,
+} from "ee/pages/AdminSettings/config/accountRecovery";
 
 import { selectFeatureFlags } from "ee/selectors/featureFlagsSelectors";
 import store from "store";
@@ -62,6 +66,9 @@ if (isSuperUser) ConfigFactory.register(UserSettings);
 if (isSuperUser) ConfigFactory.register(Authentication);
 
 if (isSuperUser) ConfigFactory.register(ProvisioningConfig);
+
+if (shouldRegisterAccountRecovery(user, featureFlags))
+  ConfigFactory.register(AccountRecoveryConfig);
 
 if (isSuperUser) ConfigFactory.register(UserListing);
 

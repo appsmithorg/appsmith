@@ -59,7 +59,7 @@
     "@appsmith/wds-theming": "workspace:^",
     "@aws-sdk/client-s3": "^3.622.0",
     "@aws-sdk/lib-storage": "^3.622.0",
-    "@betterbugs/web-sdk": "^0.0.40",
+    "@betterbugs/web-sdk": "^0.0.52",
     "@blueprintjs/core": "^3.43.0",
     "@blueprintjs/datetime": "^3.23.6",
     "@blueprintjs/icons": "3.22.0",
@@ -525,6 +525,7 @@
     "minimatch@^9.0.4": "^11.0.1",
     "cross-spawn": "^7.1.0",
     "terser": "^5.51.3",
-    "websocket-driver": "^0.8.1"
+    "websocket-driver": "^0.8.1",
+    "mongodb": "7.10.0"
   }
 }

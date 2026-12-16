@@ -22,6 +22,10 @@ on:
         type: boolean
         default: true
 
+# Jobs that need more have their own block.
+permissions:
+  contents: read
+
 jobs:
   resolve-params:
     runs-on: ubuntu-latest
@@ -51,6 +55,9 @@ jobs:
   notify-job-details:
     needs: [resolve-params]
     runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
     steps:
       # This step creates a comment on the PR with a link to this workflow run.
       - name: Add a comment on the PR with link to workflow run
@@ -71,6 +78,12 @@ jobs:
     name: server-build
     if: github.event.client_payload.slash_command.args.named.env != 'release'
     uses: ./.github/workflows/server-build.yml
+    permissions:
+      contents: read
+      # EE's server build deletes the previous attempt's artifacts.
+      actions: write
+      # A comment on the PR that lists the failed tests.
+      pull-requests: write
     secrets: inherit
     with:
       pr: ${{ fromJSON(needs.resolve-params.outputs.pr_number) }}
@@ -82,6 +95,9 @@ jobs:
     name: client-build
     if: github.event.client_payload.slash_command.args.named.env != 'release'
     uses: ./.github/workflows/client-build.yml
+    permissions:
+      contents: read
+      pull-requests: write
     secrets: inherit
     with:
       pr: ${{ fromJSON(needs.resolve-params.outputs.pr_number) }}
@@ -112,6 +128,9 @@ jobs:
     name: vercel-build
     if: github.event.client_payload.slash_command.args.named.env == 'release'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     env:
       VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
       VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
@@ -342,7 +361,11 @@ jobs:
         run: |
           set -o errexit
           # We still need Kubectl v1.23. Once we up the cluster version, we can get rid of this step.
-          curl -LO https://storage.googleapis.com/kubernetes-release/release/v1.23.6/bin/linux/amd64/kubectl
+          kubectl_version="v1.23.6"
+          kubectl_sha256="703a06354bab9f45c80102abff89f1a62cbc2c6d80678fd3973a014acc7c500a"
+          curl --fail --silent --show-error --location --retry 3 --max-time 120 --output kubectl \
+            "https://dl.k8s.io/release/${kubectl_version}/bin/linux/amd64/kubectl"
+          echo "${kubectl_sha256}  kubectl" | sha256sum --check --strict
           sudo install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
           kubectl version || true
 
@@ -375,6 +398,9 @@ jobs:
     needs: [resolve-params, build-deploy-preview]
     runs-on: ubuntu-latest
     if: success()
+    permissions:
+      issues: write
+      pull-requests: write
     steps:
       # This step creates a comment on the PR with a link to this workflow run.
       - name: Add a comment on the PR with link to Deploy-Preview

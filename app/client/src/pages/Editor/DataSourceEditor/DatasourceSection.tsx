@@ -3,16 +3,14 @@ import type { Datasource } from "entities/Datasource";
 import styled from "styled-components";
 import type { DefaultRootState } from "react-redux";
 import { connect } from "react-redux";
-import { getPlugin } from "ee/selectors/entitiesSelector";
-import { DB_NOT_SUPPORTED } from "ee/utils/Environments";
-import type { PluginType } from "entities/Plugin";
-import { getDefaultEnvId } from "ee/api/ApiUtils";
 import { EnvConfigSection } from "ee/components/EnvConfigSection";
-import { getCurrentEnvironmentId } from "ee/selectors/environmentSelectors";
-import { isMultipleEnvEnabled } from "ee/utils/planHelpers";
 import { selectFeatureFlags } from "ee/selectors/featureFlagsSelectors";
 import type { FeatureFlags } from "ee/entities/FeatureFlag";
 import DatasourceFormRenderer from "./DatasourceFormRenderer";
+import {
+  getDatasourceViewEnvironmentId,
+  isDatasourceEnvEnabled,
+} from "./datasourceViewEnvironment";
 
 export const ViewModeWrapper = styled.div`
   display: flex;
@@ -83,17 +81,11 @@ class RenderDatasourceInformation extends React.Component<RenderDatasourceSectio
 const mapStateToProps = (state: DefaultRootState, ownProps: any) => {
   const { datasource } = ownProps;
   const pluginId = datasource.pluginId;
-  const plugin = getPlugin(state, pluginId);
-  const pluginType = plugin?.type;
-  const isEnvEnabled = DB_NOT_SUPPORTED.includes(pluginType as PluginType)
-    ? false
-    : isMultipleEnvEnabled(selectFeatureFlags(state));
-  const currentEnvironmentId = getCurrentEnvironmentId(state);
   const featureFlags = selectFeatureFlags(state);
 
   return {
-    currentEnv: isEnvEnabled ? currentEnvironmentId : getDefaultEnvId(),
-    isEnvEnabled,
+    currentEnv: getDatasourceViewEnvironmentId(state, pluginId),
+    isEnvEnabled: isDatasourceEnvEnabled(state, pluginId),
     featureFlags,
   };
 };

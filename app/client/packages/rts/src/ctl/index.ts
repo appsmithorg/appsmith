@@ -6,6 +6,7 @@ import * as export_db from "./export_db";
 import * as import_db from "./import_db";
 import * as backup from "./backup";
 import * as restore from "./restore";
+import * as recover_account from "./recover_account";
 import * as enable_form_login from "./enable_form_login";
 import * as check_replica_set from "./check_replica_set";
 import * as version from "./version";
@@ -65,6 +66,11 @@ if (["export-db", "export_db", "ex"].includes(command)) {
   version.exec();
 } else if (["mongo-eval", "mongo_eval", "mongoEval"].includes(command)) {
   mongo_shell_utils.exec();
+} else if (["ra", "recover-account"].includes(command)) {
+  // The command prints its own messages. It never gets the email as an argument.
+  recover_account.run(process.argv.slice(3)).then((exitCode) => {
+    process.exitCode = exitCode;
+  });
 } else if (["efl", "enable-form-login"].includes(command)) {
   console.log("Enabling form login");
   try {

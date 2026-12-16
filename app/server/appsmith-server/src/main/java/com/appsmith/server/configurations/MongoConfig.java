@@ -3,6 +3,7 @@ package com.appsmith.server.configurations;
 import com.appsmith.external.annotations.documenttype.DocumentTypeMapper;
 import com.appsmith.external.annotations.encryption.EncryptionMongoEventListener;
 import com.appsmith.external.models.AuthenticationDTO;
+import com.appsmith.server.configurations.mongo.PersistedTypeInformationMapper;
 import com.appsmith.server.configurations.mongo.SoftDeleteMongoRepositoryFactoryBean;
 import com.appsmith.server.converters.StringToInstantConverter;
 import com.appsmith.server.helpers.EnterpriseDowngradeGuard;
@@ -27,7 +28,6 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.convert.DefaultTypeMapper;
-import org.springframework.data.convert.SimpleTypeInformationMapper;
 import org.springframework.data.convert.TypeInformationMapper;
 import org.springframework.data.mongodb.MongoDatabaseFactory;
 import org.springframework.data.mongodb.ReactiveMongoDatabaseFactory;
@@ -250,19 +250,18 @@ public class MongoConfig {
         return mongoTemplate;
     }
 
-    // Custom type mapper here includes our annotation based mapper that is meant to ensure correct mapping for
-    // sub-classes
-    // We have currently only included the package which contains the DTOs that need this mapping
+    // The type mapper resolves a stored type key in two steps. The annotation based mapper resolves the aliases of the
+    // AuthenticationDTO sub-classes. The fallback mapper resolves a class name, and only for a type that Appsmith
+    // persists.
     @Bean
     public DefaultTypeMapper<Bson> typeMapper() {
         TypeInformationMapper typeInformationMapper = new DocumentTypeMapper.Builder()
                 .withBasePackages(new String[] {AuthenticationDTO.class.getPackageName()})
                 .build();
-        // This is a hack to include the default mapper as a fallback, because Spring seems to override its list instead
-        // of appending mappers
+        // Spring replaces its mapper list with this list, so the list must name the fallback mapper.
         return new DefaultMongoTypeMapper(
                 DefaultMongoTypeMapper.DEFAULT_TYPE_KEY,
-                Arrays.asList(typeInformationMapper, new SimpleTypeInformationMapper()));
+                Arrays.asList(typeInformationMapper, new PersistedTypeInformationMapper()));
     }
 
     @Bean

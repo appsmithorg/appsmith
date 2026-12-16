@@ -245,6 +245,34 @@ This will need a restart of the Appsmith server, which can be done using the fol
 docker-compose exec appsmith-ce supervisorctl restart backend
 ```
 
+### Recover an instance administrator account
+
+Use this when no instance administrator can sign in, for example when outbound mail is not set up and the password is lost. An administrator who can still sign in uses **Admin settings**, then **Account recovery**, instead.
+
+Run the command in an interactive terminal. Before running this, ensure you are in the directory where `docker-compose.yml` is located.
+
+```sh
+docker-compose exec appsmith-ce appsmithctl recover-account
+```
+
+On Kubernetes:
+
+```sh
+kubectl exec -it <pod> -- appsmithctl recover-account
+```
+
+The command asks for the email of an instance administrator. It prints a link that sets a new password. The link works once and expires after 15 minutes.
+
+- The Appsmith server must be running.
+- Set `APPSMITH_BASE_URL`. This is recommended. The link then starts with that address. When it is not set, the command asks for the address of the instance and uses it for the link.
+- When form login is turned off, run `appsmithctl enable-form-login` first.
+- The command does not run in a script, a pipe, or `heroku run`.
+- The server does not write this link, or any password reset link, to its log. The Caddy access log shows `token=REDACTED` in place of the token.
+- When another proxy or load balancer sits in front of Appsmith, its access log can still hold the token of a link that someone opens. Hide the `token` query value there, or restrict who can read that log.
+- When browser tracing is on (`APPSMITH_FRONTEND_TRACING_URL`), its collector can also receive the token of a link that someone opens. Restrict who can read the traces.
+
+More details are in `app/client/packages/rts/src/ctl/README.md`.
+
 ## Supervisor
 
 The container runs multiple processes, including the Appsmith server, Caddy, MongoDB etc., inside a single Docker container. These processes are started and managed by [supervisord](http://supervisord.org/).

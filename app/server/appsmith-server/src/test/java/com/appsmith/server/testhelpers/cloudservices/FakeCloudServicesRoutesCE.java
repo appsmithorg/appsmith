@@ -36,6 +36,16 @@ public class FakeCloudServicesRoutesCE {
             }
             """;
 
+    /** One in-app banner with every display field set. */
+    static final String BANNERS =
+            """
+            [
+              {"key": "fake-banner", "title": "Fake banner", "body": "Served by the fake cloud-services.",
+               "tone": "INFO", "icon": "bell", "ctaLabel": "Open", "ctaUrl": "https://example.com/fake",
+               "dismissMode": "UNTIL_NEXT_LOAD"}
+            ]
+            """;
+
     /**
      * Returns the response for a request, or empty when this fake has no route for it.
      *
@@ -51,6 +61,9 @@ public class FakeCloudServicesRoutesCE {
         // sign. Answer with an error, so the caller takes its documented fallback.
         if ("POST".equals(method) && "/api/v1/pylon/email-hash".equals(path)) {
             return Optional.of(new MockResponse().setResponseCode(503));
+        }
+        if ("POST".equals(method) && "/api/v1/banners".equals(path)) {
+            return Optional.of(ok(BANNERS));
         }
         if (!"GET".equals(method)) {
             return Optional.empty();

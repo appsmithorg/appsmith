@@ -12,7 +12,13 @@ import { call, put, select, take } from "redux-saga/effects";
 import { getCurrentPageId, getPageList } from "selectors/editorSelectors";
 import AppsmithConsole from "utils/AppsmithConsole";
 import history, { type AppsmithLocationState } from "utils/history";
-import { isValidURL, matchesURLPattern } from "utils/URLUtils";
+import {
+  ALLOWED_EXTERNAL_NAVIGATION_PROTOCOLS,
+  hasAllowedURLProtocol,
+  isValidURL,
+  matchesURLPattern,
+  parseURL,
+} from "utils/URLUtils";
 import type { TNavigateToDescription } from "workers/Evaluation/fns/navigateTo";
 import { NavigationTargetType } from "workers/Evaluation/fns/navigateTo";
 import { TriggerFailureError } from "../errorUtils";
@@ -81,6 +87,15 @@ export default function* navigateActionSaga(
 
       if (!isValidURL(url))
         throw new TriggerFailureError("Enter a valid URL or page name");
+    }
+
+    const parsedURL = parseURL(url);
+
+    if (
+      !parsedURL ||
+      !hasAllowedURLProtocol(parsedURL, ALLOWED_EXTERNAL_NAVIGATION_PROTOCOLS)
+    ) {
+      throw new TriggerFailureError("Enter a valid URL or page name");
     }
 
     if (target === NavigationTargetType.SAME_WINDOW) {

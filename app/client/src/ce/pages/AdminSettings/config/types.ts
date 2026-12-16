@@ -153,6 +153,7 @@ export const SettingCategories = {
   PROFILE: "profile",
   AI: "ai",
   SUPPORT: "support",
+  ACCOUNT_RECOVERY: "account-recovery",
 };
 
 export enum CategoryType {

@@ -35,6 +35,17 @@ public interface SecureBaseUrlResolverCE {
     Mono<String> resolveSecureBaseUrl(String providedBaseUrl);
 
     /**
+     * Returns the base URL that is set in {@code APPSMITH_BASE_URL}, for a caller that has no request address to
+     * compare it with, such as the emergency account recovery route.
+     * <ul>
+     *   <li>Returns nothing when {@code APPSMITH_BASE_URL} is not set.</li>
+     *   <li>Never uses a value from a request, also when
+     *       {@code APPSMITH_ALLOW_INSECURE_ORIGIN_BASED_LINKS} is true.</li>
+     * </ul>
+     */
+    Mono<String> getConfiguredBaseUrl();
+
+    /**
      * Reports whether this instance is in a state where token-bearing email flows
      * (forgot-password, email verification, invites) can generate links without
      * depending on a request-time hint such as the {@code Origin} header.
