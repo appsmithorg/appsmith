@@ -23,12 +23,12 @@
   --wds-color-bg-danger-hover: #b90707;
 
   --wds-color-icon: #858282;
-  --wds-color-icon-disabled: #716e6e;
+  --wds-color-icon-disabled: #4b4848;
   --wds-color-icon-hover: #4b4848;
 
   --wds-color-text: #090707;
   --wds-color-text-danger: #d91921;
   --wds-color-text-light: #716e6e;
-  --wds-color-text-disabled: #716e6e;
-  --wds-color-text-disabled-light: #a9a7a7;
+  --wds-color-text-disabled: #4b4848;
+  --wds-color-text-disabled-light: #716e6e;
 }
