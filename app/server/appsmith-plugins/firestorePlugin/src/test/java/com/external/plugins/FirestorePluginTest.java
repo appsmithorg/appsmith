@@ -1068,7 +1068,7 @@ public class FirestorePluginTest {
     }
 
     @Test
-    void should_createTheClientOnThePluginThread_when_connectionIsCreated() {
+    void should_createTheClientOnThePluginThread_when_connectionIsCreated() throws NoSuchAlgorithmException {
         // Given
         AtomicReference<String> threadName = new AtomicReference<>();
         FirestoreClientCache clientCache = Mockito.mock(FirestoreClientCache.class);
@@ -1079,7 +1079,10 @@ public class FirestorePluginTest {
         FirestorePlugin.FirestorePluginExecutor executor = new FirestorePlugin.FirestorePluginExecutor(clientCache);
 
         // When
-        executor.datasourceCreate(serviceAccountDatasourceConfig("some-project", "{}", null))
+        executor.datasourceCreate(serviceAccountDatasourceConfig(
+                        "some-project",
+                        serviceAccountJson("some-project", "sa@some-project.iam.gserviceaccount.com"),
+                        null))
                 .block();
 
         // Then
@@ -1336,10 +1339,12 @@ public class FirestorePluginTest {
 
     @ParameterizedTest
     @MethodSource("validOrDefaultDatabaseIds")
-    void should_returnNoErrors_when_databaseIdIsValidOrDefault(String databaseId) {
+    void should_returnNoErrors_when_databaseIdIsValidOrDefault(String databaseId) throws NoSuchAlgorithmException {
         // Given
-        DatasourceConfiguration datasourceConfiguration =
-                serviceAccountDatasourceConfig("some-project", "{}", databaseId);
+        DatasourceConfiguration datasourceConfiguration = serviceAccountDatasourceConfig(
+                "some-project",
+                serviceAccountJson("some-project", "sa@some-project.iam.gserviceaccount.com"),
+                databaseId);
 
         // When
         Set<String> invalids = pluginExecutor.validateDatasource(datasourceConfiguration);
@@ -1369,9 +1374,10 @@ public class FirestorePluginTest {
 
     @ParameterizedTest
     @MethodSource("blankDatabaseUrls")
-    void should_returnNoErrors_when_databaseUrlIsBlank(String databaseUrl) {
+    void should_returnNoErrors_when_databaseUrlIsBlank(String databaseUrl) throws NoSuchAlgorithmException {
         // Given
-        DatasourceConfiguration datasourceConfiguration = serviceAccountDatasourceConfig("some-project", "{}", null);
+        DatasourceConfiguration datasourceConfiguration = serviceAccountDatasourceConfig(
+                "some-project", serviceAccountJson("some-project", "sa@some-project.iam.gserviceaccount.com"), null);
         datasourceConfiguration.setUrl(databaseUrl);
 
         // When
