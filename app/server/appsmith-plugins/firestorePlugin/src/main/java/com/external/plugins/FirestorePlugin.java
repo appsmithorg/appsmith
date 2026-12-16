@@ -28,7 +28,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.api.core.ApiFuture;
 import com.google.api.gax.rpc.ApiException;
 import com.google.api.gax.rpc.StatusCode;
-import com.google.auth.oauth2.GoogleCredentials;
+import com.google.auth.oauth2.ServiceAccountCredentials;
 import com.google.cloud.Timestamp;
 import com.google.cloud.firestore.Blob;
 import com.google.cloud.firestore.BsonObjectId;
@@ -59,10 +59,8 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1060,15 +1058,13 @@ public class FirestorePlugin extends BasePlugin {
         Firestore createClient(DatasourceConfiguration datasourceConfiguration) {
             throwIfInvalid(datasourceConfiguration);
             final DBAuth authentication = (DBAuth) datasourceConfiguration.getAuthentication();
-            GoogleCredentials credentials;
+            final ServiceAccountCredentials credentials;
+            // throwIfInvalid has already checked the key. The check runs again here so that this method is safe on
+            // its own.
             try {
-                credentials = GoogleCredentials.fromStream(
-                        new ByteArrayInputStream(authentication.getPassword().getBytes(StandardCharsets.UTF_8)));
-            } catch (IOException e) {
-                throw new AppsmithPluginException(
-                        AppsmithPluginError.PLUGIN_DATASOURCE_ARGUMENT_ERROR,
-                        FirestoreErrorMessages.DS_VALIDATION_FAILED_FOR_SERVICE_ACC_CREDENTIALS_ERROR_MSG,
-                        e.getMessage());
+                credentials = FirestoreServiceAccountKey.toCredentials(authentication.getPassword());
+            } catch (FirestoreServiceAccountKey.RejectedKeyException e) {
+                throw new AppsmithPluginException(AppsmithPluginError.PLUGIN_DATASOURCE_ARGUMENT_ERROR, e.getMessage());
             }
 
             // The Database URL is a Realtime Database setting, which Firestore does not use.
@@ -1218,6 +1214,12 @@ public class FirestorePlugin extends BasePlugin {
 
                 if (StringUtils.isEmpty(authentication.getPassword())) {
                     invalids.add(FirestoreErrorMessages.DS_MISSING_CLIENTJSON_ERROR_MSG);
+                } else {
+                    try {
+                        FirestoreServiceAccountKey.toCredentials(authentication.getPassword());
+                    } catch (FirestoreServiceAccountKey.RejectedKeyException e) {
+                        invalids.add(e.getMessage());
+                    }
                 }
             }
 
