@@ -530,8 +530,75 @@ public class DataUtilsTest {
         StepVerifier.create(result)
                 .expectErrorSatisfies(error -> Assertions.assertThat(error)
                         .isInstanceOf(AppsmithPluginException.class)
+                        .hasMessage(
+                                "Unsupported charset in multipart file Content-Type: text/plain;charset=NO_SUCH_CHARSET")
                         .extracting(e -> ((AppsmithPluginException) e).getError())
                         .isEqualTo(AppsmithPluginError.PLUGIN_DATASOURCE_ARGUMENT_ERROR))
+                .verify();
+    }
+
+    @Test
+    void should_preserveRawBytes_when_binaryDataFormatUsesTextMediaType() {
+        // Given
+        List<Property> properties = new ArrayList<>();
+        Property binaryTextFilePart = new Property(
+                "upload",
+                "{\"name\": \"notes.txt\", \"type\": \"text/plain\", \"dataFormat\": \"Binary\", \"data\": \"a\\u00e9b\"}");
+        binaryTextFilePart.setType("file");
+        properties.add(binaryTextFilePart);
+
+        BodyInserter<Object, MockClientHttpRequest> bodyInserter =
+                (BodyInserter<Object, MockClientHttpRequest>) dataUtils.parseMultipartFileData(properties);
+        MockClientHttpRequest request = new MockClientHttpRequest(HttpMethod.POST, URI.create("https://example.com"));
+
+        // When
+        Mono<Void> result = bodyInserter.insert(request, this.context);
+
+        // Then
+        StepVerifier.create(result).expectComplete().verify();
+        StepVerifier.create(DataBufferUtils.join(request.getBody()))
+                .consumeNextWith(dataBuffer -> {
+                    byte[] resultBytes = new byte[dataBuffer.readableByteCount()];
+                    dataBuffer.read(resultBytes);
+                    DataBufferUtils.release(dataBuffer);
+                    String latin1Content = new String(resultBytes, StandardCharsets.ISO_8859_1);
+
+                    Assertions.assertThat(latin1Content).contains("a\u00e9b");
+                    Assertions.assertThat(latin1Content).doesNotContain("a\u00c3\u00a9b");
+                })
+                .expectComplete()
+                .verify();
+    }
+
+    @Test
+    void should_encodeUtf8_when_textDataFormatUsesOctetStreamMediaType() {
+        // Given
+        List<Property> properties = new ArrayList<>();
+        Property textFilePart = new Property(
+                "notes",
+                "{\"name\": \"notes.bin\", \"type\": \"application/octet-stream\", \"dataFormat\": \"Text\", \"data\": \"caf\\u00e9\"}");
+        textFilePart.setType("file");
+        properties.add(textFilePart);
+
+        BodyInserter<Object, MockClientHttpRequest> bodyInserter =
+                (BodyInserter<Object, MockClientHttpRequest>) dataUtils.parseMultipartFileData(properties);
+        MockClientHttpRequest request = new MockClientHttpRequest(HttpMethod.POST, URI.create("https://example.com"));
+
+        // When
+        Mono<Void> result = bodyInserter.insert(request, this.context);
+
+        // Then
+        StepVerifier.create(result).expectComplete().verify();
+        StepVerifier.create(DataBufferUtils.join(request.getBody()))
+                .consumeNextWith(dataBuffer -> {
+                    byte[] resultBytes = new byte[dataBuffer.readableByteCount()];
+                    dataBuffer.read(resultBytes);
+                    DataBufferUtils.release(dataBuffer);
+                    String utf8Content = new String(resultBytes, StandardCharsets.UTF_8);
+
+                    Assertions.assertThat(utf8Content).contains("caf\u00e9");
+                })
+                .expectComplete()
                 .verify();
     }
 }

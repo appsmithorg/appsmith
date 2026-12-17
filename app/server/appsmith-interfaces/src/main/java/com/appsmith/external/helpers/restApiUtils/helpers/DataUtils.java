@@ -322,7 +322,14 @@ public class DataUtils {
                 if (dataString.contains(BASE64_DELIMITER)) {
                     processBase64Data(dataString, key, bodyBuilder, outputMessage, dto.getName(), dto.getType());
                 } else {
-                    processRegularData(dataString, key, bodyBuilder, outputMessage, dto.getName(), dto.getType());
+                    processRegularData(
+                            dataString,
+                            key,
+                            bodyBuilder,
+                            outputMessage,
+                            dto.getName(),
+                            dto.getType(),
+                            dto.getDataFormat());
                 }
             }
         } else if (normalized.contains(BASE64_DELIMITER)) {
@@ -368,7 +375,8 @@ public class DataUtils {
             MultipartBodyBuilder bodyBuilder,
             ClientHttpRequest outputMessage,
             String filename,
-            String mimeType) {
+            String mimeType,
+            String dataFormat) {
         MediaType mediaType;
         try {
             mediaType = MediaType.valueOf(mimeType);
@@ -383,12 +391,18 @@ public class DataUtils {
             }
             throw e;
         }
-        Charset charset = resolveRegularDataCharset(data, mediaType, mimeType);
+        Charset charset = resolveRegularDataCharset(data, mediaType, mimeType, dataFormat);
         byte[] bytes = data.getBytes(charset);
         addPartToBody(bodyBuilder, key, bytes, outputMessage, filename, mediaType);
     }
 
-    private Charset resolveRegularDataCharset(String data, MediaType mediaType, String mimeType) {
+    private Charset resolveRegularDataCharset(String data, MediaType mediaType, String mimeType, String dataFormat) {
+        // Binary FilePicker retains the file's MIME type (e.g. text/plain) while storing raw bytes
+        // as 0x00..0xFF characters via FileReader.readAsBinaryString.
+        if ("Binary".equalsIgnoreCase(dataFormat) && !containsNonSingleByteChar(data)) {
+            return StandardCharsets.ISO_8859_1;
+        }
+
         try {
             Charset declaredCharset = mediaType.getCharset();
             if (declaredCharset != null) {
@@ -400,9 +414,9 @@ public class DataUtils {
                     "Unsupported charset in multipart file Content-Type: " + mimeType);
         }
 
-        // Preserve single-byte (0x00..0xFF) binary strings (e.g. FileReader.readAsBinaryString) as raw bytes
-        // for binary media types, while encoding textual payloads and non-Latin-1 characters as UTF-8.
-        if (isTextMediaType(mediaType) || containsNonSingleByteChar(data)) {
+        // Preserve single-byte (0x00..0xFF) binary strings as raw bytes for non-text media types when
+        // dataFormat is omitted, while encoding Text FilePicker parts, textual payloads, and Unicode as UTF-8.
+        if ("Text".equalsIgnoreCase(dataFormat) || isTextMediaType(mediaType) || containsNonSingleByteChar(data)) {
             return StandardCharsets.UTF_8;
         }
         return StandardCharsets.ISO_8859_1;
