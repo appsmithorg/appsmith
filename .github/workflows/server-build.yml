@@ -178,7 +178,7 @@ jobs:
       - name: Build
         if: steps.run_result.outputs.run_result != 'success'
         run: |
-          ./build.sh -DskipTests
+          ./build.sh -DskipTests -T 2C
 
       # Test the code
       - name: Run only tests
