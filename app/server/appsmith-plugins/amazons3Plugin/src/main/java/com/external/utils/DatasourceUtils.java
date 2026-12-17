@@ -53,7 +53,7 @@ public class DatasourceUtils {
      * Group 1 match: fra1
      */
     public static String DIGITAL_OCEAN_URL_ENDPOINT_PATTERN =
-            "^(?:(?i:https?)://)?(?:[^./]+\\.)?((?!cdn\\.)[^./]+)(?:\\.cdn)?\\.digitaloceanspaces\\.com/?$";
+            "^(?:(?i:https?)://)?(?:[^./?#@:\\s]+\\.)?((?!cdn\\.)[^./?#@:\\s]+)(?:\\.cdn)?\\.digitaloceanspaces\\.com/?$";
 
     public static int DIGITAL_OCEAN_REGION_GROUP_INDEX = 1;
 

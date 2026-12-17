@@ -110,6 +110,9 @@ class DatasourceUtilsTest {
                 "https://cdn.digitaloceanspaces.com",
                 "appsmith..sfo3.digitaloceanspaces.com",
                 "a.b.nyc3.digitaloceanspaces.com",
+                "https://foo?x=bar.nyc3.digitaloceanspaces.com",
+                "https://foo#frag.nyc3.digitaloceanspaces.com",
+                "https://user:pass@nyc3.digitaloceanspaces.com",
                 "https://nyc3.digitaloceanspaces.com/my-bucket",
                 "ftp://nyc3.digitaloceanspaces.com",
                 "https://nyc3.example.com"
