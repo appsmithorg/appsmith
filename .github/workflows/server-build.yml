@@ -55,7 +55,7 @@ defaults:
     working-directory: app/server
 
 jobs:
-  server-unit-tests:
+  server-build:
     runs-on: ubuntu-22.04-8core
 
     # Service containers to run with this job. Required for running tests
