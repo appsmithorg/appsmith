@@ -1,5 +1,6 @@
 import React, { useMemo } from "react";
 import ReactJson from "react-json-view";
+import { isNil } from "lodash";
 
 import { JsonWrapper } from "components/editorComponents/Debugger/ErrorLogs/components/LogCollapseData";
 import LogHelper from "components/editorComponents/Debugger/ErrorLogs/components/LogHelper";
@@ -11,6 +12,7 @@ import { type Action } from "entities/Action";
 import type { ActionResponse } from "api/ActionAPI";
 import type { SourceEntity } from "entities/AppsmithConsole";
 
+import { getErrorAsString } from "sagas/ActionExecution/errorUtils";
 import { getErrorMessageFromActionResponse } from "../../utils";
 import { REACT_JSON_PROPS } from "../../constants";
 import * as Styled from "../../styles";
@@ -77,12 +79,12 @@ export const ErrorView: React.FC<ErrorViewProps> = ({
         <Styled.ErrorContent>
           <Styled.ErrorDefaultMessage>
             Request has failed to execute
-            {errorMessage && ":"}
+            {!isNil(errorMessage) && ":"}
           </Styled.ErrorDefaultMessage>
           <div data-testid="t--response-error">{errorTitle}</div>
           <LogHelper
             logType={LOG_TYPE.ACTION_EXECUTION_ERROR}
-            message={`${errorMessage}`}
+            message={`${getErrorAsString(errorMessage)}`}
             name="PluginExecutionError"
             pluginErrorDetails={
               actionResponse && actionResponse.pluginErrorDetails

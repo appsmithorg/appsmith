@@ -169,7 +169,7 @@ instance must never acquire an agent-facing endpoint, a data layer, or JS author
 upgrade — an administrator opts each layer in explicitly. Once enabled, the authenticated surface is still reachable
 only with a valid, user-scoped `mcp_…` token that the user creates for themselves.
 
-**How to enable.** Each layer is an Admin switch (Admin Settings → MCP Server (BETA), or the environment variables
+**How to enable.** Each layer is an Admin switch (Admin Settings → MCP Server, or the environment variables
 below). The `APPSMITH_MCP_ENABLED` gate is enforced server-side: the auth filter is evaluated per request, so while
 it is off `mcp_…` tokens are rejected (401) and cannot be created or rotated at all — not merely deprived of the
 `/mcp` route. (Applying the change restarts the backend process, which re-reads the configuration.)
