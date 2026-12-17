@@ -95,6 +95,17 @@ public class FirestoreErrorMessages extends BasePluginErrorMessages {
     public static final String DS_VALIDATION_FAILED_FOR_SERVICE_ACC_CREDENTIALS_ERROR_MSG =
             "Validation failed for field 'Service account credentials'. Please check the "
                     + "value provided in the 'Service account credentials' field.";
+
+    public static final String DS_UNSUPPORTED_CREDENTIAL_TYPE_ERROR_MSG =
+            "Use a service account key. The Service account credentials field accepts only the JSON key file of a "
+                    + "Google service account, which has \"type\": \"service_account\". You can create one in the "
+                    + "Google Cloud console under IAM & Admin > Service accounts > Keys.";
+
+    public static final String DS_NON_GOOGLE_ENDPOINT_ERROR_MSG =
+            "The service account key has a token_uri or universe_domain outside Google Cloud's public endpoints, "
+                    + "and Appsmith supports only keys for those endpoints. Paste the key file exactly as Google "
+                    + "Cloud provides it.";
+
     public static final String DS_MISSING_PROJECT_ID_AND_CLIENTJSON_ERROR_MSG =
             "Missing ProjectID and ClientJSON in datasource.";
 

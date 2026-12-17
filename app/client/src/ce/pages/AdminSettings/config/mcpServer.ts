@@ -36,7 +36,7 @@ export const config: AdminConfigType = {
   type: SettingCategories.MCP_SERVER,
   categoryType: CategoryType.ORGANIZATION,
   controlType: SettingTypes.GROUP,
-  title: "MCP Server (BETA)",
+  title: "MCP Server",
   canSave: true,
   settings: [MCP_ENABLED_SETTING],
 };
@@ -44,8 +44,10 @@ export const config: AdminConfigType = {
 export const getMcpServerConfig = (
   isMultiOrgEnabled: boolean,
 ): AdminConfigType => {
+  // The MCP keys page is registered only when the admin settings load, so both cases reload the page after a save:
+  // multi-org refreshes it, and single-org reloads it once the server has restarted.
   return isMultiOrgEnabled
-    ? config
+    ? { ...config, needsRefresh: true }
     : {
         ...config,
         categoryType: CategoryType.INSTANCE,
