@@ -97,7 +97,9 @@ public class FilterDataServiceCE implements IFilterDataServiceCE {
                             DataType.DATE,
                             DataType.TIME,
                             DataType.TIMESTAMP,
-                            DataType.ARRAY),
+                            DataType.ARRAY,
+                            DataType.JSON_OBJECT,
+                            DataType.BSON),
             DataType.DATE, Set.of(),
             DataType.TIMESTAMP, Set.of());
 

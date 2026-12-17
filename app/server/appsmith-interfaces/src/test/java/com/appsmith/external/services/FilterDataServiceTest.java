@@ -1638,4 +1638,25 @@ public class FilterDataServiceTest {
         // Then
         assertThat(numericFiltered).hasSize(2);
     }
+
+    @Test
+    void should_preserveObjectAndBsonValues_when_columnWidensToString() throws IOException {
+        // Given
+        String data = "["
+                + "{\"payload\": \"{\\\"a\\\":1}\", \"bsonCol\": \"{a: 1}\"},"
+                + "{\"payload\": \"123\", \"bsonCol\": \"456\"}"
+                + "]";
+        ArrayNode items = (ArrayNode) objectMapper.readTree(data);
+
+        // When
+        ArrayNode allRows = filterDataService.filterDataNew(
+                items, new UQIDataFilterParams(new Condition(), null, null, null), NUMERIC_AS_DOUBLE);
+
+        // Then
+        assertThat(allRows).hasSize(2);
+        assertThat(allRows.get(0).get("payload").asText()).isEqualTo("{\"a\":1}");
+        assertThat(allRows.get(1).get("payload").asText()).isEqualTo("123");
+        assertThat(allRows.get(0).get("bsonCol").asText()).isEqualTo("{a: 1}");
+        assertThat(allRows.get(1).get("bsonCol").asText()).isEqualTo("456");
+    }
 }
