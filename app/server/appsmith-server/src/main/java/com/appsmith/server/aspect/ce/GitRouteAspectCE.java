@@ -422,8 +422,9 @@ public class GitRouteAspectCE {
         ArtifactType artifactType = ctx.getGitRoute().artifactType();
         String fieldValue = ctx.getFieldValue();
 
-        // Standard artifact lookup by ID
-        return gitRouteArtifact.getArtifact(artifactType, fieldValue);
+        // Standard artifact lookup by ID, using the permission this operation declares.
+        return gitRouteArtifact.getArtifact(
+                artifactType, fieldValue, ctx.getGitRoute().operation().getPermission());
     }
 
     /**
@@ -471,7 +472,9 @@ public class GitRouteAspectCE {
     protected Mono<?> parent(Context ctx) {
         ArtifactType artifactType = ctx.getGitRoute().artifactType();
         String parentArtifactId = ctx.getArtifact().getGitArtifactMetadata().getDefaultArtifactId();
-        return gitRouteArtifact.getArtifact(artifactType, parentArtifactId);
+        // The parent carries the same policies as the route artifact, so it uses the same permission.
+        return gitRouteArtifact.getArtifact(
+                artifactType, parentArtifactId, ctx.getGitRoute().operation().getPermission());
     }
 
     /**
