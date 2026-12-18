@@ -6,7 +6,6 @@ import com.appsmith.server.constants.FieldName;
 import com.appsmith.server.constants.RateLimitConstants;
 import com.appsmith.server.constants.Security;
 import com.appsmith.server.domains.Application;
-import com.appsmith.server.domains.LoginSource;
 import com.appsmith.server.domains.User;
 import com.appsmith.server.dtos.ResendEmailVerificationDTO;
 import com.appsmith.server.helpers.RedirectHelper;
@@ -33,7 +32,6 @@ import org.springframework.security.web.server.WebFilterExchange;
 import org.springframework.security.web.server.authentication.ServerAuthenticationSuccessHandler;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
-import reactor.core.scheduler.Schedulers;
 
 import java.net.URI;
 import java.net.URLDecoder;
@@ -259,31 +257,9 @@ public class AuthenticationSuccessHandlerCE implements ServerAuthenticationSucce
             // If the user object was created within the last 5 seconds, we treat it as a new user.
             isFromSignup = user.getCreatedAt().isAfter(Instant.now().minusSeconds(5));
 
-            // Check the existing login source with the authentication source and then update the login source,
-            // if they are not the same.
-            // Also, since this is OAuth2 authentication, we remove the password from user resource object, in order to
-            // invalidate any password which may have been set during a form login.
-            LoginSource authenticationLoginSource = LoginSource.fromString(
-                    ((OAuth2AuthenticationToken) authentication).getAuthorizedClientRegistrationId());
-            if (!authenticationLoginSource.equals(user.getSource())) {
-                user.setPassword(null);
-                user.setSource(authenticationLoginSource);
-                // Update the user in separate thread. The write changes only these fields, including the email
-                // verification exemption set above, and applies only while the account is not blocked, so a block
-                // set during this sign-in stays.
-                userRepository
-                        .updateUnlessBlocked(
-                                user.getId(),
-                                Bridge.update()
-                                        .set(User.Fields.password, null)
-                                        .set(User.Fields.source, authenticationLoginSource)
-                                        .set(User.Fields.emailVerificationRequired, FALSE))
-                        .subscribeOn(Schedulers.boundedElastic())
-                        .subscribe(
-                                updated -> {},
-                                error ->
-                                        log.error("Could not update the login source of user {}", user.getId(), error));
-            }
+            // The account's password and login source are not changed here. A sign-in that links an existing account
+            // changes them where it is linked (SsoIdentityLinkService), and only when the account's email was never
+            // verified.
             if (isFromSignup) {
                 final boolean isFromSignupFinal = isFromSignup;
                 redirectionMono = workspaceServiceHelper

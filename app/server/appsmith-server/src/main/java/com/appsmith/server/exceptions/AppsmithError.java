@@ -432,6 +432,15 @@ public enum AppsmithError {
             "Invalid login method",
             ErrorType.INTERNAL_ERROR,
             null),
+    SSO_ACCOUNT_LINK_REFUSED(
+            401,
+            AppsmithErrorCode.SSO_ACCOUNT_LINK_REFUSED.getCode(),
+            "An account with this email already exists. Sign in the way you usually do, or ask your administrator"
+                    + " to allow this sign-in method for existing accounts.",
+            AppsmithErrorAction.DEFAULT,
+            "SSO sign-in not linked",
+            ErrorType.AUTHENTICATION_ERROR,
+            null),
     INVALID_GIT_CONFIGURATION(
             400,
             AppsmithErrorCode.INVALID_GIT_CONFIGURATION.getCode(),

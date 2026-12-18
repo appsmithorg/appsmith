@@ -1,0 +1,351 @@
+package com.appsmith.server.services.ce;
+
+import com.appsmith.external.constants.AnalyticsEvents;
+import com.appsmith.server.configurations.CommonConfig;
+import com.appsmith.server.domains.LoginSource;
+import com.appsmith.server.domains.SsoIdentityLink;
+import com.appsmith.server.domains.SsoIdentityLink.LinkedVia;
+import com.appsmith.server.domains.User;
+import com.appsmith.server.dtos.SsoSignIn;
+import com.appsmith.server.exceptions.AppsmithError;
+import com.appsmith.server.exceptions.AppsmithException;
+import com.appsmith.server.helpers.UserOrganizationHelper;
+import com.appsmith.server.helpers.UserUtils;
+import com.appsmith.server.helpers.ce.bridge.Bridge;
+import com.appsmith.server.helpers.ce.bridge.BridgeUpdate;
+import com.appsmith.server.repositories.UserRepository;
+import com.appsmith.server.services.AnalyticsService;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.util.StringUtils;
+import reactor.core.publisher.Mono;
+
+import java.time.Instant;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+/**
+ * Decides which account an SSO sign-in reaches (GHSA-gm5p-mxj2-wgxp).
+ *
+ * <ol>
+ *   <li>A provider user with an identity link signs in to the linked account; the email is not read.
+ *   <li>Without a link, a sign-in whose email no account has creates the account, under the sign-up rules, and links
+ *       it. An email in {@code APPSMITH_ADMIN_EMAILS} creates an account only when the provider verified it.
+ *   <li>Without a link, a sign-in whose email an account has links that account only when that is trusted
+ *       ({@link #trustFor}); otherwise it is refused with {@link AppsmithError#SSO_ACCOUNT_LINK_REFUSED} and nothing
+ *       is written to the account.
+ * </ol>
+ */
+@Slf4j
+public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
+
+    /** The analytics and audit properties of {@link AnalyticsEvents#SSO_ACCOUNT_LINKED}. */
+    public static final String PROPERTY_PROVIDER = "ssoProvider";
+
+    public static final String PROPERTY_LINKED_VIA = "ssoLinkedVia";
+
+    protected final ReactiveMongoTemplate mongoTemplate;
+    protected final UserRepository userRepository;
+    protected final UserOrganizationHelper userOrganizationHelper;
+    protected final UserUtils userUtils;
+    protected final CommonConfig commonConfig;
+    protected final AnalyticsService analyticsService;
+
+    public SsoIdentityLinkServiceCEImpl(
+            ReactiveMongoTemplate mongoTemplate,
+            UserRepository userRepository,
+            UserOrganizationHelper userOrganizationHelper,
+            UserUtils userUtils,
+            CommonConfig commonConfig,
+            AnalyticsService analyticsService) {
+        this.mongoTemplate = mongoTemplate;
+        this.userRepository = userRepository;
+        this.userOrganizationHelper = userOrganizationHelper;
+        this.userUtils = userUtils;
+        this.commonConfig = commonConfig;
+        this.analyticsService = analyticsService;
+    }
+
+    @Override
+    public Mono<User> findOrCreateUser(
+            SsoSignIn signIn, Function<User, Mono<User>> admit, Supplier<Mono<User>> create) {
+        if (!namesProviderUser(signIn)) {
+            // Without the provider's ID for the user nothing can be linked, and the email alone is not enough.
+            log.warn("SSO sign-in through {} refused: the provider named no user ID", signIn.provider());
+            return Mono.error(new AppsmithException(AppsmithError.SSO_ACCOUNT_LINK_REFUSED));
+        }
+        // The setup is read once, so the link lookup and the link write name the same one.
+        return setupOf(signIn).map(signIn::withSetup).flatMap(scoped -> findLinkedAccount(scoped)
+                .map(Optional::of)
+                .switchIfEmpty(Mono.just(Optional.empty()))
+                .flatMap(linked -> linked.isPresent() ? admit.apply(linked.get()) : unlinked(scoped, admit, create)));
+    }
+
+    @Override
+    public Mono<User> findLinkedAccount(SsoSignIn signIn) {
+        if (!namesProviderUser(signIn)) {
+            return Mono.empty();
+        }
+        return linkIdOf(signIn)
+                .flatMap(linkId -> mongoTemplate.findById(linkId, SsoIdentityLink.class))
+                .flatMap(this::linkedAccount)
+                .flatMap(Mono::justOrEmpty);
+    }
+
+    @Override
+    public Mono<LinkedVia> trustToLink(SsoSignIn signIn, User account) {
+        return trustFor(signIn, account);
+    }
+
+    @Override
+    public Mono<User> link(SsoSignIn signIn, User account, LinkedVia linkedVia, boolean existingAccount) {
+        if (!existingAccount) {
+            return writeLinkIfNamed(signIn, account, linkedVia).thenReturn(account);
+        }
+        // The unproven password goes before the link is written: a link that outlives a failed removal would send every
+        // later sign-in down the linked path, which never removes it.
+        return removeUnprovenPassword(account, signIn, linkedVia)
+                .flatMap(cleared -> writeLinkIfNamed(signIn, cleared, linkedVia)
+                        .then(Mono.defer(() -> recordLinkToExistingAccount(cleared, signIn, linkedVia))));
+    }
+
+    /** Writes the link when the sign-in names its provider user; one that names none links nothing. */
+    private Mono<Void> writeLinkIfNamed(SsoSignIn signIn, User account, LinkedVia linkedVia) {
+        if (!namesProviderUser(signIn)) {
+            return Mono.empty();
+        }
+        return userOrganizationHelper
+                .getCurrentUserOrganizationId()
+                .zipWith(setupOf(signIn))
+                .flatMap(scope -> writeLink(scope.getT1(), scope.getT2(), signIn, account, linkedVia));
+    }
+
+    private static boolean namesProviderUser(SsoSignIn signIn) {
+        return StringUtils.hasText(signIn.subject()) && StringUtils.hasText(signIn.issuer());
+    }
+
+    private Mono<String> linkIdOf(SsoSignIn signIn) {
+        return userOrganizationHelper
+                .getCurrentUserOrganizationId()
+                .zipWith(setupOf(signIn))
+                .map(scope -> SsoIdentityLink.idOf(
+                        scope.getT1(), signIn.provider(), signIn.issuer(), signIn.subject(), scope.getT2()));
+    }
+
+    /**
+     * The SAML setup a link of this sign-in belongs to ({@link SsoIdentityLink#getSetup}): the one the sign-in names,
+     * else empty, for a provider whose links outlive its setup, which is every provider in this edition.
+     */
+    protected Mono<String> setupOf(SsoSignIn signIn) {
+        return Mono.just(signIn.setup() == null ? "" : signIn.setup());
+    }
+
+    /**
+     * The account a link names; empty when the link names an account that no longer exists, after the link is
+     * deleted, so the sign-in continues as for a provider user with no link.
+     */
+    private Mono<Optional<User>> linkedAccount(SsoIdentityLink link) {
+        return userRepository.findById(link.getUserId()).map(Optional::of).switchIfEmpty(Mono.defer(() -> mongoTemplate
+                .remove(
+                        Query.query(Criteria.where(SsoIdentityLink.Fields.id)
+                                .is(link.getId())
+                                .and(SsoIdentityLink.Fields.userId)
+                                .is(link.getUserId())),
+                        SsoIdentityLink.class)
+                .thenReturn(Optional.empty())));
+    }
+
+    private Mono<User> unlinked(SsoSignIn signIn, Function<User, Mono<User>> admit, Supplier<Mono<User>> create) {
+        return userOrganizationHelper
+                .getCurrentUserOrganizationId()
+                .flatMap(organizationId -> findByEmail(signIn.email(), organizationId)
+                        .map(Optional::of)
+                        .switchIfEmpty(Mono.just(Optional.empty())))
+                .flatMap(found ->
+                        found.isPresent() ? existingAccount(signIn, found.get(), admit) : newAccount(signIn, create));
+    }
+
+    private Mono<User> existingAccount(SsoSignIn signIn, User account, Function<User, Mono<User>> admit) {
+        return trustFor(signIn, account)
+                .switchIfEmpty(Mono.defer(() -> {
+                    log.warn(
+                            "SSO sign-in through {} refused: it is not linked to the account with its email, and"
+                                    + " that email is not trusted for linking",
+                            signIn.provider());
+                    return Mono.error(new AppsmithException(AppsmithError.SSO_ACCOUNT_LINK_REFUSED));
+                }))
+                .flatMap(
+                        linkedVia -> admit.apply(account).flatMap(admitted -> link(signIn, admitted, linkedVia, true)));
+    }
+
+    private Mono<User> newAccount(SsoSignIn signIn, Supplier<Mono<User>> create) {
+        if (isAdminEmail(signIn.email())
+                && !(Boolean.TRUE.equals(signIn.emailVerified())
+                        && verifiedEmailVouchesForInstanceAdmins(signIn.provider()))) {
+            log.warn(
+                    "SSO sign-in through {} refused: a new account for an instance admin email needs an email the"
+                            + " provider verified",
+                    signIn.provider());
+            return Mono.error(new AppsmithException(AppsmithError.SSO_ACCOUNT_LINK_REFUSED));
+        }
+        return create.get().flatMap(created -> link(signIn, created, LinkedVia.NEW_ACCOUNT, false));
+    }
+
+    /**
+     * Whether a sign-in with no link may link the account that has its email, and why; empty when it may not. An
+     * instance admin's account is linked only by a prior sign-in of the same provider user or an email the provider
+     * verified, never by a rule that trusts the email without either.
+     */
+    protected Mono<LinkedVia> trustFor(SsoSignIn signIn, User account) {
+        return isInstanceAdmin(account).flatMap(instanceAdmin -> priorSignIn(signIn, account)
+                .switchIfEmpty(Mono.defer(() -> verifiedEmail(signIn, instanceAdmin)))
+                .switchIfEmpty(Mono.defer(() -> instanceAdmin ? Mono.empty() : trustedWithoutProof(signIn, account))));
+    }
+
+    /** The same provider user signed in to this account before identity links existed. None in this edition. */
+    protected Mono<LinkedVia> priorSignIn(SsoSignIn signIn, User account) {
+        return Mono.empty();
+    }
+
+    private Mono<LinkedVia> verifiedEmail(SsoSignIn signIn, boolean instanceAdmin) {
+        boolean verified = Boolean.TRUE.equals(signIn.emailVerified())
+                && (!instanceAdmin || verifiedEmailVouchesForInstanceAdmins(signIn.provider()));
+        return verified ? Mono.just(LinkedVia.VERIFIED_EMAIL) : Mono.empty();
+    }
+
+    /** Whether the provider's {@code email_verified} is enough to link an instance admin's account. */
+    protected boolean verifiedEmailVouchesForInstanceAdmins(String provider) {
+        return true;
+    }
+
+    /**
+     * Rules that link an account that is not an instance admin's without a verified email. A GitHub sign-in names a
+     * GitHub login, which has no {@code @}, so it can only match an account GitHub created; such an account is linked
+     * to the first GitHub user who signs in to it.
+     */
+    protected Mono<LinkedVia> trustedWithoutProof(SsoSignIn signIn, User account) {
+        if (LoginSource.GITHUB.equals(signIn.loginSource()) && LoginSource.GITHUB.equals(account.getSource())) {
+            return hasLink(account.getId(), signIn.provider())
+                    .flatMap(linked -> linked ? Mono.empty() : Mono.just(LinkedVia.GITHUB_ACCOUNT));
+        }
+        return Mono.empty();
+    }
+
+    /** Whether any provider user of {@code provider} is linked to the account; any provider when it is null. */
+    protected Mono<Boolean> hasLink(String userId, String provider) {
+        Criteria criteria = Criteria.where(SsoIdentityLink.Fields.userId).is(userId);
+        if (provider != null) {
+            criteria = criteria.and(SsoIdentityLink.Fields.provider).is(provider);
+        }
+        return mongoTemplate.exists(Query.query(criteria), SsoIdentityLink.class);
+    }
+
+    protected Mono<Boolean> isInstanceAdmin(User account) {
+        if (isAdminEmail(account.getEmail())) {
+            return Mono.just(true);
+        }
+        return userUtils.isSuperUser(account).defaultIfEmpty(false);
+    }
+
+    protected boolean isAdminEmail(String email) {
+        return StringUtils.hasText(email)
+                && commonConfig.getAdminEmails() != null
+                && commonConfig.getAdminEmails().stream().anyMatch(admin -> admin.equalsIgnoreCase(email.trim()));
+    }
+
+    /**
+     * Writes the link. A concurrent sign-in of the same provider user may have written it first: that one stands when
+     * it names the same account, and this sign-in is refused when it names another.
+     */
+    private Mono<Void> writeLink(
+            String organizationId, String setup, SsoSignIn signIn, User user, LinkedVia linkedVia) {
+        String linkId =
+                SsoIdentityLink.idOf(organizationId, signIn.provider(), signIn.issuer(), signIn.subject(), setup);
+        SsoIdentityLink link = new SsoIdentityLink();
+        link.setId(linkId);
+        link.setOrganizationId(organizationId);
+        link.setProvider(signIn.provider());
+        link.setIssuer(signIn.issuer());
+        link.setSubject(signIn.subject());
+        link.setSetup(StringUtils.hasText(setup) ? setup : null);
+        link.setUserId(user.getId());
+        link.setLinkedVia(linkedVia);
+        link.setCreatedAt(Instant.now());
+        return mongoTemplate.insert(link).then().onErrorResume(DuplicateKeyException.class, duplicate -> mongoTemplate
+                .findById(linkId, SsoIdentityLink.class)
+                .filter(existing -> user.getId().equals(existing.getUserId()))
+                .switchIfEmpty(Mono.error(new AppsmithException(AppsmithError.SSO_ACCOUNT_LINK_REFUSED)))
+                .then());
+    }
+
+    /** Links that only record a provider user who signed in to the account before identity links existed. */
+    private static final Set<LinkedVia> SIGNED_IN_BEFORE = Set.of(LinkedVia.PRIOR_SIGN_IN);
+
+    /**
+     * Before a sign-in is linked to an account that existed before it. A password the account holder never proved the
+     * email of (the account's email is not verified) is removed, so whoever created the account with that email
+     * cannot sign in to it any more; the account then signs in through the provider. A verified account keeps its
+     * password and its login source, and so does an account the same provider user signed in to before, whose password
+     * was set since.
+     */
+    protected Mono<User> removeUnprovenPassword(User user, SsoSignIn signIn, LinkedVia linkedVia) {
+        if (user.getPassword() == null
+                || Boolean.TRUE.equals(user.getEmailVerified())
+                || SIGNED_IN_BEFORE.contains(linkedVia)) {
+            return Mono.just(user);
+        }
+        LoginSource source = signIn.loginSource();
+        BridgeUpdate update = Bridge.update().set(User.Fields.password, null);
+        if (source != null) {
+            update.set(User.Fields.source, source);
+        }
+        // One write that applies only while the account is not blocked, so a block set after the account was read
+        // stays, and a blocked account is not linked.
+        return userRepository.updateUnlessBlocked(user.getId(), update).flatMap(updated -> {
+            if (!Boolean.TRUE.equals(updated)) {
+                log.warn("SSO sign-in through {} refused: user {} is blocked", signIn.provider(), user.getId());
+                return Mono.error(new AppsmithException(AppsmithError.UNAUTHORIZED_ACCESS));
+            }
+            user.setPassword(null);
+            if (source != null) {
+                user.setSource(source);
+            }
+            return Mono.just(user);
+        });
+    }
+
+    /** After a sign-in is linked to an account that existed before it: the link goes to analytics and the audit log. */
+    protected Mono<User> recordLinkToExistingAccount(User user, SsoSignIn signIn, LinkedVia linkedVia) {
+        log.info(
+                "SSO sign-in through {} linked to an existing account (userId={}, via={})",
+                signIn.provider(),
+                user.getId(),
+                linkedVia);
+        Map<String, Object> properties =
+                Map.of(PROPERTY_PROVIDER, signIn.provider(), PROPERTY_LINKED_VIA, linkedVia.name());
+        return analyticsService
+                .sendObjectEvent(AnalyticsEvents.SSO_ACCOUNT_LINKED, user, properties)
+                .onErrorResume(error -> {
+                    log.error("Could not record the SSO account link for userId={}", user.getId(), error);
+                    return Mono.just(user);
+                })
+                .thenReturn(user);
+    }
+
+    private Mono<User> findByEmail(String email, String organizationId) {
+        if (!StringUtils.hasText(email)) {
+            return Mono.empty();
+        }
+        return userRepository
+                .findByEmailAndOrganizationId(email, organizationId)
+                .switchIfEmpty(
+                        Mono.defer(() -> userRepository.findFirstByEmailIgnoreCaseAndOrganizationIdOrderByCreatedAtDesc(
+                                email, organizationId)));
+    }
+}
