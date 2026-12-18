@@ -52,6 +52,8 @@ public class CustomOAuth2UserServiceCEImpl extends DefaultReactiveOAuth2UserServ
         String username = oAuth2User.getName();
 
         return this.findByUsername(username)
+                // A blocked account is refused before it is enabled or signed in.
+                .flatMap(BlockedUserSignIn::refuseBlocked)
                 .switchIfEmpty(Mono.defer(() -> {
                     User newUser = new User();
                     newUser.setName(oAuth2User.getName());
@@ -66,8 +68,7 @@ public class CustomOAuth2UserServiceCEImpl extends DefaultReactiveOAuth2UserServ
                 }))
                 .flatMap(user -> {
                     if (!user.getIsEnabled()) {
-                        user.setIsEnabled(true);
-                        return repository.save(user);
+                        return BlockedUserSignIn.enableUnlessBlocked(repository, user);
                     }
                     return Mono.just(user);
                 })

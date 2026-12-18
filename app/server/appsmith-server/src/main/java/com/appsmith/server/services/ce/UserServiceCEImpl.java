@@ -30,6 +30,7 @@ import com.appsmith.server.helpers.RedirectHelper;
 import com.appsmith.server.helpers.SecureBaseUrlResolver;
 import com.appsmith.server.helpers.UserServiceHelper;
 import com.appsmith.server.helpers.UserUtils;
+import com.appsmith.server.helpers.ce.bridge.Bridge;
 import com.appsmith.server.instanceconfigs.helpers.InstanceVariablesHelper;
 import com.appsmith.server.ratelimiting.RateLimitService;
 import com.appsmith.server.repositories.EmailVerificationTokenRepository;
@@ -584,7 +585,8 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
      *   <li>Check the new password against the password policy. A refused password leaves the token usable.</li>
      *   <li>Use up the token, if it has not expired in the meantime. Of two requests that present the same token,
      *       only one gets past this step.</li>
-     *   <li>Save the new password.</li>
+     *   <li>Save the new password, and enable the account, in one write that applies only while the account is not
+     *       blocked. A block set after the account was read stays, and the reset is refused.</li>
      *   <li>Record a used recovery link.</li>
      *   <li>End the other sessions of the account. The reset reports success only after this is done.</li>
      * </ol>
@@ -617,7 +619,19 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
                 .deleteByIdAndTokenHashAndExpiresAtAfter(resetToken.getId(), resetToken.getTokenHash(), Instant.now())
                 .filter(deletedCount -> deletedCount == 1)
                 .switchIfEmpty(Mono.error(new AppsmithException(AppsmithError.INVALID_PASSWORD_RESET)))
-                .then(Mono.defer(() -> repository.save(userFromDb)))
+                .then(Mono.defer(() -> repository.updateUnlessBlocked(
+                        userFromDb.getId(),
+                        Bridge.update()
+                                .set(User.Fields.passwordResetInitiated, false)
+                                .set(User.Fields.password, userFromDb.getPassword())
+                                .set(User.Fields.isEnabled, true))))
+                .flatMap(updated -> {
+                    if (!TRUE.equals(updated)) {
+                        log.warn("Password reset refused: user {} is blocked", userFromDb.getId());
+                        return Mono.error(new AppsmithException(AppsmithError.INVALID_PASSWORD_RESET));
+                    }
+                    return Mono.just(userFromDb);
+                })
                 // The password is changed now. A used link from an administrator is recorded here, before the
                 // sessions end, so the record exists even when a later step fails.
                 .flatMap(savedUser -> hasIssuer(resetToken)
@@ -688,6 +702,7 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
     /**
      * A password reset also activates an account that is not yet enabled. The rules are:
      * <ul>
+     *   <li>A blocked account is refused, whatever the link type ({@link User#isBlocked()}).</li>
      *   <li>A system-generated account is never activated.</li>
      *   <li>A token works only for the account it was issued for. An account that was deleted and created again
      *       with the same email is another account.</li>
@@ -714,6 +729,10 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
      * In EE, the signup check also checks that a seat is free.
      */
     private Mono<User> checkAccountCanBeActivatedByPasswordReset(User userFromDb, PasswordResetToken resetToken) {
+        if (userFromDb.isBlocked()) {
+            log.warn("Password reset refused: user {} is blocked", userFromDb.getId());
+            return Mono.error(new AppsmithException(AppsmithError.INVALID_PASSWORD_RESET));
+        }
         if (TRUE.equals(userFromDb.getIsSystemGenerated())
                 || !Objects.equals(userFromDb.getId(), resetToken.getUserId())) {
             return Mono.error(new AppsmithException(AppsmithError.INVALID_PASSWORD_RESET));
@@ -913,6 +932,7 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
                 Mono.error(new AppsmithException(AppsmithError.USER_ALREADY_EXISTS_SIGNUP, savedUser.getUsername()));
 
         if (savedUser.isEnabled()
+                || savedUser.isBlocked()
                 || TRUE.equals(savedUser.getIsSystemGenerated())
                 || !isConfiguredAdminEmail(savedUser.getEmail())) {
             return refusal;
@@ -1457,15 +1477,29 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
                             return redirectStrategy.sendRedirect(
                                     webFilterExchange.getExchange(), URI.create(errorRedirectUrl1));
                         }
-
-                        user.setEmailVerified(TRUE);
-                        Authentication authentication =
-                                new UsernamePasswordAuthenticationToken(user, null, user.getAuthorities());
-                        securityContext.setAuthentication(authentication);
-                        // Save the security context in the session
-                        ServerSecurityContextRepository contextRepository =
-                                new WebSessionServerSecurityContextRepository();
-                        return contextRepository.save(exchange, securityContext).then(repository.save(user));
+                        // The email is marked verified in one write that applies only while the account is not
+                        // blocked, before any session starts. A blocked account, also one blocked after it was read,
+                        // gets the answer of a wrong token: it is not verified and not signed in.
+                        return repository
+                                .updateUnlessBlocked(
+                                        user.getId(), Bridge.update().set(User.Fields.emailVerified, TRUE))
+                                .flatMap(updated -> {
+                                    if (!TRUE.equals(updated)) {
+                                        log.warn("Email verification refused: user {} is blocked", user.getId());
+                                        return redirectStrategy.sendRedirect(
+                                                webFilterExchange.getExchange(),
+                                                URI.create(getEmailVerificationErrorRedirectUrl(
+                                                        AppsmithError.INVALID_EMAIL_VERIFICATION, requestEmail)));
+                                    }
+                                    user.setEmailVerified(TRUE);
+                                    Authentication authentication =
+                                            new UsernamePasswordAuthenticationToken(user, null, user.getAuthorities());
+                                    securityContext.setAuthentication(authentication);
+                                    // Save the security context in the session
+                                    ServerSecurityContextRepository contextRepository =
+                                            new WebSessionServerSecurityContextRepository();
+                                    return contextRepository.save(exchange, securityContext);
+                                });
                     })
                     .then(redirectStrategy.sendRedirect(
                             webFilterExchange.getExchange(), URI.create(postVerificationRedirectUrl)));
