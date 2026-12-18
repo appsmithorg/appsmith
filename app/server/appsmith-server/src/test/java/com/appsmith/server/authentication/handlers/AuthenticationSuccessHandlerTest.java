@@ -13,9 +13,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
 import org.springframework.security.web.server.WebFilterExchange;
 import reactor.core.publisher.Mono;
@@ -76,7 +78,7 @@ class AuthenticationSuccessHandlerTest {
 
         // When
         Mono<Void> handled = authenticationSuccessHandler.formEmailVerificationRedirectionHandler(
-                webFilterExchange(),
+                webFilterExchange(exchange()),
                 null,
                 UsernamePasswordAuthenticationToken.authenticated(readBeforeTheBlock, null, List.of()),
                 false,
@@ -100,10 +102,12 @@ class AuthenticationSuccessHandlerTest {
         User readBeforeTheBlock = readForSignIn(formAccount);
         CompletableFuture<Boolean> sourceWrite = recordLoginSourceWrite(formAccount);
         block(formAccount);
+        MockServerWebExchange exchange = exchange();
 
         // When
-        authenticationSuccessHandler.onAuthenticationSuccess(
-                webFilterExchange(), new OAuth2AuthenticationToken(readBeforeTheBlock, List.of(), "google"));
+        Mono<Void> handled = handleSsoSignIn(exchange, readBeforeTheBlock);
+
+        StepVerifier.create(handled).expectComplete().verify(HANDLER_TIMEOUT);
 
         // Then
         assertThat(sourceWrite.get(HANDLER_TIMEOUT.toSeconds(), TimeUnit.SECONDS))
@@ -112,27 +116,32 @@ class AuthenticationSuccessHandlerTest {
         assertThat(afterSignIn.isBlocked()).isTrue();
         assertThat(afterSignIn.getPassword()).isEqualTo(PASSWORD_HASH);
         assertThat(afterSignIn.getSource()).isEqualTo(LoginSource.FORM);
+        assertThat(afterSignIn.getEmailVerificationRequired()).isTrue();
         verify(userRepository, never()).save(any(User.class));
     }
 
     @Test
-    void should_removeThePasswordAndStoreTheLoginSource_when_accountIsNotBlockedAtAnSsoSignInFromAnotherLoginSource()
+    void should_storeThePasswordRemovalLoginSourceAndVerificationExemption_when_accountIsNotBlockedAtAnSsoSignIn()
             throws Exception {
         // Given
         User formAccount = saveFormAccount();
         User readForSignIn = readForSignIn(formAccount);
         CompletableFuture<Boolean> sourceWrite = recordLoginSourceWrite(formAccount);
+        MockServerWebExchange exchange = exchange();
 
         // When
-        authenticationSuccessHandler.onAuthenticationSuccess(
-                webFilterExchange(), new OAuth2AuthenticationToken(readForSignIn, List.of(), "google"));
+        Mono<Void> handled = handleSsoSignIn(exchange, readForSignIn);
+
+        StepVerifier.create(handled).expectComplete().verify(HANDLER_TIMEOUT);
 
         // Then
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.FOUND);
         assertThat(sourceWrite.get(HANDLER_TIMEOUT.toSeconds(), TimeUnit.SECONDS))
                 .isTrue();
         User afterSignIn = userRepository.findById(formAccount.getId()).block();
         assertThat(afterSignIn.getPassword()).isNull();
         assertThat(afterSignIn.getSource()).isEqualTo(LoginSource.GOOGLE);
+        assertThat(afterSignIn.getEmailVerificationRequired()).isFalse();
         assertThat(afterSignIn.isBlocked()).isFalse();
         verify(userRepository, never()).save(any(User.class));
     }
@@ -187,9 +196,23 @@ class AuthenticationSuccessHandlerTest {
         Mockito.clearInvocations(userRepository);
     }
 
-    private static WebFilterExchange webFilterExchange() {
-        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("http://localhost:8080/")
+    /**
+     * The whole success handler for a Google sign-in by {@code account}, with the sign-in in the security context as
+     * the OAuth2 login filter leaves it.
+     */
+    private Mono<Void> handleSsoSignIn(MockServerWebExchange exchange, User account) {
+        OAuth2AuthenticationToken signIn = new OAuth2AuthenticationToken(account, List.of(), "google");
+        return authenticationSuccessHandler
+                .onAuthenticationSuccess(webFilterExchange(exchange), signIn)
+                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(signIn));
+    }
+
+    private static MockServerWebExchange exchange() {
+        return MockServerWebExchange.from(MockServerHttpRequest.get("http://localhost:8080/")
                 .header(HttpHeaders.ORIGIN, "http://localhost:8080"));
+    }
+
+    private static WebFilterExchange webFilterExchange(MockServerWebExchange exchange) {
         return new WebFilterExchange(exchange, filterExchange -> Mono.empty());
     }
 }

@@ -268,14 +268,16 @@ public class AuthenticationSuccessHandlerCE implements ServerAuthenticationSucce
             if (!authenticationLoginSource.equals(user.getSource())) {
                 user.setPassword(null);
                 user.setSource(authenticationLoginSource);
-                // Update the user in separate thread. The write changes only these two fields and applies only while
-                // the account is not blocked, so a block set during this sign-in stays.
+                // Update the user in separate thread. The write changes only these fields, including the email
+                // verification exemption set above, and applies only while the account is not blocked, so a block
+                // set during this sign-in stays.
                 userRepository
                         .updateUnlessBlocked(
                                 user.getId(),
                                 Bridge.update()
                                         .set(User.Fields.password, null)
-                                        .set(User.Fields.source, authenticationLoginSource))
+                                        .set(User.Fields.source, authenticationLoginSource)
+                                        .set(User.Fields.emailVerificationRequired, FALSE))
                         .subscribeOn(Schedulers.boundedElastic())
                         .subscribe(
                                 updated -> {},
