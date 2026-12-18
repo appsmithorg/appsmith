@@ -53,7 +53,8 @@ describe(
     it("3. Create new CRUD Table and populate", () => {
       dataSources.CreateQueryForDS(datasourceName);
 
-      let tableCreateQuery = `CREATE TABLE public.users_crud (
+      let tableCreateQuery = `DROP TABLE IF EXISTS public.users_crud;
+      CREATE TABLE public.users_crud (
       id integer NOT NULL,
       name character varying,
       status character varying,
