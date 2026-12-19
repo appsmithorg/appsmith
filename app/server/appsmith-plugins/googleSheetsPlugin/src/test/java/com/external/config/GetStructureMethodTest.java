@@ -11,12 +11,14 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
+import reactor.test.StepVerifier;
 
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -316,5 +318,35 @@ public class GetStructureMethodTest {
         assertTrue(
                 rawQuery.contains("ranges='My%20Sheet'!2:2"),
                 "Expected range parameter to be URL-encoded with %20 for spaces, but got: " + rawQuery);
+    }
+
+    @Test
+    void should_encodePlusInRanges_when_sheetNameContainsPlus() {
+        // Given
+        AtomicReference<URI> capturedUri = new AtomicReference<>();
+        WebClient webClient = WebClient.builder()
+                .exchangeFunction(clientRequest -> {
+                    capturedUri.set(clientRequest.url());
+                    return Mono.just(ClientResponse.create(HttpStatus.OK).build());
+                })
+                .build();
+
+        MethodConfig methodConfig = MethodConfig.builder()
+                .spreadsheetId("testSpreadsheetId")
+                .sheetName("List+1+Test")
+                .tableHeaderIndex("1")
+                .build();
+
+        GetStructureMethod getStructureMethod = new GetStructureMethod(new ObjectMapper());
+
+        // When
+        Mono<ClientResponse> exchange =
+                getStructureMethod.getExecutionClient(webClient, methodConfig).exchange();
+
+        // Then
+        StepVerifier.create(exchange).expectNextCount(1).verifyComplete();
+        assertThat(capturedUri.get()).isNotNull();
+        String rawQuery = capturedUri.get().getRawQuery();
+        assertThat(rawQuery).contains("ranges='List%2B1%2BTest'!1:1").contains("ranges='List%2B1%2BTest'!2:2");
     }
 }
