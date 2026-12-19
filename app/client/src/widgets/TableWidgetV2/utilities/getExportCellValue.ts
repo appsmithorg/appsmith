@@ -27,7 +27,7 @@ const THOUSANDS_SEPARATED_NUMBER = /^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$/;
  * Converts a string from a number column for Excel. Empty strings and text
  * that is not a number are returned unchanged so that no data is replaced by 0.
  */
-const toExcelNumber = (value: string): number | string => {
+export const toExcelNumber = (value: string): number | string => {
   const trimmed = value.trim();
 
   if (trimmed === "") {

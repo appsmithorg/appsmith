@@ -2,7 +2,40 @@ import type { TableColumnProps } from "./Constants";
 import { ColumnTypes } from "./Constants";
 import { isPlainObject, isNil, isString } from "lodash";
 import moment from "moment";
-import { neutralizeSpreadsheetFormula } from "widgets/TableWidgetV2/utilities/getExportCellValue";
+import {
+  neutralizeSpreadsheetFormula,
+  toExcelNumber,
+} from "widgets/TableWidgetV2/utilities/getExportCellValue";
+
+export interface ExcelCellData {
+  value: string | number;
+  type: "number" | "string";
+}
+
+/**
+ * Builds the zipcelx cell for a value of the Excel export. In a number column,
+ * numeric strings become numbers. Empty strings and other text stay strings,
+ * because zipcelx would write them as a number cell otherwise.
+ */
+export const getExcelCellData = (
+  value: unknown,
+  isNumberColumn: boolean,
+): ExcelCellData => {
+  if (!isNumberColumn) {
+    return { value: value as string | number, type: "string" };
+  }
+
+  if (typeof value === "string") {
+    const converted = toExcelNumber(value);
+
+    return {
+      value: converted,
+      type: typeof converted === "number" ? "number" : "string",
+    };
+  }
+
+  return { value: value as number, type: "number" };
+};
 
 const escapeCsvField = (value: string) => value.replace(/"/g, '""');
 

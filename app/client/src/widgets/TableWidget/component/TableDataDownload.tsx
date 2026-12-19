@@ -11,7 +11,7 @@ import type { ReactTableColumnProps } from "./Constants";
 import { TableIconWrapper } from "./TableStyledWrappers";
 import TableAction from "./TableAction";
 import styled from "styled-components";
-import { transformTableDataIntoCsv } from "./CommonUtilities";
+import { getExcelCellData, transformTableDataIntoCsv } from "./CommonUtilities";
 import zipcelx from "zipcelx";
 import { importSvg } from "@appsmith/ads-old";
 
@@ -160,25 +160,17 @@ function TableDataDownload(props: TableDataDownloadProps) {
 
       for (let colIndex = 0; colIndex < props.columns.length; colIndex++) {
         const column = props.columns[colIndex];
-        const type =
-          column.columnProperties?.columnType === "number"
-            ? "number"
-            : "string";
 
         if (column.metaProperties && !column.metaProperties.isHidden) {
-          let cellValue = data[column.accessor];
-
-          // zipcelx marks cells as string|number. Coerce number columns so
-          // values like "-5" stay numeric (same as Table v2 Excel asNumber).
+          // zipcelx marks cells as string|number. Number columns convert
+          // numeric strings (e.g. "-5", "1,337.00") and keep other text as is.
           // Do not apostrophe-prefix strings: zipcelx writes typed string cells.
-          if (type === "number" && typeof cellValue === "string") {
-            cellValue = Number(cellValue) || 0;
-          }
-
-          tableRow.push({
-            value: cellValue as string | number,
-            type: type,
-          });
+          tableRow.push(
+            getExcelCellData(
+              data[column.accessor],
+              column.columnProperties?.columnType === "number",
+            ),
+          );
         }
       }
 
