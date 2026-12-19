@@ -27,6 +27,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.http.Header;
+import org.apache.http.HttpEntity;
 import org.apache.http.HttpHost;
 import org.apache.http.StatusLine;
 import org.apache.http.auth.AuthScope;
@@ -49,8 +50,10 @@ import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.MalformedURLException;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -292,11 +295,17 @@ public class ElasticSearchPlugin extends BasePlugin {
                         }
 
                         try {
-                            final String responseBody = new String(client.performRequest(request)
-                                    .getEntity()
-                                    .getContent()
-                                    .readAllBytes());
-                            result.setBody(objectMapper.readValue(responseBody, HashMap.class));
+                            final Response response = client.performRequest(request);
+                            final HttpEntity entity = response.getEntity();
+                            final String responseBody;
+                            if (entity != null) {
+                                try (InputStream content = entity.getContent()) {
+                                    responseBody = new String(content.readAllBytes(), StandardCharsets.UTF_8);
+                                }
+                            } else {
+                                responseBody = "";
+                            }
+                            result.setBody(parseResponseBody(responseBody));
                         } catch (IOException e) {
                             final String message = "Error performing request: " + e.getMessage();
                             log.warn(message, e);
@@ -352,6 +361,26 @@ public class ElasticSearchPlugin extends BasePlugin {
 
         private static boolean isNdjsonQuery(String path) {
             return isBulkQuery(path) || isMultiSearchQuery(path);
+        }
+
+        /**
+         * Parses JSON responses (objects as {@link Map}, arrays as {@link List}) and falls back to the raw
+         * response text for plain-text endpoints such as {@code /_cat/indices}. Trailing-token verification ensures
+         * multi-token plain text starting with a number is not truncated to its leading token.
+         */
+        static Object parseResponseBody(String responseBody) {
+            if (responseBody == null || responseBody.isBlank()) {
+                return "";
+            }
+            try (JsonParser parser = objectMapper.createParser(responseBody)) {
+                Object parsed = objectMapper.readValue(parser, Object.class);
+                if ((parsed instanceof Map || parsed instanceof List) && parser.nextToken() == null) {
+                    return parsed;
+                }
+            } catch (IOException e) {
+                log.debug("ElasticSearch response is not valid JSON; returning raw text response.");
+            }
+            return responseBody;
         }
 
         public Long getPort(Endpoint endpoint) {
