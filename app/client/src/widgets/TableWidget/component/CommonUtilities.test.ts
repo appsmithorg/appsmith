@@ -1,4 +1,5 @@
 import {
+  getExcelCellData,
   sortTableFunction,
   transformTableDataIntoCsv,
 } from "./CommonUtilities";
@@ -154,5 +155,37 @@ describe("TransformTableDataIntoArrayOfArray", () => {
     expect(JSON.stringify(csvData)).toStrictEqual(
       JSON.stringify(expectedCsvData),
     );
+  });
+});
+
+describe("getExcelCellData", () => {
+  it("converts numeric strings of number columns to number cells", () => {
+    expect(getExcelCellData("-5", true)).toEqual({ value: -5, type: "number" });
+    expect(getExcelCellData("1,337.00", true)).toEqual({
+      value: 1337,
+      type: "number",
+    });
+  });
+
+  it("keeps empty and non-numeric strings of number columns as string cells", () => {
+    expect(getExcelCellData("", true)).toEqual({ value: "", type: "string" });
+    expect(getExcelCellData("n/a", true)).toEqual({
+      value: "n/a",
+      type: "string",
+    });
+  });
+
+  it("keeps non-string values of number columns as number cells", () => {
+    expect(getExcelCellData(12.5, true)).toEqual({
+      value: 12.5,
+      type: "number",
+    });
+  });
+
+  it("writes values of other columns as string cells unchanged", () => {
+    expect(getExcelCellData("1,337.00", false)).toEqual({
+      value: "1,337.00",
+      type: "string",
+    });
   });
 });
