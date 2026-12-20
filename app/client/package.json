@@ -526,6 +526,8 @@
     "cross-spawn": "^7.1.0",
     "terser": "^5.51.3",
     "websocket-driver": "^0.8.1",
-    "mongodb": "7.10.0"
+    "mongodb": "7.10.0",
+    "css-what@^5.0.0": "^8.1.0",
+    "css-what@^6.1.0": "^8.1.0"
   }
 }
