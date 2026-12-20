@@ -21,7 +21,9 @@ export const transformTableDataIntoCsv = (props: {
 
         return null;
       })
-      .filter((i) => !!i),
+      // Only drop hidden columns: an empty title must stay so the header
+      // row keeps one field per data column (undefined prints as empty).
+      .filter((i) => i !== null),
   );
 
   for (let row = 0; row < props.data.length; row++) {

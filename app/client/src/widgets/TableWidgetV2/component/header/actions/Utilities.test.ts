@@ -47,6 +47,24 @@ describe("TransformTableDataIntoArrayOfArray", () => {
     },
   ];
 
+  it("keeps a field for columns with an empty title", () => {
+    const emptyTitleColumn = {
+      ...columns[0],
+      Header: "",
+      alias: "email",
+      id: "email",
+    };
+    const csvData = transformTableDataIntoCsv({
+      columns: [emptyTitleColumn, columns[0]],
+      data: [{ email: "a@b.com", id: "abc" }],
+    });
+    const expectedCsvData = [["", "Id"], ["a@b.com", "abc"]];
+
+    expect(JSON.stringify(csvData)).toStrictEqual(
+      JSON.stringify(expectedCsvData),
+    );
+  });
+
   it("work as expected", () => {
     const data = [
       {
