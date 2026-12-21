@@ -405,11 +405,17 @@ function FilePickerComponent(props: FilePickerProps) {
   }
 
   function startImageUpload(file: File) {
+    const pick = latestPickRef.current;
+
     showPreview(file);
     showUploadingState();
 
     /* set form data and send api request */
-    fileUploader && fileUploader(file, setProgress, onUpload, onUploadError);
+    fileUploader &&
+      fileUploader(file, setProgress, onUpload, () => {
+        // a newer pick or a removal owns the picker now
+        if (pick === latestPickRef.current) onUploadError();
+      });
   }
 
   function handleImageFileUpload(files: FileList | null) {

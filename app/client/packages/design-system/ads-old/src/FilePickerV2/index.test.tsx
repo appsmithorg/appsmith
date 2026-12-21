@@ -109,6 +109,23 @@ describe("FilePickerV2 image upload", () => {
     expect(fileUploader).toHaveBeenCalledTimes(2);
   });
 
+  it("stays empty when an upload fails after the logo was removed", () => {
+    const { container, fileUploader } = renderPicker(PREVIOUS_URL);
+
+    pick(getInput(container), file);
+
+    const [, setProgress, , onError] = fileUploader.mock.calls[0];
+
+    act(() => setProgress(100));
+    fireEvent.click(screen.getByText("Remove"));
+    act(() => onError?.());
+
+    expect(getBackground(container).style.backgroundImage).not.toContain(
+      PREVIOUS_URL,
+    );
+    expect(getForm(container).style.display).toBe("flex");
+  });
+
   describe("with prepareFile", () => {
     const svg = new File(["<svg/>"], "logo.svg", { type: "image/svg+xml" });
     const png = new File(["png"], "logo.png", { type: "image/png" });
