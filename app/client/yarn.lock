@@ -14328,7 +14328,7 @@ __metadata:
     lodash-es: 4.17.21
     loglevel: ^1.7.1
     lottie-web: ^5.7.4
-    mammoth: ^1.11.0
+    mammoth: ^1.12.3
     memoize-one: ^6.0.0
     micro-memoize: ^4.0.10
     microdiff: ^1.4.0
@@ -21891,10 +21891,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"http-cache-semantics@npm:^4.1.0":
-  version: 4.1.1
-  resolution: "http-cache-semantics@npm:4.1.1"
-  checksum: 83ac0bc60b17a3a36f9953e7be55e5c8f41acc61b22583060e8dedc9dd5e3607c823a88d0926f9150e571f90946835c7fe150732801010845c72cd8bbff1a236
+"http-cache-semantics@npm:4.3.0":
+  version: 4.3.0
+  resolution: "http-cache-semantics@npm:4.3.0"
+  checksum: ca72a39d6a1a45b1cb1ddb37c9bac9ce69737a20e2f37cbf9866198424c370686c0bb19f125813e15da256a2f9d526a0fdfc7236b1f078826f2742ab95c93040
   languageName: node
   linkType: hard
 
@@ -25141,9 +25141,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"mammoth@npm:^1.11.0, mammoth@npm:^1.7.2":
-  version: 1.12.0
-  resolution: "mammoth@npm:1.12.0"
+"mammoth@npm:1.12.3":
+  version: 1.12.3
+  resolution: "mammoth@npm:1.12.3"
   dependencies:
     "@xmldom/xmldom": ^0.8.6
     argparse: ~1.0.3
@@ -25157,7 +25157,7 @@ __metadata:
     xmlbuilder: ^10.0.0
   bin:
     mammoth: bin/mammoth
-  checksum: be927d78092e0209009398bc79360e658862162ee762a6a5efc0f2d91aa552c5ce4d7f8ed41c10c78d08a40c9644cf91cfcb2c4abc1aeb78b36263b42d78d9be
+  checksum: 8fa6a46b35d4acca6439a2e1e2502ffcc91a7224e21738bad7977c4d165af9bf74c240dac07f5c62e5d585aeeda9df711704a5a198f7505b19566e39de964218
   languageName: node
   linkType: hard
 
@@ -27397,10 +27397,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"papaparse@npm:^5.4.1":
-  version: 5.5.2
-  resolution: "papaparse@npm:5.5.2"
-  checksum: 59d5c6aca4fe1621cc12f66c024d0ea651bb4aad77d50c2d66a3e3c1ba60e992e2f52762f783fc2531348120c302ab272d8e448d853652232c9c742cdb666fb8
+"papaparse@npm:5.7.1":
+  version: 5.7.1
+  resolution: "papaparse@npm:5.7.1"
+  checksum: 84566e43509a6c7139a796b2526f3e6959207a4eefe17b2442734b5fbdb0d559669f517aea494a7adaf87486c80658053794e356a28eb7dcc164512b9f4beb7c
   languageName: node
   linkType: hard
 
@@ -31657,12 +31657,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"rrweb-snapshot@npm:^2.0.0-alpha.13, rrweb-snapshot@npm:^2.0.0-alpha.17":
-  version: 2.0.0-alpha.17
-  resolution: "rrweb-snapshot@npm:2.0.0-alpha.17"
+"rrweb-snapshot@npm:2.0.0":
+  version: 2.0.0
+  resolution: "rrweb-snapshot@npm:2.0.0"
   dependencies:
     postcss: ^8.4.38
-  checksum: 076d25fa91b56f7f863bf36cb0b772efb0ad74b92e2f5318ac7beb22ab41e750c2f85120bd31769d2eca638f96f62f8bf7b4b262741cd56e74403335f77f815f
+  checksum: 1366383dce178d8f87ed00c67be92190f62e63399a50cdaa05fda0b6ae9d1bfdff18ecb7b5e7417b84f265f4e336025c9d59e7c5f98b69691c19fec04119dcf5
   languageName: node
   linkType: hard
 
