@@ -27398,9 +27398,9 @@ __metadata:
   linkType: hard
 
 "papaparse@npm:^5.4.1":
-  version: 5.5.2
-  resolution: "papaparse@npm:5.5.2"
-  checksum: 59d5c6aca4fe1621cc12f66c024d0ea651bb4aad77d50c2d66a3e3c1ba60e992e2f52762f783fc2531348120c302ab272d8e448d853652232c9c742cdb666fb8
+  version: 5.7.2
+  resolution: "papaparse@npm:5.7.2"
+  checksum: ba9a5771d4b40e75e1f2ffca938dca2fdf8693b18f9e958395c1b0adb08778ad1041cc1455ab2bbe7704dab7f86158f17a277a95170db51f250c78e71004fbbf
   languageName: node
   linkType: hard
 
