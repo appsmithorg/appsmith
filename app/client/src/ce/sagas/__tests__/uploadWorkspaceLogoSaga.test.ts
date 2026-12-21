@@ -1,3 +1,4 @@
+import type { Saga } from "redux-saga";
 import { runSaga } from "redux-saga";
 
 import WorkspaceApi from "ee/api/WorkspaceApi";
@@ -27,7 +28,7 @@ const run = async (onError: () => void) => {
         ui: { workspaces: { workspaces: [{ id: "workspace-1" }] } },
       }),
     },
-    uploadWorkspaceLogoSaga,
+    uploadWorkspaceLogoSaga as Saga,
     action,
   ).toPromise();
 
