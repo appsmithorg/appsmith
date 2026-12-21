@@ -10,6 +10,7 @@ permissions:
   contents: read
   pull-requests: write
   actions: write
+  packages: read
 
 on:
   workflow_dispatch:
