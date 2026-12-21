@@ -115,7 +115,7 @@ jobs:
           GHCR_IMAGE: ghcr.io/${{ github.repository }}-citest:run-${{ github.run_id }}
           DOCKER_IMAGE_NAME: ${{ inputs.docker_image_name }}
           GH_TOKEN: ${{ github.token }}
-          E2E_TAG: 1.64.1-node24.14.1
+          E2E_IMAGE: ghcr.io/appsmithorg/appsmith-ee/ci/e2e:1.64.1-node24.14.1
           TED_TAG: ${{ inputs.ted_tag }}
         run: |
           set -o errexit
@@ -144,8 +144,7 @@ jobs:
 
           echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
-          repo="$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-          e2e_image="ghcr.io/${repo}/ci/e2e:${E2E_TAG}"
+          e2e_image="$E2E_IMAGE"
           ted_image="appsmith/test-event-driver:${TED_TAG:-upgrade-ted}"
           cs_image="appsmith/cloud-services:release"
           if [[ -n "${DOCKER_IMAGE_NAME:-}" ]]; then
