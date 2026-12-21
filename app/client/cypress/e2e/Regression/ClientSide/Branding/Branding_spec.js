@@ -312,4 +312,59 @@ describe("Branding", { tags: ["@tag.Settings"] }, () => {
       .should("be.visible")
       .should("have.text", "Upgrade");
   });
+
+  it("7. A saved SVG brand logo is stored as a PNG, and the original logo is restored", () => {
+    if (CURRENT_REPO === REPO.EE) {
+      cy.LogOut(false);
+      cy.LoginFromAPI(Cypress.env("USERNAME"), Cypress.env("PASSWORD"));
+      cy.get(adminSettings._adminSettingsBtn).should("be.visible");
+      cy.get(adminSettings._adminSettingsBtn).click();
+      agHelper.GetNClick(locators.LeftPaneBrandingLink);
+      featureFlagIntercept({ license_branding_enabled: true });
+      cy.wait(2000);
+
+      // pick an SVG: the browser converts it, so the preview is a PNG
+      cy.get(locators.AdmingSettingsLogoInput).selectFile(
+        "cypress/fixtures/appsmith-community-logo.svg",
+        { force: true },
+      );
+      cy.get(locators.AdmingSettingsLogoInputImage)
+        .should("have.attr", "src")
+        .and("match", /^data:image\/png/);
+
+      // save, then request the stored asset: it is a PNG, not an SVG
+      cy.intercept("PUT", "**/api/v1/tenants").as("saveConvertedLogo");
+      cy.get(locators.submitButton).click();
+      cy.wait("@saveConvertedLogo")
+        .its("response.statusCode")
+        .should("eq", 200);
+      cy.get(locators.AdmingSettingsLogoInputImage)
+        .should("have.attr", "src")
+        .and("include", "/assets/")
+        .then((convertedSrc) => {
+          cy.request(convertedSrc).then((response) => {
+            expect(response.status).to.eq(200);
+            expect(response.headers["content-type"]).to.include("image/png");
+          });
+
+          // restore the original logo: the PNG that the earlier tests saved
+          cy.get(locators.AdmingSettingsLogoInput).selectFile(
+            "cypress/fixtures/appsmithlogo.png",
+            { force: true },
+          );
+          cy.get(locators.AdmingSettingsLogoInputImage)
+            .should("have.attr", "src")
+            .and("match", /^data:/);
+          cy.intercept("PUT", "**/api/v1/tenants").as("restorePngLogo");
+          cy.get(locators.submitButton).click();
+          cy.wait("@restorePngLogo")
+            .its("response.statusCode")
+            .should("eq", 200);
+          cy.get(locators.AdmingSettingsLogoInputImage)
+            .should("have.attr", "src")
+            .and("include", "/assets/")
+            .and("not.eq", convertedSrc);
+        });
+    }
+  });
 });

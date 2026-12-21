@@ -53,25 +53,26 @@ describe(
       });
 
       // branding logo svg
-      // comment due to bug: https://github.com/appsmithorg/appsmith/issues/34329
-      // cy.get(AdminsSettings.AdmingSettingsLogoInput).selectFile(
-      //   "cypress/fixtures/appsmith-community-logo.svg",
-      //   { force: true },
-      // );
-      // agHelper.AssertElementAbsence(locators._toastMsg);
+      cy.get(AdminsSettings.AdmingSettingsLogoInput).selectFile(
+        "cypress/fixtures/appsmith-community-logo.svg",
+        { force: true },
+      );
 
-      // agHelper.AssertElementVisibility(
-      //   AdminsSettings.AdmingSettingsLogoInputImage,
-      // );
-      // agHelper.WaitForCondition(() => {
-      //   cy.get(AdminsSettings.BrandingLogo)
-      //     .invoke("attr", "src")
-      //     .then((src) => {
-      //       cy.get(AdminsSettings.AdmingSettingsLogoInputImage)
-      //         .invoke("attr", "src")
-      //         .should("equal", src);
-      //     });
-      // });
+      // an SVG is converted in the browser: the preview is a PNG
+      cy.get(AdminsSettings.AdmingSettingsLogoInputImage)
+        .should("have.attr", "src")
+        .and("match", /^data:image\/png/);
+      // no conversion error toast
+      agHelper.AssertElementAbsence(locators._toastMsg);
+      agHelper.WaitForCondition(() => {
+        cy.get(AdminsSettings.BrandingLogo)
+          .invoke("attr", "src")
+          .then((src) => {
+            cy.get(AdminsSettings.AdmingSettingsLogoInputImage)
+              .invoke("attr", "src")
+              .should("equal", src);
+          });
+      });
 
       // branding favicon png
       cy.get(AdminsSettings.AdmingSettingsFaviconInput).selectFile(

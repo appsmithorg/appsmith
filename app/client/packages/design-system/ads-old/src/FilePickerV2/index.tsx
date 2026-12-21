@@ -21,7 +21,7 @@ const UploadSuccessIcon = importSvg(
 );
 
 export const FileEndings = {
-  IMAGE: ".jpeg,.jpg,.png,.ico",
+  IMAGE: ".jpeg,.jpg,.png,.svg,.ico",
   JSON: ".json",
   TEXT: ".txt",
   ANY: "*",
@@ -36,16 +36,30 @@ export enum FileType {
 
 export type SetProgress = (percentage: number) => void;
 export type UploadCallback = (url: string) => void;
+export type UploadErrorCallback = () => void;
+/**
+ * `onError` is optional for callers: an image picker returns to its state
+ * before the upload when the uploader calls it after a failed upload.
+ */
 export type FileUploader = (
   file: any,
   setProgress: SetProgress,
   onUpload: UploadCallback,
+  onError?: UploadErrorCallback,
 ) => void;
 
 export interface FilePickerProps {
   onFileUploaded?: (fileUrl: string) => void;
   onFileRemoved?: () => void;
   fileUploader?: FileUploader;
+  /**
+   * Image pickers only. Runs after the size check and before the preview and
+   * the upload: the preview and the uploader get the file it resolves with.
+   * While it runs, the picker shows the uploading state without a picture.
+   */
+  prepareFile?: (file: File) => Promise<File>;
+  /** Called when `prepareFile` rejects. The picker returns to its earlier state. */
+  onPrepareFileError?: (error: unknown) => void;
   url?: string;
   logoUploadError?: string;
   fileType: FileType;
@@ -217,6 +231,8 @@ function FilePickerComponent(props: FilePickerProps) {
     logoUploadError,
     onFileRemoved,
     onFileUploaded,
+    onPrepareFileError,
+    prepareFile,
   } = props;
   const [fileInfo, setFileInfo] = useState<{ name: string; size: number }>({
     name: "",
@@ -241,6 +257,23 @@ function FilePickerComponent(props: FilePickerProps) {
   const progressRef = useRef<HTMLDivElement>(null);
   const fileDescRef = useRef<HTMLDivElement>(null);
   const fileContainerRef = useRef<HTMLDivElement>(null);
+  const previewUrlRef = useRef<string | null>(null);
+  const latestPickRef = useRef(0);
+
+  function revokePreviewUrl() {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+  }
+
+  useEffect(function releasePreviewOnUnmount() {
+    return () => {
+      // a pick that is still being prepared is dropped
+      latestPickRef.current += 1;
+      revokePreviewUrl();
+    };
+  }, []);
 
   // when click container, it'll be work as browser button
   function onContainerClick() {
@@ -288,6 +321,31 @@ function FilePickerComponent(props: FilePickerProps) {
     onFileUploaded && onFileUploaded(url);
   }
 
+  // Returns an image picker to its state before the failed upload: the
+  // previous image if there was one, otherwise the empty upload form.
+  function onUploadError() {
+    revokePreviewUrl();
+
+    if (progressRef.current) {
+      progressRef.current.style.width = "0%";
+    }
+
+    if (fileDescRef.current) {
+      fileDescRef.current.style.display = "none";
+    }
+
+    if (bgRef.current) {
+      bgRef.current.style.opacity = "1";
+      bgRef.current.style.backgroundImage = fileUrl ? `url(${fileUrl})` : "";
+    }
+
+    if (fileContainerRef.current) {
+      fileContainerRef.current.style.display = fileUrl ? "none" : "flex";
+    }
+
+    setIsUploaded(Boolean(fileUrl));
+  }
+
   function handleFileUpload(files: FileList | null) {
     if (fileType === FileType.IMAGE) {
       handleImageFileUpload(files);
@@ -323,6 +381,37 @@ function FilePickerComponent(props: FilePickerProps) {
     fileUploader && fileUploader(file, setProgress, onUpload);
   }
 
+  function showPreview(file: File) {
+    revokePreviewUrl();
+    previewUrlRef.current = URL.createObjectURL(file);
+
+    if (bgRef.current) {
+      bgRef.current.style.backgroundImage = `url(${previewUrlRef.current})`;
+    }
+  }
+
+  function showUploadingState() {
+    if (bgRef.current) {
+      bgRef.current.style.opacity = "0.5";
+    }
+
+    if (fileDescRef.current) {
+      fileDescRef.current.style.display = "block";
+    }
+
+    if (fileContainerRef.current) {
+      fileContainerRef.current.style.display = "none";
+    }
+  }
+
+  function startImageUpload(file: File) {
+    showPreview(file);
+    showUploadingState();
+
+    /* set form data and send api request */
+    fileUploader && fileUploader(file, setProgress, onUpload, onUploadError);
+  }
+
   function handleImageFileUpload(files: FileList | null) {
     const file = files && files[0];
     let fileSize = 0;
@@ -335,23 +424,35 @@ function FilePickerComponent(props: FilePickerProps) {
     setFileInfo({ name: file.name, size: fileSize });
 
     if (fileSize < 250) {
+      latestPickRef.current += 1;
+
+      const pick = latestPickRef.current;
+
+      if (!prepareFile) {
+        startImageUpload(file);
+
+        return;
+      }
+
+      // no picture until the prepared file is there
+      revokePreviewUrl();
+
       if (bgRef.current) {
-        bgRef.current.style.backgroundImage = `url(${URL.createObjectURL(
-          file,
-        )})`;
-        bgRef.current.style.opacity = "0.5";
+        bgRef.current.style.backgroundImage = "";
       }
 
-      if (fileDescRef.current) {
-        fileDescRef.current.style.display = "block";
-      }
+      showUploadingState();
+      prepareFile(file).then(
+        (prepared) => {
+          if (pick === latestPickRef.current) startImageUpload(prepared);
+        },
+        (error) => {
+          if (pick !== latestPickRef.current) return;
 
-      if (fileContainerRef.current) {
-        fileContainerRef.current.style.display = "none";
-      }
-
-      /* set form data and send api request */
-      fileUploader && fileUploader(file, setProgress, onUpload);
+          onPrepareFileError?.(error);
+          onUploadError();
+        },
+      );
     } else {
       toast.show(createMessage(ERROR_FILE_TOO_LARGE, "250 KB"), {
         kind: "warning",
@@ -361,7 +462,10 @@ function FilePickerComponent(props: FilePickerProps) {
 
   function removeFile() {
     if (fileContainerRef.current) {
+      // a pick that is still being prepared is dropped
+      latestPickRef.current += 1;
       setFileUrl("");
+      revokePreviewUrl();
 
       if (fileDescRef.current) {
         fileDescRef.current.style.display = "none";

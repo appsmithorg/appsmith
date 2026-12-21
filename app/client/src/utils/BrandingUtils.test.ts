@@ -1,7 +1,7 @@
 import type React from "react";
 import { toast } from "@appsmith/ads";
 
-import { logoImageValidator } from "./BrandingUtils";
+import { faivconImageValidator, logoImageValidator } from "./BrandingUtils";
 
 jest.mock("@appsmith/ads", () => ({
   ...jest.requireActual("@appsmith/ads"),
@@ -16,27 +16,62 @@ const changeEventFor = (file: File) =>
   }) as unknown as React.ChangeEvent<HTMLInputElement>;
 
 describe("logoImageValidator", () => {
+  const originalCreateObjectURL = window.URL.createObjectURL;
+
   beforeEach(() => {
     showMock.mockClear();
+    window.URL.createObjectURL = jest.fn(() => "blob:logo");
   });
 
-  it("rejects an SVG logo with a format error that does not list SVG", () => {
+  afterEach(() => {
+    window.URL.createObjectURL = originalCreateObjectURL;
+  });
+
+  it("accepts an SVG logo without a toast", () => {
     const svg = new File(["<svg></svg>"], "logo.svg", {
       type: "image/svg+xml",
     });
     const callback = jest.fn();
 
-    const result = logoImageValidator(changeEventFor(svg), callback);
+    logoImageValidator(changeEventFor(svg), callback);
+
+    expect(callback).toHaveBeenCalledTimes(1);
+    expect(showMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a GIF logo and names PNG, JPG and SVG", () => {
+    const gif = new File(["GIF89a"], "logo.gif", { type: "image/gif" });
+    const callback = jest.fn();
+
+    const result = logoImageValidator(changeEventFor(gif), callback);
 
     expect(result).toBe(false);
     expect(callback).not.toHaveBeenCalled();
-    expect(showMock).toHaveBeenCalledTimes(1);
+    expect(showMock).toHaveBeenCalledWith(
+      "Uploaded file must be in .PNG, .JPG or .SVG format",
+      { kind: "error" },
+    );
+  });
+});
 
-    const [message, options] = showMock.mock.calls[0];
+describe("faivconImageValidator", () => {
+  beforeEach(() => {
+    showMock.mockClear();
+  });
 
-    expect(options).toEqual({ kind: "error" });
-    expect(message).toContain(".PNG");
-    expect(message).toContain(".JPG");
-    expect(message).not.toMatch(/svg/i);
+  it("rejects an SVG favicon", () => {
+    const svg = new File(["<svg></svg>"], "favicon.svg", {
+      type: "image/svg+xml",
+    });
+    const callback = jest.fn();
+
+    const result = faivconImageValidator(changeEventFor(svg), callback);
+
+    expect(result).toBe(false);
+    expect(callback).not.toHaveBeenCalled();
+    expect(showMock).toHaveBeenCalledWith(
+      "Uploaded file must be in .ICO, .PNG, and .JPG formats",
+      { kind: "error" },
+    );
   });
 });
