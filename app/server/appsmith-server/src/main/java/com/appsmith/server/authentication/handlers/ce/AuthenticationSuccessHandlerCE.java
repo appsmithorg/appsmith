@@ -12,6 +12,7 @@ import com.appsmith.server.dtos.ResendEmailVerificationDTO;
 import com.appsmith.server.helpers.RedirectHelper;
 import com.appsmith.server.helpers.UserSignupHelper;
 import com.appsmith.server.helpers.WorkspaceServiceHelper;
+import com.appsmith.server.helpers.ce.bridge.Bridge;
 import com.appsmith.server.instanceconfigs.helpers.InstanceVariablesHelper;
 import com.appsmith.server.ratelimiting.RateLimitService;
 import com.appsmith.server.repositories.UserRepository;
@@ -65,6 +66,17 @@ public class AuthenticationSuccessHandlerCE implements ServerAuthenticationSucce
     private final InstanceVariablesHelper instanceVariablesHelper;
     private final UserSignupHelper userSignupHelper;
 
+    /**
+     * Stores whether the account needs email verification, in one write that changes only that field and applies only
+     * while the account is not blocked, so a block set during this sign-in stays. Returns {@code required}.
+     */
+    private Mono<Boolean> storeEmailVerificationRequired(User user, Boolean required) {
+        user.setEmailVerificationRequired(required);
+        return userRepository
+                .updateUnlessBlocked(user.getId(), Bridge.update().set(User.Fields.emailVerificationRequired, required))
+                .thenReturn(required);
+    }
+
     private Mono<Boolean> isVerificationRequired(String userEmail, String method) {
         Mono<Boolean> emailVerificationEnabledMono =
                 instanceVariablesHelper.isEmailVerificationEnabled().cache();
@@ -79,15 +91,9 @@ public class AuthenticationSuccessHandlerCE implements ServerAuthenticationSucce
             verificationRequiredMono = emailVerificationEnabledMono.flatMap(emailVerificationEnabled -> {
                 // email verification is not enabled at the org, so verification not required
                 if (!TRUE.equals(emailVerificationEnabled)) {
-                    return userMono.flatMap(user -> {
-                        user.setEmailVerificationRequired(FALSE);
-                        return userRepository.save(user).then(Mono.just(FALSE));
-                    });
+                    return userMono.flatMap(user -> storeEmailVerificationRequired(user, FALSE));
                 } else {
-                    return userMono.flatMap(user -> {
-                        user.setEmailVerificationRequired(TRUE);
-                        return userRepository.save(user).then(Mono.just(TRUE));
-                    });
+                    return userMono.flatMap(user -> storeEmailVerificationRequired(user, TRUE));
                 }
             });
         } else if ("login".equals(method)) {
@@ -100,8 +106,7 @@ public class AuthenticationSuccessHandlerCE implements ServerAuthenticationSucce
                     return emailVerificationEnabledMono.flatMap(emailVerificationEnabled -> {
                         // email verification not enabled
                         if (!TRUE.equals(emailVerificationEnabled)) {
-                            user.setEmailVerificationRequired(FALSE);
-                            return userRepository.save(user).then(Mono.just(FALSE));
+                            return storeEmailVerificationRequired(user, FALSE);
                         } else {
                             // scenario when at the time of signup, the email verification was disabled but later on
                             // turned on, now when this user logs in, it will not be prompted to verify
@@ -110,8 +115,7 @@ public class AuthenticationSuccessHandlerCE implements ServerAuthenticationSucce
                             if (!TRUE.equals(user.getEmailVerificationRequired())) {
                                 return Mono.just(FALSE);
                             } else {
-                                user.setEmailVerificationRequired(TRUE);
-                                return userRepository.save(user).then(Mono.just(TRUE));
+                                return storeEmailVerificationRequired(user, TRUE);
                             }
                         }
                     });
@@ -264,11 +268,21 @@ public class AuthenticationSuccessHandlerCE implements ServerAuthenticationSucce
             if (!authenticationLoginSource.equals(user.getSource())) {
                 user.setPassword(null);
                 user.setSource(authenticationLoginSource);
-                // Update the user in separate thread
+                // Update the user in separate thread. The write changes only these fields, including the email
+                // verification exemption set above, and applies only while the account is not blocked, so a block
+                // set during this sign-in stays.
                 userRepository
-                        .save(user)
+                        .updateUnlessBlocked(
+                                user.getId(),
+                                Bridge.update()
+                                        .set(User.Fields.password, null)
+                                        .set(User.Fields.source, authenticationLoginSource)
+                                        .set(User.Fields.emailVerificationRequired, FALSE))
                         .subscribeOn(Schedulers.boundedElastic())
-                        .subscribe();
+                        .subscribe(
+                                updated -> {},
+                                error ->
+                                        log.error("Could not update the login source of user {}", user.getId(), error));
             }
             if (isFromSignup) {
                 final boolean isFromSignupFinal = isFromSignup;

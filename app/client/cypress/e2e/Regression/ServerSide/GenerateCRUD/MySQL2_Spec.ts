@@ -36,7 +36,8 @@ describe(
     });
 
     it("1. Create new CRUD Table 'Stores' and populate & refresh Entity Explorer to find the new table", () => {
-      let tableCreateQuery = `CREATE TABLE Stores(
+      let tableCreateQuery = `DROP TABLE IF EXISTS Stores;
+    CREATE TABLE Stores(
       store_id         INTEGER  NOT NULL PRIMARY KEY
      ,name          VARCHAR(36) NOT NULL
      ,store_status  VARCHAR(1) NOT NULL

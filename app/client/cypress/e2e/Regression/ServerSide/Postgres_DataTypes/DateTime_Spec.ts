@@ -32,7 +32,7 @@ describe(
     });
 
     it("1. Creating table - datetimetypes", () => {
-      query = `CREATE TABLE datetimeTypes (serialId serial primary key, ts TIMESTAMP not null DEFAULT NOW(),
+      query = `DROP TABLE IF EXISTS datetimeTypes; CREATE TABLE datetimeTypes (serialId serial primary key, ts TIMESTAMP not null DEFAULT NOW(),
     tstz TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP, dater date NOT NULL, timer time NOT NULL,
     timertz time with time zone not null default now(), intervaler interval not null);`;
       dataSources.CreateQueryForDS(dsName, query, "createTable");

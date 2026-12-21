@@ -312,7 +312,8 @@ public class McpTokenServiceCEImpl implements McpTokenServiceCE {
 
     /**
      * Accepts the presented key only when its key has an ACTIVE token with the same hash that has not expired, and
-     * the token's owner is enabled. Every refusal writes one log line with the reason (see {@link #logAuthFailure}).
+     * the token's owner is enabled and not blocked. Every refusal writes one log line with the reason (see
+     * {@link #logAuthFailure}).
      */
     private Mono<User> authenticateFromStore(String userKey, String mcpKeyId) {
         return mcpTokenRepository
@@ -359,7 +360,7 @@ public class McpTokenServiceCEImpl implements McpTokenServiceCE {
         SECRET_MISMATCH,
         // The secret matches, but the token's expiresAt has passed.
         EXPIRED,
-        // The secret matches and is live, but the owner is missing or disabled.
+        // The secret matches and is live, but the owner is missing, disabled or blocked.
         USER_DISABLED,
         // The key is valid, but the organization check failed. MCP is turned off for the organization, or the
         // organization could not be read. Logged only on a cache miss: when the token is cached, the fast path
@@ -399,8 +400,11 @@ public class McpTokenServiceCEImpl implements McpTokenServiceCE {
         return mcpKeyId.substring(0, LOGGED_KEY_ID_PREFIX_LENGTH).toLowerCase(Locale.ROOT);
     }
 
+    /** The token's owner, when the account is enabled and not blocked. Both the cached and the stored token use it. */
     private Mono<User> loadEnabledUser(String userId) {
-        return userRepository.findById(userId).filter(user -> Boolean.TRUE.equals(user.getIsEnabled()));
+        return userRepository
+                .findById(userId)
+                .filter(user -> Boolean.TRUE.equals(user.getIsEnabled()) && !user.isBlocked());
     }
 
     private Mono<IssuedToken> issueToken(McpKey key) {

@@ -35,7 +35,7 @@ describe(
     it("1. Creating table query - arraytypes + Bug 14493", () => {
       dataSources.CreateQueryForDS(
         dsName,
-        `CREATE TABLE arraytypes (serialId SERIAL not null primary key, name text, pay_by_quarter  integer[], schedule text[][]);`,
+        `DROP TABLE IF EXISTS arraytypes; CREATE TABLE arraytypes (serialId SERIAL not null primary key, name text, pay_by_quarter  integer[], schedule text[][]);`,
         "createTable",
       );
       dataSources.RunQuery();

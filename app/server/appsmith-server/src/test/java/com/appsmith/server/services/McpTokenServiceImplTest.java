@@ -645,6 +645,39 @@ class McpTokenServiceImplTest {
     }
 
     @Test
+    void should_completeEmpty_when_tokenOwnerIsBlocked() {
+        // Given
+        McpTokenResponseDTO generated = createToken("Claude Desktop", 30);
+        user.setIsBlocked(true);
+        when(mcpTokenRepository.findByMcpKeyIdAndStatus(generated.id(), McpTokenStatus.ACTIVE))
+                .thenReturn(Flux.just(persistedToken));
+        when(userRepository.findById(user.getId())).thenReturn(Mono.just(user));
+
+        // When
+        Mono<User> result = service.authenticate(generated.token());
+
+        // Then
+        StepVerifier.create(result).verifyComplete();
+    }
+
+    @Test
+    void should_refuseFastPath_when_tokenOwnerIsBlocked() {
+        // Given
+        McpTokenResponseDTO generated = createToken("Claude Desktop", 30);
+        user.setIsBlocked(true);
+        when(mcpTokenCache.get(generated.id()))
+                .thenReturn(Mono.just(new McpTokenCache.Entry(
+                        user.getId(), persistedToken.getTokenHash(), persistedToken.getExpiresAt())));
+        when(userRepository.findById(user.getId())).thenReturn(Mono.just(user));
+
+        // When
+        Mono<User> result = service.authenticateCached(generated.token());
+
+        // Then
+        StepVerifier.create(result).verifyComplete();
+    }
+
+    @Test
     void should_notLoadUser_whenNoActiveTokenExists() {
         McpTokenResponseDTO generated = createToken("Claude Desktop", 30);
         when(mcpTokenRepository.findByMcpKeyIdAndStatus(generated.id(), McpTokenStatus.ACTIVE))

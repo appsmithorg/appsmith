@@ -7,6 +7,8 @@ import com.appsmith.server.domains.User;
 import com.appsmith.server.exceptions.AppsmithError;
 import com.appsmith.server.exceptions.AppsmithException;
 import com.appsmith.server.helpers.ce.bridge.Bridge;
+import com.appsmith.server.helpers.ce.bridge.BridgeQuery;
+import com.appsmith.server.helpers.ce.bridge.BridgeUpdate;
 import com.appsmith.server.projections.EmailOnly;
 import com.appsmith.server.projections.IdOnly;
 import com.appsmith.server.repositories.BaseAppsmithRepositoryImpl;
@@ -83,12 +85,30 @@ public class CustomUserRepositoryCEImpl extends BaseAppsmithRepositoryImpl<User>
         return queryBuilder()
                 .byId(id)
                 .criteria(Bridge.isFalse(User.Fields.isEnabled))
+                .criteria(notBlocked())
                 .updateFirst(Bridge.update()
                         .set(User.Fields.isEnabled, true)
                         .set(User.Fields.password, encodedPassword)
                         .set(User.Fields.source, source)
                         .set(User.Fields.updatedAt, Instant.now()))
                 .map(updatedCount -> updatedCount == 1);
+    }
+
+    @Override
+    public Mono<Boolean> updateUnlessBlocked(String id, BridgeUpdate update) {
+        if (id == null) {
+            return Mono.error(new AppsmithException(AppsmithError.INVALID_PARAMETER, FieldName.ID));
+        }
+        return queryBuilder()
+                .byId(id)
+                .criteria(notBlocked())
+                .updateFirst(update.set(User.Fields.updatedAt, Instant.now()))
+                .map(updatedCount -> updatedCount == 1);
+    }
+
+    /** Matches an account whose {@code isBlocked} is missing, null or false. */
+    private static BridgeQuery<User> notBlocked() {
+        return Bridge.or(Bridge.isNull(User.Fields.isBlocked), Bridge.isFalse(User.Fields.isBlocked));
     }
 
     /**
