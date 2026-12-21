@@ -61,7 +61,7 @@ const readSide = (root: SvgRoot, side: "width" | "height") =>
   );
 
 /**
- * Size of the SVG as a browser draws it: an absolute width and height when
+ * Size of the SVG by the CSS sizing rules: an absolute width and height when
  * both are valid, else the viewBox. Without a viewBox, a missing side is 300
  * wide or 150 high.
  */
