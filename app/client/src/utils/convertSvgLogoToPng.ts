@@ -20,6 +20,8 @@ interface Size {
   height: number;
 }
 
+type SvgRoot = Element & ElementCSSInlineStyle;
+
 const isPositive = (value: number) => Number.isFinite(value) && value > 0;
 
 /** Reads an absolute length (px, pt, mm, cm, in or no unit) as pixels. */
@@ -52,17 +54,29 @@ const parseViewBox = (value: string | null): Size | null => {
     : null;
 };
 
+/** A side in pixels. The style attribute wins over the width or height attribute. */
+const readSide = (root: SvgRoot, side: "width" | "height") =>
+  parseAbsoluteLength(
+    root.style.getPropertyValue(side) || root.getAttribute(side),
+  );
+
 /**
  * Size of the SVG as a browser draws it: an absolute width and height when
- * both are valid, else the viewBox, else 300 x 150.
+ * both are valid, else the viewBox. Without a viewBox, a missing side is 300
+ * wide or 150 high.
  */
-export const getSvgSize = (root: Element): Size => {
-  const width = parseAbsoluteLength(root.getAttribute("width"));
-  const height = parseAbsoluteLength(root.getAttribute("height"));
+export const getSvgSize = (root: SvgRoot): Size => {
+  const width = readSide(root, "width");
+  const height = readSide(root, "height");
 
   if (width !== null && height !== null) return { width, height };
 
-  return parseViewBox(root.getAttribute("viewBox")) ?? { ...DEFAULT_SIZE };
+  return (
+    parseViewBox(root.getAttribute("viewBox")) ?? {
+      width: width ?? DEFAULT_SIZE.width,
+      height: height ?? DEFAULT_SIZE.height,
+    }
+  );
 };
 
 /** Scales the size so the longest side is `longest`. A side is never under 1. */
@@ -101,7 +115,7 @@ const readText = async (file: Blob): Promise<string> =>
     reader.readAsText(file);
   });
 
-const parseSvg = (text: string): Element => {
+const parseSvg = (text: string): SvgRoot => {
   const doc = new DOMParser().parseFromString(text, SVG_MIME_TYPE);
   const root = doc.documentElement;
 
@@ -122,7 +136,7 @@ const parseSvg = (text: string): Element => {
  * draw with, and a viewBox when it has none, so the content scales. The parsed
  * tree is never inserted in the page.
  */
-const prepareSvg = (root: Element): { svg: string; size: Size } => {
+const prepareSvg = (root: SvgRoot): { svg: string; size: Size } => {
   const size = getSvgSize(root);
   const start = fitToLongestSide(size, SIZE_STEPS[0]);
 
@@ -132,6 +146,9 @@ const prepareSvg = (root: Element): { svg: string; size: Size } => {
 
   root.setAttribute("width", String(start.width));
   root.setAttribute("height", String(start.height));
+  // CSS in the file overrides the attributes, unless this is important.
+  root.style.setProperty("width", `${start.width}px`, "important");
+  root.style.setProperty("height", `${start.height}px`, "important");
 
   return { svg: new XMLSerializer().serializeToString(root), size };
 };

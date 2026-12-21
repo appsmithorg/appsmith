@@ -80,6 +80,24 @@ describe("FilePickerV2 image upload", () => {
     expect(getForm(container).style.display).toBe("none");
   });
 
+  it("shows the logo saved by an earlier upload when a later upload fails", () => {
+    const savedUrl = "https://example.test/saved.png";
+    const { container, fileUploader, rerender } = renderPicker(PREVIOUS_URL);
+
+    pick(getInput(container), file);
+    pick(getInput(container), file);
+    rerender(
+      <FilePickerV2
+        fileType={FileType.IMAGE}
+        fileUploader={fileUploader}
+        url={savedUrl}
+      />,
+    );
+    act(() => fileUploader.mock.calls[1][3]?.());
+
+    expect(getBackground(container).style.backgroundImage).toContain(savedUrl);
+  });
+
   it("resets after the progress already reached 100", () => {
     const { container, fileUploader } = renderPicker();
 

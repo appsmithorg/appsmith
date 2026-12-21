@@ -240,6 +240,15 @@ function FilePickerComponent(props: FilePickerProps) {
   });
   const [isUploaded, setIsUploaded] = useState<boolean>(false);
   const [fileUrl, setFileUrl] = useState("");
+  // the saved image can change while an upload runs, so its error handler reads this
+  const fileUrlRef = useRef(fileUrl);
+
+  useEffect(
+    function trackSavedUrl() {
+      fileUrlRef.current = fileUrl;
+    },
+    [fileUrl],
+  );
 
   const [{ canDrop, isOver }, drop] = useDrop({
     accept: [NativeTypes.FILE],
@@ -324,6 +333,8 @@ function FilePickerComponent(props: FilePickerProps) {
   // Returns an image picker to its state before the failed upload: the
   // previous image if there was one, otherwise the empty upload form.
   function onUploadError() {
+    const savedUrl = fileUrlRef.current;
+
     revokePreviewUrl();
 
     if (progressRef.current) {
@@ -336,14 +347,14 @@ function FilePickerComponent(props: FilePickerProps) {
 
     if (bgRef.current) {
       bgRef.current.style.opacity = "1";
-      bgRef.current.style.backgroundImage = fileUrl ? `url(${fileUrl})` : "";
+      bgRef.current.style.backgroundImage = savedUrl ? `url(${savedUrl})` : "";
     }
 
     if (fileContainerRef.current) {
-      fileContainerRef.current.style.display = fileUrl ? "none" : "flex";
+      fileContainerRef.current.style.display = savedUrl ? "none" : "flex";
     }
 
-    setIsUploaded(Boolean(fileUrl));
+    setIsUploaded(Boolean(savedUrl));
   }
 
   function handleFileUpload(files: FileList | null) {

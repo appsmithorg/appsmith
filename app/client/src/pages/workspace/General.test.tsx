@@ -41,9 +41,13 @@ describe("GeneralSettings", () => {
   });
 
   afterEach(() => {
+    toastShow.mockRestore();
+  });
+
+  // afterAll: the picker still revokes its preview while each test is cleaned up
+  afterAll(() => {
     window.URL.createObjectURL = originalCreateObjectURL;
     window.URL.revokeObjectURL = originalRevokeObjectURL;
-    toastShow.mockRestore();
   });
 
   it("offers SVG in the workspace logo picker", () => {

@@ -75,12 +75,48 @@ describe("getSvgSize", () => {
     ["a viewBox with three numbers", 'viewBox="0 0 20"'],
     ["a viewBox with text", 'viewBox="0 0 a b"'],
     ["percentage lengths", 'width="100%" height="100%"'],
-    ["a zero width", 'width="0" height="20"'],
-    ["a negative height", 'width="20" height="-5"'],
     ["a relative unit", 'width="2em" height="2em"'],
-    ["only a width", 'width="20"'],
   ])("falls back to 300 x 150 for %s", (_label, attributes) => {
     expect(getSvgSize(rootOf(attributes))).toEqual({ width: 300, height: 150 });
+  });
+
+  it.each([
+    ["only a width", 'width="600"', { width: 600, height: 150 }],
+    ["only a height", 'height="600"', { width: 300, height: 600 }],
+    ["a zero width", 'width="0" height="20"', { width: 300, height: 20 }],
+    ["a negative height", 'width="20" height="-5"', { width: 20, height: 150 }],
+  ])(
+    "keeps the valid side with %s and no viewBox",
+    (_label, attributes, size) => {
+      expect(getSvgSize(rootOf(attributes))).toEqual(size);
+    },
+  );
+
+  it.each([
+    [
+      "uses a CSS width and height",
+      'style="width:300px;height:100px"',
+      { width: 300, height: 100 },
+    ],
+    [
+      "prefers a CSS size over the attributes",
+      'width="50" height="50" style="width:300px;height:100px"',
+      { width: 300, height: 100 },
+    ],
+    [
+      "combines a CSS width with a height attribute",
+      'height="100" style="width:300px"',
+      { width: 300, height: 100 },
+    ],
+    [
+      "uses the viewBox when CSS gives a percentage",
+      'width="300" height="100" style="width:100%;height:auto"',
+      { width: 100, height: 100 },
+    ],
+  ])("%s", (_label, attributes, size) => {
+    expect(getSvgSize(rootOf(`viewBox="0 0 100 100" ${attributes}`))).toEqual(
+      size,
+    );
   });
 
   it("uses width and height when the viewBox is invalid", () => {
@@ -240,6 +276,33 @@ describe("convertSvgLogoToPng", () => {
     expect(loadedSvg[0]).toMatch(/preserveAspectRatio="none"/);
     expect(loadedSvg[0]).toMatch(/width="1024"/);
     expect(loadedSvg[0]).toMatch(/height="341"/);
+  });
+
+  it("draws at the CSS size, and the root styles do not override the drawn size", async () => {
+    const body = `<svg xmlns="${SVG_NS}" style="width:300px;height:100px;fill:red" viewBox="0 0 100 100"><rect width="100" height="100"/></svg>`;
+
+    await convertSvgLogoToPng(svgFile(body), 250);
+
+    const { style } = new DOMParser().parseFromString(
+      loadedSvg[0],
+      "image/svg+xml",
+    ).documentElement;
+
+    expect(drawn).toEqual([{ width: 1024, height: 341 }]);
+    expect(style.getPropertyValue("width")).toBe("1024px");
+    expect(style.getPropertyPriority("width")).toBe("important");
+    expect(style.getPropertyValue("height")).toBe("341px");
+    // jsdom does not serialize the priority of the last property that is set
+    expect(style.getPropertyValue("fill")).toBe("red");
+  });
+
+  it("does not clip an SVG that has only a width", async () => {
+    const body = `<svg xmlns="${SVG_NS}" width="600"><rect width="600" height="150"/></svg>`;
+
+    await convertSvgLogoToPng(svgFile(body), 250);
+
+    expect(drawn).toEqual([{ width: 1024, height: 256 }]);
+    expect(loadedSvg[0]).toMatch(/viewBox="0 0 600 150"/);
   });
 
   it("gives the drawn SVG numeric width, height and a viewBox", async () => {
