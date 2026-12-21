@@ -103,7 +103,13 @@ const downloadDataAsCSV = (props: {
   let csvContent = "";
 
   props.csvData.forEach((infoArray: Array<unknown>, index: number) => {
-    const dataString = infoArray.join(props.delimiter);
+    const dataString =
+      infoArray.length === 1 &&
+      (infoArray[0] === "" ||
+        infoArray[0] === null ||
+        infoArray[0] === undefined)
+        ? '""'
+        : infoArray.join(props.delimiter);
 
     csvContent += index < props.csvData.length ? dataString + "\n" : dataString;
   });
