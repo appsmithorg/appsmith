@@ -31658,11 +31658,11 @@ __metadata:
   linkType: hard
 
 "rrweb-snapshot@npm:^2.0.0-alpha.13, rrweb-snapshot@npm:^2.0.0-alpha.17":
-  version: 2.0.0-alpha.17
-  resolution: "rrweb-snapshot@npm:2.0.0-alpha.17"
+  version: 2.4.1
+  resolution: "rrweb-snapshot@npm:2.4.1"
   dependencies:
-    postcss: ^8.4.38
-  checksum: 076d25fa91b56f7f863bf36cb0b772efb0ad74b92e2f5318ac7beb22ab41e750c2f85120bd31769d2eca638f96f62f8bf7b4b262741cd56e74403335f77f815f
+    postcss: ^8.5.32
+  checksum: df60ec611f17ee0786112eac81e43a6e8740a21c9630a39a2b3121fc8a0d2692b0001de947b58102836839c1bcb8e3e2a58025afbfd30414bd356c3e86053838
   languageName: node
   linkType: hard
 
