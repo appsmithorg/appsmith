@@ -1,4 +1,4 @@
-import { transformTableDataIntoCsv } from "./Utilities";
+import { serializeCsvData, transformTableDataIntoCsv } from "./Utilities";
 import type { TableColumnProps } from "../../Constants";
 import { ColumnTypes } from "widgets/TableWidgetV2/constants";
 
@@ -58,7 +58,10 @@ describe("TransformTableDataIntoArrayOfArray", () => {
       columns: [emptyTitleColumn, columns[0]],
       data: [{ email: "a@b.com", id: "abc" }],
     });
-    const expectedCsvData = [["", "Id"], ["a@b.com", "abc"]];
+    const expectedCsvData = [
+      ["", "Id"],
+      ["a@b.com", "abc"],
+    ];
 
     expect(JSON.stringify(csvData)).toStrictEqual(
       JSON.stringify(expectedCsvData),
@@ -261,5 +264,15 @@ describe("TransformTableDataIntoArrayOfArray", () => {
     expect(JSON.stringify(csvData)).toStrictEqual(
       JSON.stringify(expectedCsvData),
     );
+  });
+  it("quotes a sole empty header field but keeps empty data cells unquoted", () => {
+    const csv = serializeCsvData({
+      csvData: [[""], [null], [""], ["x"]],
+      delimiter: ",",
+    });
+
+    // The blank header row keeps its field so a reader does not shift the first data row into it; data
+    // cells stay unquoted so NULL and an empty string remain distinct for loaders such as COPY CSV.
+    expect(csv).toStrictEqual('""\n\n\nx\n');
   });
 });

@@ -11,7 +11,7 @@ import type { ReactTableColumnProps } from "./Constants";
 import { TableIconWrapper } from "./TableStyledWrappers";
 import TableAction from "./TableAction";
 import styled from "styled-components";
-import { transformTableDataIntoCsv } from "./CommonUtilities";
+import { serializeCsvData, transformTableDataIntoCsv } from "./CommonUtilities";
 import zipcelx from "zipcelx";
 import { importSvg } from "@appsmith/ads-old";
 
@@ -91,21 +91,11 @@ const downloadDataAsCSV = (props: {
   delimiter: string;
   fileName: string;
 }) => {
-  let csvContent = "";
-
-  // TODO: Fix this the next time the file is edited
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  props.csvData.forEach((infoArray: Array<any>, index: number) => {
-    const dataString =
-      infoArray.length === 1 &&
-      (infoArray[0] === "" ||
-        infoArray[0] === null ||
-        infoArray[0] === undefined)
-        ? '""'
-        : infoArray.join(props.delimiter);
-
-    csvContent += index < props.csvData.length ? dataString + "\n" : dataString;
+  const csvContent = serializeCsvData({
+    csvData: props.csvData,
+    delimiter: props.delimiter,
   });
+
   const anchor = document.createElement("a");
   const mimeType = "application/octet-stream";
 
