@@ -87,7 +87,7 @@ class AssetServiceCEImplTest {
     }
 
     private MockServerWebExchange serveAssetOfType(String contentType) {
-        Asset asset = new Asset(contentType, "<svg/>".getBytes(StandardCharsets.UTF_8), null);
+        Asset asset = new Asset(MediaType.parseMediaType(contentType), "<svg/>".getBytes(StandardCharsets.UTF_8));
         when(repository.findById("asset1")).thenReturn(Mono.just(asset));
         MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/"));
         StepVerifier.create(assetService.makeImageResponse(exchange, "asset1")).verifyComplete();
