@@ -40,6 +40,10 @@ on:
         type: string
         default: "upgrade-ted"
 
+permissions:
+  contents: read
+  packages: read
+
 jobs:
   playwright-test:
     runs-on: warp-ubuntu-latest-x64-4x
@@ -100,19 +104,90 @@ jobs:
             echo 'docker_container_name=cicontainer' >> "$GITHUB_ENV"
           fi
 
-      # The build job pushed the SUT image to GHCR tagged with this run's id;
-      # pull it from there (layer-parallel, no single-blob cache bottleneck).
-      - name: Load Docker image
+      # Pull the system under test, the Playwright runner, TED, and cloud-services
+      # together. A missing image fails this step, before any container starts.
+      # The build job pushed the SUT image to GHCR tagged with this run's id
+      # (layer-parallel, no single-blob cache bottleneck).
+      # Retry each pull: a dropped download fails the shard before any test runs,
+      # and GitHub re-runs a failed shard only after the whole run ends.
+      - name: Pull CI images
         env:
           GHCR_IMAGE: ghcr.io/${{ github.repository }}-citest:run-${{ github.run_id }}
           DOCKER_IMAGE_NAME: ${{ inputs.docker_image_name }}
+          GH_TOKEN: ${{ github.token }}
+          E2E_TAG: 1.64.1-node24.14.1
+          TED_TAG: ${{ inputs.ted_tag }}
         run: |
-          if [[ -z "$DOCKER_IMAGE_NAME" ]]; then
-            echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-            docker pull "$GHCR_IMAGE"
-            docker tag "$GHCR_IMAGE" cicontainer
+          set -o errexit
+          set -o nounset
+          set -o pipefail
+
+          pull_image() {
+            local image="$1"
+            local attempt
+            for attempt in 1 2 3; do
+              # pipefail is set, so a failed pull is not hidden by the prefix loop.
+              if timeout 900 docker pull "$image" 2>&1 \
+                | while IFS= read -r line || [[ -n "$line" ]]; do
+                    printf '[%s] %s\n' "$image" "$line"
+                  done; then
+                return 0
+              fi
+              echo "::warning::docker pull ${image} failed on attempt ${attempt} of 3."
+              if [[ "$attempt" -lt 3 ]]; then
+                sleep $((attempt * 20))
+              fi
+            done
+            echo "::error::docker pull ${image} failed 3 times."
+            return 1
+          }
+
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+          repo="$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          e2e_image="ghcr.io/${repo}/ci/e2e:${E2E_TAG}"
+          ted_image="appsmith/test-event-driver:${TED_TAG:-upgrade-ted}"
+          cs_image="appsmith/cloud-services:release"
+          if [[ -n "${DOCKER_IMAGE_NAME:-}" ]]; then
+            sut_image="$DOCKER_IMAGE_NAME"
           else
-            docker pull "$DOCKER_IMAGE_NAME"
+            sut_image="$GHCR_IMAGE"
+          fi
+          echo "E2E_IMAGE=${e2e_image}" >> "$GITHUB_ENV"
+          echo "TED_IMAGE=${ted_image}" >> "$GITHUB_ENV"
+          echo "CS_IMAGE=${cs_image}" >> "$GITHUB_ENV"
+
+          echo "Pulling in parallel:"
+          echo "  sut: ${sut_image}"
+          echo "  e2e: ${e2e_image}"
+          echo "  ted: ${ted_image}"
+          echo "  cs:  ${cs_image}"
+
+          pull_sut() {
+            pull_image "$sut_image"
+            if [[ -z "${DOCKER_IMAGE_NAME:-}" ]]; then
+              docker tag "$GHCR_IMAGE" cicontainer
+            fi
+          }
+
+          pids=()
+          pull_sut &
+          pids+=("$!")
+          pull_image "$e2e_image" &
+          pids+=("$!")
+          pull_image "$ted_image" &
+          pids+=("$!")
+          pull_image "$cs_image" &
+          pids+=("$!")
+
+          status=0
+          for pid in "${pids[@]}"; do
+            if ! wait "$pid"; then
+              status=1
+            fi
+          done
+          if [[ "$status" -ne 0 ]]; then
+            exit 1
           fi
 
       - name: Create Appsmith stacks folder
@@ -122,6 +197,9 @@ jobs:
       - name: Set license for Appsmith container
         run: echo "APPSMITH_LICENSE_KEY=VALID-LICENSE-KEY" >> "$GITHUB_ENV"
 
+      # The e2e image supplies Node, the Playwright packages, and Chromium.
+      # Tests run in that image with host networking so http://localhost is Appsmith.
+      # The job itself stays on the runner: it is the Docker host for Appsmith.
       - name: Run Appsmith, CS & TED docker images
         env:
           LAUNCHDARKLY_BUSINESS_FLAGS_SERVER_KEY: ${{ secrets.LAUNCHDARKLY_BUSINESS_FLAGS_SERVER_KEY }}
@@ -133,29 +211,9 @@ jobs:
           sudo /etc/init.d/ssh stop || true
           sudo systemctl disable --now ssh.socket || true
           mkdir -p ~/git-server/keys
-          ted_tag="${{ inputs.ted_tag }}"
-          ted_image="appsmith/test-event-driver:${ted_tag:-upgrade-ted}"
-          cs_image="appsmith/cloud-services:release"
-          # A dropped Docker Hub download fails the shard before any test runs.
-          # Retry here, because GitHub re-runs a failed shard only after the whole run ends.
-          pull_image() {
-            for attempt in 1 2 3; do
-              if timeout 900 docker pull "$1"; then
-                return 0
-              fi
-              echo "::warning::docker pull $1 failed on attempt $attempt of 3."
-              if [[ "$attempt" -lt 3 ]]; then
-                sleep $((attempt * 20))
-              fi
-            done
-            echo "::error::docker pull $1 failed 3 times."
-            return 1
-          }
-          pull_image "$ted_image"
-          pull_image "$cs_image"
           docker run --name test-event-driver -d -p 22:22 -p 5001:5001 -p 3306:3306 \
             -p 5433:5432 -p 28017:27017 -p 25:25 -p 4200:4200 -p 5000:5000 -p 3001:3000 -p 6001:6001 -p 8001:8000 --privileged --pid=host --ipc=host --volume /:/host -v ~/git-server/keys:/git-server/keys \
-            "$ted_image"
+            "$TED_IMAGE"
           docker run --name cloud-services -d -p 8000:80 -p 8090:8090 \
             --privileged --pid=host --ipc=host --add-host=host.docker.internal:host-gateway\
             -e KEYGEN_API_URL=http://host.docker.internal:5001 \
@@ -184,7 +242,7 @@ jobs:
             -e ENTERPRISE_ADMIN_NAME=ent-admin@appsmith.com \
             -e ENTERPRISE_ADMIN_PASSWORD=ent_admin_password \
             -e LAUNCHDARKLY_BUSINESS_FLAGS_SERVER_KEY=$LAUNCHDARKLY_BUSINESS_FLAGS_SERVER_KEY \
-            "$cs_image"
+            "$CS_IMAGE"
           cd cicontainerlocal
           docker run -d --name appsmith -p 80:80 \
             -v "$PWD/stacks:/appsmith-stacks" \
@@ -201,87 +259,93 @@ jobs:
             -e OPENAI_ASSISTANT_ID="$OPENAI_ASSISTANT_ID" \
             -e OPENAI_API_KEY="$OPENAI_API_KEY" \
             --add-host=host.docker.internal:host-gateway --add-host=api.segment.io:host-gateway --add-host=t.appsmith.com:host-gateway \
-            ${{ env.docker_container_name }}
+            "$docker_container_name"
 
       - name: Wait for Appsmith to be ready
         run: |
-          for i in $(seq 1 30); do
+          for i in $(seq 1 60); do
             status=$(curl -o /dev/null -s -w "%{http_code}" http://localhost/api/v1/users || echo "000")
             if [ "$status" -ne "502" ] && [ "$status" -ne "000" ]; then
               echo "Appsmith is ready (status: $status)"
               break
             fi
             echo "Waiting for Appsmith... attempt $i (status: $status)"
-            sleep 10
+            sleep 2
           done
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: app/client/package.json
-
-      - name: Restore Yarn cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            app/client/.yarn/cache
-          key: v1-yarn3-${{ hashFiles('app/client/yarn.lock') }}
-
-      - name: Install dependencies
-        working-directory: app/client
-        run: yarn install --immutable
-
-      - name: Install Playwright Chromium
-        working-directory: app/client
-        run: npx playwright install chromium --with-deps
-
-      - name: Cache Playwright browsers
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-browsers-${{ hashFiles('app/client/yarn.lock') }}
+      - name: Write Playwright runner
+        run: |
+          cat > "$RUNNER_TEMP/e2e-playwright.sh" << 'EOF'
+          #!/bin/bash
+          set -o errexit
+          set -o nounset
+          set -o pipefail
+          # Pass secrets by name so their values stay out of the docker argv.
+          docker run --rm --network host \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -w /work/app/client \
+            -e CI=true \
+            -e PLAYWRIGHT_BASE_URL \
+            -e USERNAME \
+            -e PASSWORD \
+            -e PW_FLAG_OVERRIDES \
+            "$E2E_IMAGE" \
+            bash -lc 'ln -sfn /opt/e2e/node_modules /work/app/client/node_modules && exec node /opt/e2e/node_modules/@playwright/test/cli.js "$@"' bash "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/e2e-playwright.sh"
 
       # continue-on-error: failed run keeps outcome=failure but conclusion=success — rerun must use outcome.
       - name: Run Playwright tests (attempt 1)
         id: attempt1
         continue-on-error: true
-        working-directory: app/client
         env:
           PLAYWRIGHT_BASE_URL: http://localhost
           USERNAME: ${{ secrets.CYPRESS_USERNAME }}
           PASSWORD: ${{ secrets.CYPRESS_PASSWORD }}
           PW_FLAG_OVERRIDES: ${{ inputs.flag_overrides }}
+          PW_PROJECT: ${{ inputs.project }}
+          PW_FEATURE: ${{ inputs.feature }}
         run: |
-          ARGS=""
-          if [[ -n "${{ inputs.project }}" ]]; then
-            ARGS="--project=${{ inputs.project }}"
+          set -o errexit
+          set -o nounset
+          set -o pipefail
+          args=()
+          if [[ -n "$PW_PROJECT" ]]; then
+            args+=("--project=${PW_PROJECT}")
           fi
-          if [[ -n "${{ inputs.feature }}" ]]; then
-            ARGS="$ARGS tests/*/${{ inputs.feature }}/"
+          if [[ -n "$PW_FEATURE" ]]; then
+            # Playwright treats this argument as a regular expression, not a glob.
+            # ".*" matches one directory such as regression. Escape the feature
+            # name so ".", "*", and similar characters stay literal.
+            feature_re="$(printf '%s' "$PW_FEATURE" | sed 's/[][\\.^$*+?(){}|]/\\&/g')"
+            args+=("tests/.*/${feature_re}/")
           fi
-          npx playwright test $ARGS --reporter=blob
+          "$RUNNER_TEMP/e2e-playwright.sh" test "${args[@]}" --reporter=blob
 
       - name: Run Playwright tests (rerun failures)
         id: attempt2
         if: steps.attempt1.outcome == 'failure'
-        working-directory: app/client
         env:
           PLAYWRIGHT_BASE_URL: http://localhost
           USERNAME: ${{ secrets.CYPRESS_USERNAME }}
           PASSWORD: ${{ secrets.CYPRESS_PASSWORD }}
           PW_FLAG_OVERRIDES: ${{ inputs.flag_overrides }}
+          PW_PROJECT: ${{ inputs.project }}
         run: |
-          ARGS=""
-          if [[ -n "${{ inputs.project }}" ]]; then
-            ARGS="--project=${{ inputs.project }}"
+          set -o errexit
+          set -o nounset
+          set -o pipefail
+          args=()
+          if [[ -n "$PW_PROJECT" ]]; then
+            args+=("--project=${PW_PROJECT}")
           fi
-          # --last-failed reads blob-report from attempt 1; do not repeat path globs (avoids 0 tests detected)
-          npx playwright test $ARGS --last-failed --reporter=blob
+          # --last-failed reads blob-report from attempt 1; do not repeat path filters (avoids 0 tests detected)
+          "$RUNNER_TEMP/e2e-playwright.sh" test "${args[@]}" --last-failed --reporter=blob
 
       - name: Merge reports
         if: always()
-        working-directory: app/client
-        run: npx playwright merge-reports --reporter=html,json ./blob-report
+        run: |
+          "$RUNNER_TEMP/e2e-playwright.sh" merge-reports --reporter=html,json ./blob-report
 
       - name: Upload Playwright report
         if: always()
