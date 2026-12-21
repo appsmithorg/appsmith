@@ -14328,7 +14328,7 @@ __metadata:
     lodash-es: 4.17.21
     loglevel: ^1.7.1
     lottie-web: ^5.7.4
-    mammoth: ^1.11.0
+    mammoth: ^1.12.3
     memoize-one: ^6.0.0
     micro-memoize: ^4.0.10
     microdiff: ^1.4.0
@@ -14505,7 +14505,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"argparse@npm:^1.0.7, argparse@npm:~1.0.3":
+"argparse@npm:^1.0.7":
   version: 1.0.10
   resolution: "argparse@npm:1.0.10"
   dependencies:
@@ -14518,6 +14518,13 @@ __metadata:
   version: 2.0.1
   resolution: "argparse@npm:2.0.1"
   checksum: 83644b56493e89a254bae05702abf3a1101b4fa4d0ca31df1c9985275a5a5bd47b3c27b7fa0b71098d41114d8ca000e6ed90cad764b306f8a503665e4d517ced
+  languageName: node
+  linkType: hard
+
+"argparse@npm:^3.0.3":
+  version: 3.0.5
+  resolution: "argparse@npm:3.0.5"
+  checksum: 21d3620ceb025ccb18cae699475fff619304c02c252ed23ad1d76d30a6644da1a2719d61a8449b9475879b07038b778a91c48542502c0c7e6c83e4213dd9c683
   languageName: node
   linkType: hard
 
@@ -15373,13 +15380,6 @@ __metadata:
   version: 3.7.2
   resolution: "bluebird@npm:3.7.2"
   checksum: 869417503c722e7dc54ca46715f70e15f4d9c602a423a02c825570862d12935be59ed9c7ba34a9b31f186c017c23cac6b54e35446f8353059c101da73eac22ef
-  languageName: node
-  linkType: hard
-
-"bluebird@npm:~3.4.0":
-  version: 3.4.7
-  resolution: "bluebird@npm:3.4.7"
-  checksum: bffa9dee7d3a41ab15c4f3f24687b49959b4e64e55c058a062176feb8ccefc2163414fb4e1a0f3053bf187600936509660c3ebd168fd9f0e48c7eba23b019466
   languageName: node
   linkType: hard
 
@@ -25141,23 +25141,21 @@ __metadata:
   languageName: node
   linkType: hard
 
-"mammoth@npm:^1.11.0, mammoth@npm:^1.7.2":
-  version: 1.12.0
-  resolution: "mammoth@npm:1.12.0"
+"mammoth@npm:^1.12.3, mammoth@npm:^1.7.2":
+  version: 1.13.1
+  resolution: "mammoth@npm:1.13.1"
   dependencies:
     "@xmldom/xmldom": ^0.8.6
-    argparse: ~1.0.3
+    argparse: ^3.0.3
     base64-js: ^1.5.1
-    bluebird: ~3.4.0
     dingbat-to-unicode: ^1.0.1
     jszip: ^3.7.1
     lop: ^0.4.2
-    path-is-absolute: ^1.0.0
     underscore: ^1.13.1
     xmlbuilder: ^10.0.0
   bin:
     mammoth: bin/mammoth
-  checksum: be927d78092e0209009398bc79360e658862162ee762a6a5efc0f2d91aa552c5ce4d7f8ed41c10c78d08a40c9644cf91cfcb2c4abc1aeb78b36263b42d78d9be
+  checksum: 203c1bb18036d9a8c7a123edae1986bf3e1a3320ffed4da4265b3e1d6b603a5afc6cb99b991fb9e1f58666edcdc70b41944d235563166b18e862817c590c6bdb
   languageName: node
   linkType: hard
 
