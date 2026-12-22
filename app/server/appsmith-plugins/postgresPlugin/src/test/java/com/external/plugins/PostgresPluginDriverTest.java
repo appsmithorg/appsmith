@@ -20,12 +20,16 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.zaxxer.hikari.HikariDataSource;
 import io.micrometer.observation.ObservationRegistry;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.images.builder.Transferable;
 import reactor.core.publisher.Flux;
@@ -43,6 +47,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.when;
 
 /**
  * Runs the plugin against a PostgreSQL server with TLS enabled, to cover what the plugin relies on the JDBC driver for:
@@ -51,6 +56,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>The server certificate is valid for {@code localhost} only. The {@code tls_client} role must present a client
  * certificate.
  */
+@ExtendWith(MockitoExtension.class)
 class PostgresPluginDriverTest {
 
     private static final String PASSWORD = "password";
@@ -74,8 +80,13 @@ class PostgresPluginDriverTest {
     private static PostgreSQLContainer<?> postgres;
     private static KeyStore keyStore;
 
-    private final PostgresPlugin.PostgresPluginExecutor pluginExecutor = new PostgresPlugin.PostgresPluginExecutor(
-            new TestSharedConfig(), new TestConnectionPoolConfig(), ObservationRegistry.NOOP);
+    @Mock
+    private SharedConfig sharedConfig;
+
+    @Mock
+    private ConnectionPoolConfig connectionPoolConfig;
+
+    private PostgresPlugin.PostgresPluginExecutor pluginExecutor;
 
     @BeforeAll
     static void startServer() throws Exception {
@@ -90,6 +101,16 @@ class PostgresPluginDriverTest {
                 .withCopyToContainer(Transferable.of(ENABLE_TLS_SCRIPT), "/docker-entrypoint-initdb.d/tls.sh");
         // The Testcontainers reaper removes the container when the JVM exits.
         postgres.start();
+    }
+
+    @BeforeEach
+    void createExecutor() {
+        when(sharedConfig.getMaxResponseSize()).thenReturn(10000);
+        when(connectionPoolConfig.getMaxConnectionPoolSize()).thenReturn(Mono.just(5));
+        when(connectionPoolConfig.getSocketTimeoutSeconds()).thenReturn(Mono.just(600));
+        // Not @InjectMocks: the constructor reads the response size, so the stubs must exist first.
+        pluginExecutor =
+                new PostgresPlugin.PostgresPluginExecutor(sharedConfig, connectionPoolConfig, ObservationRegistry.NOOP);
     }
 
     @ParameterizedTest
@@ -396,34 +417,5 @@ class PostgresPluginDriverTest {
         return "-----BEGIN " + type + "-----\n"
                 + Base64.getMimeEncoder(64, new byte[] {'\n'}).encodeToString(content)
                 + "\n-----END " + type + "-----\n";
-    }
-
-    private static class TestSharedConfig implements SharedConfig {
-        @Override
-        public int getCodecSize() {
-            return 10 * 1024 * 1024;
-        }
-
-        @Override
-        public int getMaxResponseSize() {
-            return 10000;
-        }
-
-        @Override
-        public String getRemoteExecutionUrl() {
-            return "";
-        }
-    }
-
-    private static class TestConnectionPoolConfig implements ConnectionPoolConfig {
-        @Override
-        public Mono<Integer> getMaxConnectionPoolSize() {
-            return Mono.just(5);
-        }
-
-        @Override
-        public Mono<Integer> getSocketTimeoutSeconds() {
-            return Mono.just(600);
-        }
     }
 }
