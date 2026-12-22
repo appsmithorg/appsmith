@@ -48,7 +48,9 @@ APPSMITH_MAIL_SMTP_TLS_ENABLED=
 
 # Disable all telemetry
 # Note: This only takes effect in self-hosted scenarios.
-# Please visit: https://docs.appsmith.com/telemetry to read more about anonymized data collected by Appsmith
+# Please visit: https://docs.appsmith.com/telemetry to read more about the data collected by Appsmith
+# Community Edition also sends the email addresses of instance admins, for security updates.
+# To stop only that, set APPSMITH_SHARE_ADMIN_EMAILS=false
 APPSMITH_DISABLE_TELEMETRY=false
 #APPSMITH_SENTRY_DSN=
 #APPSMITH_SENTRY_ENVIRONMENT=

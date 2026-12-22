@@ -73,6 +73,13 @@ public class CommonConfig {
     @Value("${disable.telemetry:true}")
     private boolean isTelemetryDisabled;
 
+    /**
+     * Lets an admin keep telemetry on, but stop this instance from sending its admins' email addresses to Appsmith for
+     * security updates. No emails are sent when telemetry is off.
+     */
+    @Value("${APPSMITH_SHARE_ADMIN_EMAILS:true}")
+    private boolean isAdminEmailSharingEnabled;
+
     private List<String> allowedDomains;
 
     private String mongoDBVersion;

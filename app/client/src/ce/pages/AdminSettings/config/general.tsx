@@ -23,8 +23,8 @@ export const APPSMITH_DISABLE_TELEMETRY_SETTING: Setting = {
   name: "APPSMITH_DISABLE_TELEMETRY",
   category: SettingCategories.GENERAL,
   controlType: SettingTypes.CHECKBOX,
-  label: "Anonymous usage data",
-  text: "Share anonymous usage data to help improve the product",
+  label: "Usage data and admin emails",
+  text: "Share anonymous usage data to help improve the product, and the email addresses of instance admins to get security updates",
   isVisible: () => !isMultiOrgEnabled && !isAirgappedInstance,
 };
 
