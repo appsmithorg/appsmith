@@ -2,6 +2,7 @@ import {
   buildRestActionDto,
   compileRestApi,
   mcpAuthoredRestConfig,
+  mcpRestRequest,
   restApiEntityReads,
   restApiQueryReads,
   restApiSpecSchema,
@@ -660,5 +661,167 @@ describe("computed request values: { expr } and { store }", () => {
     });
 
     expect(restApiQueryReads(spec).sort()).toEqual(["GetSegment", "GetUsers"]);
+  });
+});
+
+describe("the request get_action returns for a REST API the MCP wrote", () => {
+  const spec = () =>
+    parse({
+      ...base,
+      method: "POST",
+      pathParams: ["segments", { store: "segmentId" }],
+      queryParameters: [{ key: "limit", value: 25 }],
+      headers: [{ key: "Accept", value: "application/json" }],
+      body: {
+        type: "json",
+        values: {
+          subject: "Hi",
+          payload: {
+            expr: {
+              object: {
+                to: { array: [{ widget: "Email", property: "text" }] },
+              },
+            },
+          },
+        },
+      },
+    });
+  const stored = (keepRequest = true) => {
+    const parsed = spec();
+
+    return buildRestActionDto(parsed, compileRestApi(parsed), undefined, {
+      keepRequest,
+    }).actionConfiguration as Record<string, unknown> & {
+      formData: Record<string, string>;
+    };
+  };
+
+  it("returns the request in the form the tools take", () => {
+    const request = mcpRestRequest(stored());
+
+    expect(request).toEqual({
+      method: "POST",
+      path: "/v1/users",
+      pathParams: [{ literal: "segments" }, { store: "segmentId" }],
+      queryParameters: [{ key: "limit", value: { literal: 25 } }],
+      headers: [{ key: "Accept", value: "application/json" }],
+      body: spec().body,
+    });
+    // Sent back as it is, it compiles to the same config.
+    expect(compileRestApi(parse({ ...base, ...request }))).toEqual(
+      compileRestApi(spec()),
+    );
+  });
+
+  it("stores the request as text with no brace, quote or backslash", () => {
+    expect(stored().formData.mcpRequest).toMatch(/^[A-Za-z0-9_-]+$/);
+  });
+
+  it("returns nothing when the request was not kept", () => {
+    expect(stored(false).formData.mcpRequest).toBeUndefined();
+    expect(mcpRestRequest(stored(false))).toBeUndefined();
+  });
+
+  it("returns nothing when the config was edited after the MCP wrote it", () => {
+    expect(mcpRestRequest({ ...stored(), path: "/v1/other" })).toBeUndefined();
+  });
+
+  it("returns nothing when the stored request does not compile to the config", () => {
+    const config = stored();
+    const other = buildRestActionDto(
+      parse({ ...base, method: "POST", path: "/v1/other" }),
+      compileRestApi(parse({ ...base, method: "POST", path: "/v1/other" })),
+      undefined,
+      { keepRequest: true },
+    ).actionConfiguration as { formData: Record<string, string> };
+
+    expect(
+      mcpRestRequest({
+        ...config,
+        formData: {
+          ...config.formData,
+          mcpRequest: other.formData.mcpRequest,
+        },
+      }),
+    ).toBeUndefined();
+  });
+
+  it.each(["not base64 json", "e30", ""])(
+    "returns nothing for the stored text %j",
+    (mcpRequest) => {
+      const config = stored();
+
+      expect(
+        mcpRestRequest({
+          ...config,
+          formData: { ...config.formData, mcpRequest },
+        }),
+      ).toBeUndefined();
+    },
+  );
+});
+
+describe("guards of computed values that a refactor could drop", () => {
+  it.each([
+    [
+      "a JSON body",
+      {
+        type: "json",
+        values: { id: { expr: { query: "OnlyHere", field: "id" } } },
+      },
+    ],
+    [
+      "a form field",
+      {
+        type: "form",
+        fields: [
+          { key: "id", value: { expr: { query: "OnlyHere", field: "id" } } },
+        ],
+      },
+    ],
+  ])("lists a query that only %s reads", (_where, body) => {
+    expect(restApiQueryReads(parse({ ...base, method: "POST", body }))).toEqual(
+      ["OnlyHere"],
+    );
+  });
+
+  it("writes the text null for a missing value in toJson", () => {
+    const compiled = compileRestApi(
+      parse({
+        ...base,
+        queryParameters: [
+          {
+            key: "f",
+            value: {
+              expr: {
+                fn: "toJson",
+                args: [{ widget: "EmailInput", property: "missing" }],
+              },
+            },
+          },
+        ],
+      }),
+    );
+    const code = compiled.queryParameters[0].value.slice(3, -3);
+
+    expect(new Function("EmailInput", `return ${code};`)({})).toBe("null");
+  });
+
+  it("refuses a computed value over the size limit in a JSON body", () => {
+    const part = {
+      fn: "concat",
+      args: Array.from({ length: 8 }, () => "x".repeat(900)),
+    };
+    const big = { expr: { array: [part, part] } };
+
+    expect(() =>
+      compileRestApi(
+        parse({
+          ...base,
+          method: "POST",
+          body: { type: "json", values: { a: big } },
+        }),
+      ),
+    ).toThrow("size limit");
   });
 });

@@ -221,7 +221,9 @@ function buildUpdateAction(
   }
 
   const rest = source as RestApiSpec;
-  const compiled = buildRestActionDto(rest, compileRestApi(rest));
+  const compiled = buildRestActionDto(rest, compileRestApi(rest), undefined, {
+    keepRequest: true,
+  });
 
   return { id: spec.actionId, ...compiled };
 }

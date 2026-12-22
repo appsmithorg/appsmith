@@ -3941,6 +3941,7 @@ describe("M4 data layer — sub-flag gates the data tools", () => {
           { id: "656f00000000000000000011", packageName: "restapi-plugin" },
         ]),
         listActions: jest.fn(async () => []),
+        listActionCollections: jest.fn(async () => []),
         createAction: jest.fn(async (action) => ({ id: "a1", ...action })),
         setActionRunBehaviour: jest.fn(async () => ({})),
         deleteAction: jest.fn(async () => ({})),
@@ -4087,6 +4088,70 @@ describe("M4 data layer — sub-flag gates the data tools", () => {
           ]),
         });
         const body = await call(reading("loadSegment"));
+
+        expect(body.code).toBe("query_read_not_allowed");
+        expect(api.createAction).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        [
+          "a JSON body",
+          {
+            method: "POST",
+            body: {
+              type: "json",
+              values: { id: { expr: { query: "loadSegment", field: "id" } } },
+            },
+          },
+        ],
+        [
+          "a form field",
+          {
+            method: "POST",
+            body: {
+              type: "form",
+              fields: [
+                {
+                  key: "id",
+                  value: { expr: { query: "loadSegment", field: "id" } },
+                },
+              ],
+            },
+          },
+        ],
+        [
+          "a path segment",
+          { pathParams: [{ expr: { query: "loadSegment", field: "id" } }] },
+        ],
+      ])("is refused for a manual query read in %s", async (_where, spec) => {
+        const { api, call } = restApi(other("MANUAL"));
+        const body = await call(spec);
+
+        expect(body.code).toBe("query_read_not_allowed");
+        expect(api.createAction).not.toHaveBeenCalled();
+      });
+
+      it("is refused when the query has no run behavior at all", async () => {
+        const { api, call } = restApi({
+          listActions: jest.fn(async () => [
+            { id: "a0", name: "loadSegment", pageId: "p1" },
+          ]),
+        });
+        const body = await call(reading("loadSegment"));
+
+        expect(body.code).toBe("query_read_not_allowed");
+        expect(api.createAction).not.toHaveBeenCalled();
+      });
+
+      it("is refused when the JS objects cannot be read", async () => {
+        const { api, call } = restApi({
+          listActionCollections: jest.fn(async () => ({}) as never),
+        });
+        const body = await call({
+          queryParameters: [
+            { key: "q", value: { widget: "SearchInput", property: "text" } },
+          ],
+        });
 
         expect(body.code).toBe("query_read_not_allowed");
         expect(api.createAction).not.toHaveBeenCalled();
@@ -9308,6 +9373,8 @@ describe("governance-wrapped layout mutations", () => {
           { id: "rest-plugin-id", packageName: "restapi-plugin" },
           { id: "postgres-plugin", packageName: "postgres-plugin" },
         ]),
+        listActions: jest.fn(async () => []),
+        listActionCollections: jest.fn(async () => []),
         updateAction: updateAction as never,
         setActionRunBehaviour: setActionRunBehaviour as never,
       };
@@ -9366,6 +9433,82 @@ describe("governance-wrapped layout mutations", () => {
 
       expect(body.code).toBe("query_not_found");
       expect(updateAction).not.toHaveBeenCalled();
+    });
+
+    it("refuses a rewrite whose spec names another page than the action's", async () => {
+      const { mcp, updateAction } = server(storedRest("GET"));
+      const body = await update(mcp, {
+        rest: {
+          ...REST_SPEC,
+          pageId: "p2",
+          queryParameters: [
+            { key: "s", value: { widget: "Search", property: "text" } },
+          ],
+        },
+      });
+
+      expect(body.code).toBe("page_mismatch");
+      expect(updateAction).not.toHaveBeenCalled();
+    });
+
+    it("refuses a rewrite that reads the action's stored name under a new name", async () => {
+      const { mcp, updateAction } = server(storedRest("GET"));
+      const body = await update(mcp, {
+        rest: {
+          ...REST_SPEC,
+          name: "renamed",
+          queryParameters: [
+            { key: "s", value: { widget: "listUsers", property: "data" } },
+          ],
+        },
+      });
+
+      expect(body.code).toBe("query_read_not_allowed");
+      expect(String(body.error)).toContain("its own data");
+      expect(updateAction).not.toHaveBeenCalled();
+    });
+
+    it("get_action returns the request of a REST API in the form the tools take, and update_action takes it back", async () => {
+      const spec = restApiSpecSchema.parse({
+        ...REST_SPEC,
+        queryParameters: [{ key: "limit", value: 25 }],
+      });
+      const dto = buildRestActionDto(spec, compileRestApi(spec), undefined, {
+        keepRequest: true,
+      });
+      const { mcp, updateAction } = server(
+        storedRest("GET", { actionConfiguration: dto.actionConfiguration }),
+      );
+      const read = await callTool(mcp, "get_action", {
+        applicationId: "app1",
+        actionId: "act1",
+      });
+
+      expect(read.body.request).toEqual({
+        method: "GET",
+        path: "/v1/users",
+        queryParameters: [{ key: "limit", value: { literal: 25 } }],
+      });
+
+      const body = await update(mcp, {
+        rest: {
+          name: "listUsers",
+          applicationId: "app1",
+          pageId: "p1",
+          datasourceId: "dsrest",
+          ...read.body.request,
+          queryParameters: [{ key: "limit", value: 50 }],
+        },
+      });
+
+      expect(body.updated).toBe(true);
+      expect(
+        (
+          updateAction.mock.calls[0][1].actionConfiguration as {
+            queryParameters: unknown;
+          }
+        ).queryParameters,
+      ).toEqual([{ key: "limit", value: "50" }]);
     });
 
     it("sets only the run behavior, and returns the new revision", async () => {

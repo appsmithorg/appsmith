@@ -629,6 +629,101 @@ export function mcpAuthoredRestConfig(
     : undefined;
 }
 
+// --- The request of a REST API, in the form the tools take -----------------------------------------------------
+//
+// get_action returns the compiled config of a REST API the MCP wrote. A computed value in it is JavaScript, which
+// an agent cannot send back. So the request part of the spec is stored with the action, and get_action returns it.
+// - It is stored as base64url text of JSON, under its own formData key. The text holds no brace, quote or
+//   backslash, so nothing evaluates it or rewrites it. The REST plugin does not read the key.
+// - It is not trusted when read. It is returned only when the config has a valid marker, the text parses as a
+//   request of the schema, and compiling it again gives exactly the stored config.
+const MCP_REST_REQUEST_KEY = "mcpRequest";
+const MAX_REQUEST_TEXT = 24 * 1024;
+
+const restRequestSchema = restApiSpecSchema.omit({
+  name: true,
+  applicationId: true,
+  pageId: true,
+  datasourceId: true,
+});
+
+export type RestRequest = Pick<
+  RestApiSpec,
+  "method" | "path" | "pathParams" | "queryParameters" | "headers" | "body"
+>;
+
+function encodeRequest(spec: RestApiSpec): string | undefined {
+  const request: RestRequest = {
+    method: spec.method,
+    path: spec.path,
+    ...(spec.pathParams ? { pathParams: spec.pathParams } : {}),
+    ...(spec.queryParameters ? { queryParameters: spec.queryParameters } : {}),
+    ...(spec.headers ? { headers: spec.headers } : {}),
+    ...(spec.body ? { body: spec.body } : {}),
+  };
+  const text = Buffer.from(JSON.stringify(request), "utf8").toString(
+    "base64url",
+  );
+
+  // A request too long to keep is left out. get_action then returns the compiled config only.
+  return text.length > MAX_REQUEST_TEXT ? undefined : text;
+}
+
+// The request of a stored REST API the MCP wrote, as create_rest_api and update_action take it. Undefined when
+// the action has no valid marker, no stored request, or a stored request that does not compile to the config.
+export function mcpRestRequest(
+  actionConfiguration: unknown,
+): RestRequest | undefined {
+  const config = mcpAuthoredRestConfig(actionConfiguration);
+
+  if (config === undefined) return undefined;
+
+  const formData = ((actionConfiguration ?? {}) as { formData?: unknown })
+    .formData as Record<string, unknown> | undefined;
+  const text = textOf(formData?.[MCP_REST_REQUEST_KEY]);
+
+  if (text === "" || text.length > MAX_REQUEST_TEXT) return undefined;
+
+  try {
+    const parsed = restRequestSchema.safeParse(
+      JSON.parse(Buffer.from(text, "base64url").toString("utf8")),
+    );
+
+    if (!parsed.success) return undefined;
+
+    const request = parsed.data as RestRequest;
+    const compiled = compileRestApi({
+      ...request,
+      name: "check",
+      applicationId: "check",
+      pageId: "check",
+      datasourceId: "check",
+    } as RestApiSpec);
+    const same =
+      config.httpMethod === request.method &&
+      canonicalStableSerialize({
+        path: compiled.path,
+        headers: compiled.headers,
+        queryParameters: compiled.queryParameters,
+        body: compiled.body,
+        bodyFormData: compiled.bodyFormData,
+        apiContentType: compiled.apiContentType,
+      }) ===
+        canonicalStableSerialize({
+          path: config.path,
+          headers: config.headers,
+          queryParameters: config.queryParameters,
+          body: config.body,
+          bodyFormData: config.bodyFormData,
+          apiContentType: config.apiContentType,
+        });
+
+    return same ? request : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // A patch that sets the timeout of a REST config. The marker digest covers the timeout. So when the MCP wrote the
 // config and nobody edited it since, the patch also carries a new marker. Without one, get_action would stop
 // returning the config. A config with no valid marker gets the timeout only.
@@ -656,10 +751,14 @@ export function restTimeoutPatch(
 
 // Builds the REST ActionDTO accepted by POST /api/v1/actions. The datasource remains an embedded identifier; its
 // configuration, including the base URL and authentication, stays server-side in the stored datasource.
+//
+// With `keepRequest`, the request of the spec is stored next to the marker, so get_action can return it in the
+// form the tools take (see mcpRestRequest).
 export function buildRestActionDto(
   spec: RestApiSpec,
   compiled: CompiledRestApi,
   timeoutMs?: number,
+  options: { keepRequest?: boolean } = {},
 ): Record<string, unknown> {
   const actionConfiguration: Record<string, unknown> = {
     path: compiled.path,
@@ -676,9 +775,12 @@ export function buildRestActionDto(
     ...(timeoutMs === undefined ? {} : { timeoutInMillisecond: timeoutMs }),
   };
 
+  const request = options.keepRequest ? encodeRequest(spec) : undefined;
+
   actionConfiguration.formData = {
     apiContentType: compiled.apiContentType,
     [MCP_REST_MARKER_KEY]: `v1 sha256=${restConfigDigest(actionConfiguration)}`,
+    ...(request === undefined ? {} : { [MCP_REST_REQUEST_KEY]: request }),
   };
 
   return {
