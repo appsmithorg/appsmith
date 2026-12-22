@@ -21,7 +21,10 @@ import {
 } from "./app.js";
 import { assertSafeForLegacyEvaluation } from "./legacyEvaluation.js";
 import { INSTRUCTION_DOCS } from "./builder/instructions.js";
-import { compileJsObject } from "./builder/jsObject.js";
+import {
+  compileJsObject,
+  jsObjectDefinitionFromBody,
+} from "./builder/jsObject.js";
 import {
   markMcpAuthoredBody,
   mcpAuthoredBody,
@@ -13864,6 +13867,263 @@ describe("governance-wrapped layout mutations", () => {
       });
 
       expect(refused.body.code).toBe("mcp_authored_js_object");
+    });
+  });
+
+  describe("one JS object, and one function at a time", () => {
+    const APP = "a".repeat(24);
+    const PAGE = "b".repeat(24);
+    const definition = {
+      constants: { limit: 50 },
+      functions: [
+        { name: "refresh", run: [{ query: "GetBanners" }] },
+        { name: "count", returns: { constant: "limit" } },
+      ],
+    };
+    const mcpObject = {
+      id: "coll1",
+      name: "BannerAdmin",
+      pageId: PAGE,
+      body: compileJsObject(definition as never),
+      actions: [
+        { id: "act-refresh", name: "refresh" },
+        { id: "act-count", name: "count" },
+      ],
+    };
+    const editorObject = {
+      id: "coll2",
+      name: "Utils",
+      pageId: PAGE,
+      body: "export default { secretKey: 'k', hello() { return 1; } }",
+      actions: [{ id: "act-hello", name: "hello" }],
+    };
+    const setup = () => {
+      const updateActionCollectionBody = jest.fn<
+        Promise<unknown>,
+        [string, { body: string }]
+      >(async () => ({}));
+      const updateActionCollection = jest.fn<
+        Promise<unknown>,
+        [string, Record<string, unknown>]
+      >(async () => ({ ...mcpObject, body: null }));
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplicationPages: jest.fn(async () => ({
+          workspaceId: "w".repeat(24),
+        })),
+        listActionCollections: jest.fn(async () => [mcpObject, editorObject]),
+        listActions: jest.fn(async () => []),
+        updateActionCollectionBody,
+        updateActionCollection,
+      };
+      const server = createMcpHttpServer(API_BASE_URL, () => api, {
+        jsEnabled: true,
+        governance: new McpGovernanceCoordinator(new MemoryGovernanceStore()),
+      });
+      const revision = async () =>
+        (
+          await callTool(server, "read_js_object", {
+            applicationId: APP,
+            collectionId: "coll1",
+          })
+        ).body.jsObjects[0].revision as string;
+      const writtenDefinition = () => {
+        const body = updateActionCollectionBody.mock.calls[0][1].body;
+
+        return jsObjectDefinitionFromBody(body);
+      };
+
+      return {
+        server,
+        revision,
+        updateActionCollectionBody,
+        writtenDefinition,
+      };
+    };
+
+    it("read_js_object returns one object by collectionId or by name", async () => {
+      const { server } = setup();
+      const byId = await callTool(server, "read_js_object", {
+        applicationId: APP,
+        collectionId: "coll2",
+      });
+      const byName = await callTool(server, "read_js_object", {
+        applicationId: APP,
+        name: "BannerAdmin",
+      });
+
+      expect(byId.body.jsObjects.map((o: { name: string }) => o.name)).toEqual([
+        "Utils",
+      ]);
+      expect(
+        byName.body.jsObjects.map((o: { name: string }) => o.name),
+      ).toEqual(["BannerAdmin"]);
+      expect(byName.body.jsObjects[0].definition).toEqual(definition);
+      // The list revision is still the revision of the whole list, for create.
+      expect(byName.body.revision).toBe(byId.body.revision);
+    });
+
+    it("read_js_object returns only the parts in include", async () => {
+      const { server } = setup();
+      const read = await callTool(server, "read_js_object", {
+        applicationId: APP,
+        include: ["signatures"],
+      });
+
+      for (const object of read.body.jsObjects) {
+        expect(object).toHaveProperty("signatures");
+        expect(object).toHaveProperty("revision");
+        expect(object).toHaveProperty("authoredBy");
+        expect(object).not.toHaveProperty("source");
+        expect(object).not.toHaveProperty("definition");
+      }
+
+      expect(JSON.stringify(read.body)).not.toContain("secretKey");
+
+      const definitionOnly = await callTool(server, "read_js_object", {
+        applicationId: APP,
+        name: "BannerAdmin",
+        include: ["definition"],
+      });
+
+      expect(definitionOnly.body.jsObjects[0]).toHaveProperty("definition");
+      expect(definitionOnly.body.jsObjects[0]).not.toHaveProperty("source");
+      expect(definitionOnly.body.jsObjects[0]).not.toHaveProperty("signatures");
+    });
+
+    it("read_js_object says when no object matches", async () => {
+      const { server } = setup();
+      const read = await callTool(server, "read_js_object", {
+        applicationId: APP,
+        name: "Missing",
+      });
+
+      expect(read.body.code).toBe("js_object_not_found");
+      expect(read.body.names).toEqual(["BannerAdmin", "Utils"]);
+    });
+
+    it("update_js_object replaces one function and keeps the others and the constants", async () => {
+      const { revision, server, writtenDefinition } = setup();
+      const updated = await callTool(server, "update_js_object", {
+        spec: {
+          applicationId: APP,
+          collectionId: "coll1",
+          revision: await revision(),
+          functionEdits: { set: [{ name: "count", returns: 7 }] },
+        },
+      });
+
+      expect(updated.body.updated).toBe(true);
+      expect(writtenDefinition()).toEqual({
+        constants: { limit: 50 },
+        functions: [
+          { name: "refresh", run: [{ query: "GetBanners" }] },
+          { name: "count", returns: 7 },
+        ],
+      });
+    });
+
+    it("update_js_object adds one function and removes another", async () => {
+      const { revision, server, writtenDefinition } = setup();
+      const updated = await callTool(server, "update_js_object", {
+        spec: {
+          applicationId: APP,
+          collectionId: "coll1",
+          revision: await revision(),
+          functionEdits: {
+            set: [
+              {
+                name: "double",
+                params: ["n"],
+                returns: { op: "mul", args: [{ param: "n" }, 2] },
+              },
+            ],
+            remove: ["count"],
+          },
+        },
+      });
+
+      expect(updated.body.updated).toBe(true);
+      expect(
+        writtenDefinition()?.functions.map((fn: { name: string }) => fn.name),
+      ).toEqual(["refresh", "double"]);
+    });
+
+    it.each([
+      [
+        "a function to remove that the object does not have",
+        { remove: ["missing"] },
+        "function_not_found",
+      ],
+      [
+        "a function that is both set and removed",
+        { set: [{ name: "count", returns: 1 }], remove: ["count"] },
+        "function_edit_conflict",
+      ],
+      ["an empty edit", {}, "function_edit_empty"],
+    ])("update_js_object refuses %s", async (_name, functionEdits, code) => {
+      const { revision, server, updateActionCollectionBody } = setup();
+      const refused = await callTool(server, "update_js_object", {
+        spec: {
+          applicationId: APP,
+          collectionId: "coll1",
+          revision: await revision(),
+          functionEdits,
+        },
+      });
+
+      expect(refused.body.code).toBe(code);
+      expect(updateActionCollectionBody).not.toHaveBeenCalled();
+    });
+
+    it("update_js_object refuses functionEdits together with functions", async () => {
+      const { revision, server, updateActionCollectionBody } = setup();
+      const refused = await callTool(server, "update_js_object", {
+        spec: {
+          applicationId: APP,
+          collectionId: "coll1",
+          revision: await revision(),
+          functions: definition.functions,
+          functionEdits: { remove: ["count"] },
+        },
+      });
+
+      expect(refused.body.code).toBe("function_edit_conflict");
+      expect(updateActionCollectionBody).not.toHaveBeenCalled();
+    });
+
+    it("update_js_object refuses a function edit on an object written in the editor", async () => {
+      const { server, updateActionCollectionBody } = setup();
+      const read = await callTool(server, "read_js_object", {
+        applicationId: APP,
+        name: "Utils",
+      });
+      const refused = await callTool(server, "update_js_object", {
+        spec: {
+          applicationId: APP,
+          collectionId: "coll2",
+          revision: read.body.jsObjects[0].revision,
+          functionEdits: { set: [{ name: "hello", returns: 2 }] },
+        },
+      });
+
+      expect(refused.body.code).toBe("editor_authored_js_object");
+      expect(updateActionCollectionBody).not.toHaveBeenCalled();
+    });
+
+    it("update_js_object still checks the revision for a function edit", async () => {
+      const { server, updateActionCollectionBody } = setup();
+      const refused = await callTool(server, "update_js_object", {
+        spec: {
+          applicationId: APP,
+          collectionId: "coll1",
+          revision: "0".repeat(64),
+          functionEdits: { remove: ["count"] },
+        },
+      });
+
+      expect(refused.body.updated).not.toBe(true);
+      expect(updateActionCollectionBody).not.toHaveBeenCalled();
     });
   });
 

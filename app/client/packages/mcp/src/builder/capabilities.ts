@@ -777,7 +777,7 @@ const CORE_TOOL_LIST: { name: string; gate: CoreToolGate; summary: string }[] =
       name: "read_js_object",
       gate: "js",
       summary:
-        "JS-object metadata + revisions (compiled source for MCP-authored objects)",
+        "JS-object metadata + revisions (compiled source for MCP-authored objects); one object by collectionId or name, and only the parts in include (signatures, definition, source)",
     },
     {
       name: "create_js_object",
@@ -789,7 +789,7 @@ const CORE_TOOL_LIST: { name: string; gate: CoreToolGate; summary: string }[] =
       name: "update_js_object",
       gate: "js_governance",
       summary:
-        "update a restricted JS object from a definition: start from the `definition` read_js_object returns and send all functions back (governed)",
+        "update a restricted JS object from a definition: send all functions back, or change single functions with functionEdits { set, remove } (governed)",
     },
     {
       name: "prepare_delete_js_object",
