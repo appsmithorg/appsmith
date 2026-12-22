@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import { toast } from "@appsmith/ads";
 
 import {
@@ -20,13 +20,14 @@ export const useLogoPngConversion = (
 ) => {
   const latestPick = useRef(0);
 
-  useEffect(function cancelPendingPickOnUnmount() {
+  // layout effects: no result can arrive between the commit and the cancel
+  useLayoutEffect(function cancelPendingPickOnUnmount() {
     return () => {
       latestPick.current += 1;
     };
   }, []);
 
-  useEffect(
+  useLayoutEffect(
     function cancelPendingPickOnRequest() {
       if (cancelPending) latestPick.current += 1;
     },

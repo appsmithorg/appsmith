@@ -1,3 +1,5 @@
+import React from "react";
+import ReactDOM from "react-dom";
 import { act, renderHook } from "@testing-library/react-hooks";
 import { toast } from "@appsmith/ads";
 
@@ -156,6 +158,44 @@ describe("useLogoPngConversion", () => {
       expect(onLater).toHaveBeenCalledTimes(1);
     },
   );
+
+  // Renders without act, which would run the late effects at once.
+  it.each([
+    [
+      "render that cancels",
+      (container: HTMLElement, picker: React.ReactElement) => {
+        ReactDOM.render(picker, container);
+      },
+    ],
+    [
+      "unmount",
+      (container: HTMLElement) => {
+        ReactDOM.unmountComponentAtNode(container);
+      },
+    ],
+  ])("drops a result that arrives right after the %s", async (_label, stop) => {
+    const pending = deferred();
+
+    convert.mockReturnValueOnce(pending.promise);
+    let pick!: ReturnType<typeof useLogoPngConversion>;
+    const Picker = ({ cancel }: { cancel: boolean }) => {
+      pick = useLogoPngConversion(250, cancel);
+
+      return null;
+    };
+    const container = document.createElement("div");
+    const onConverted = jest.fn();
+
+    ReactDOM.render(<Picker cancel={false} />, container);
+    pick(svg("a.svg"), onConverted);
+    stop(container, <Picker cancel />);
+    pending.resolve(png("a.png"));
+    await pending.promise;
+    await Promise.resolve();
+
+    expect(onConverted).not.toHaveBeenCalled();
+    ReactDOM.unmountComponentAtNode(container);
+  });
 
   it("does nothing when unmounted during the conversion", async () => {
     const pending = deferred();
