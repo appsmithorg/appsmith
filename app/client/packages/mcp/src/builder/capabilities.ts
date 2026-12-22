@@ -536,6 +536,12 @@ const CORE_TOOL_LIST: { name: string; gate: CoreToolGate; summary: string }[] =
       summary: "safe page read + revision",
     },
     {
+      name: "get_page_errors",
+      gate: "always",
+      summary:
+        "check a page with no browser: lint, page-load errors, queries that are not valid, JS object errors, references to JS members that do not exist. Call it before you publish",
+    },
+    {
       name: "read_pages",
       gate: "always",
       summary: "safe page list + revision",

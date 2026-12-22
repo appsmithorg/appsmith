@@ -6916,6 +6916,113 @@ describe("governance-wrapped layout mutations", () => {
     }
   });
 
+  describe("get_page_errors", () => {
+    const APP = "a".repeat(24);
+    const PAGE = "b".repeat(24);
+    const LAYOUT = "d".repeat(24);
+    const args = { applicationId: APP, pageId: PAGE, layoutId: LAYOUT };
+
+    function server(overrides: Partial<AppsmithApi> = {}) {
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplicationContext: jest.fn(async () => ({
+          pages: [],
+          page: { applicationId: APP },
+          layout: { id: LAYOUT, dsl: ROOT_DSL },
+        })) as never,
+        listActions: jest.fn(async () => []),
+        listActionCollections: jest.fn(async () => []),
+        ...overrides,
+      };
+
+      return createMcpHttpServer(API_BASE_URL, () => api, {
+        dataEnabled: true,
+        jsEnabled: true,
+      });
+    }
+
+    it("reports a clean page as clean", async () => {
+      const checked = await callTool(server(), "get_page_errors", args);
+
+      expect(checked.body.clean).toBe(true);
+      expect(checked.body.errors).toEqual([]);
+      expect(checked.body.notRead).toBeUndefined();
+      expect(checked.body.notChecked).toContain("when the app runs");
+    });
+
+    it("reports page-load errors, queries that are not valid and missing JS members", async () => {
+      const checked = await callTool(
+        server({
+          getApplicationContext: jest.fn(async () => ({
+            pages: [],
+            page: { applicationId: APP },
+            layout: {
+              id: LAYOUT,
+              dsl: {
+                ...(ROOT_DSL as object),
+                onLoadNote: "{{ Mailer.send() }}",
+              },
+              layoutOnLoadActionErrors: [{ message: "Cyclic dependency" }],
+            },
+          })) as never,
+          listActions: jest.fn(async () => [
+            {
+              name: "GetUsers",
+              pageId: PAGE,
+              isValid: false,
+              invalids: ["No datasource"],
+            },
+          ]),
+          listActionCollections: jest.fn(async () => [
+            {
+              id: "c1",
+              name: "Mailer",
+              pageId: PAGE,
+              body: "export default { preview() { return 1; } }",
+              actions: [{ id: "a1", name: "preview" }],
+              variables: [{ name: "draft" }],
+            },
+          ]),
+        }),
+        "get_page_errors",
+        args,
+      );
+
+      expect(checked.body.clean).toBe(false);
+      expect(
+        checked.body.errors.map(
+          (error: { source: string; message: string }) => [
+            error.source,
+            error.message,
+          ],
+        ),
+      ).toEqual([
+        ["pageLoad", "Cyclic dependency"],
+        [
+          "widget",
+          "a widget reads Mailer.send, but the JS object has no member of that name",
+        ],
+        ["query", "No datasource"],
+      ]);
+    });
+
+    it("does not call a page clean when a list could not be read", async () => {
+      const checked = await callTool(
+        server({
+          listActions: jest.fn(async () => {
+            throw new Error("boom");
+          }),
+        }),
+        "get_page_errors",
+        args,
+      );
+
+      expect(checked.body.errors).toEqual([]);
+      expect(checked.body.clean).toBe(false);
+      expect(checked.body.notRead).toEqual(["queries"]);
+    });
+  });
+
   describe("create_page returns what the next edit needs", () => {
     const APP = "a".repeat(24);
     const HOME = "b".repeat(24);
@@ -14277,6 +14384,70 @@ describe("governance-wrapped layout mutations", () => {
 
       expect(refused.body.code).toBe("editor_authored_js_object");
       expect(updateActionCollectionBody).not.toHaveBeenCalled();
+    });
+
+    it("update_js_object reports the page error it causes when a widget still reads a removed function", async () => {
+      const LAYOUT = "d".repeat(24);
+      let stored: Record<string, unknown> = mcpObject;
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplicationPages: jest.fn(async () => ({
+          workspaceId: "w".repeat(24),
+        })),
+        listActionCollections: jest.fn(async () => [stored]),
+        listActions: jest.fn(async () => []),
+        updateActionCollectionBody: jest.fn(
+          async (_id: string, { body }: { body: string }) => {
+            stored = {
+              ...mcpObject,
+              body,
+              actions: [{ id: "act-refresh", name: "refresh" }],
+            };
+
+            return {};
+          },
+        ),
+        updateActionCollection: jest.fn(async () => stored),
+        getPage: jest.fn(async () => ({ id: PAGE, layouts: [{ id: LAYOUT }] })),
+        getApplicationContext: jest.fn(async () => ({
+          pages: [],
+          page: { applicationId: APP },
+          layout: {
+            id: LAYOUT,
+            dsl: {
+              ...(ROOT_DSL as object),
+              note: "{{ BannerAdmin.count() }}",
+            },
+          },
+        })) as never,
+      };
+      const server = createMcpHttpServer(API_BASE_URL, () => api, {
+        dataEnabled: true,
+        jsEnabled: true,
+        governance: new McpGovernanceCoordinator(new MemoryGovernanceStore()),
+      });
+      const read = await callTool(server, "read_js_object", {
+        applicationId: APP,
+        collectionId: "coll1",
+      });
+      const updated = await callTool(server, "update_js_object", {
+        spec: {
+          applicationId: APP,
+          collectionId: "coll1",
+          revision: read.body.jsObjects[0].revision,
+          functionEdits: { remove: ["count"] },
+        },
+      });
+
+      expect(updated.body.updated).toBe(true);
+      expect(updated.body.pageErrors).toEqual([
+        expect.objectContaining({
+          source: "widget",
+          rule: "missing-js-member",
+          message:
+            "a widget reads BannerAdmin.count, but the JS object has no member of that name",
+        }),
+      ]);
     });
 
     it("update_js_object still checks the revision for a function edit", async () => {
