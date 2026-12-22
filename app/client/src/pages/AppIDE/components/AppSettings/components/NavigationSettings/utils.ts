@@ -103,7 +103,7 @@ export const logEvent = (
  *
  *  checks:
  *  1. file size max 1MB
- *  2. file type - jpg, or png
+ *  2. file type - jpg, png, or svg
  *
  * @param e
  * @param callback
@@ -128,7 +128,7 @@ export const logoImageValidation = (
   }
 
   // case 3: image selected
-  const validTypes = ["image/jpeg", "image/png"];
+  const validTypes = ["image/jpeg", "image/png", "image/svg+xml"];
 
   if (!validTypes.includes(file.type)) {
     toast.show(createMessage(APP_NAVIGATION_SETTING.logoUploadFormatError), {

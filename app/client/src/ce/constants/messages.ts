@@ -1877,9 +1877,11 @@ export const ADMIN_BRANDING_LOGO_SIZE_ERROR = () =>
 export const ADMIN_BRANDING_LOGO_DIMENSION_ERROR = () =>
   `Logo should  be atleast 256px in height`;
 export const ADMIN_BRANDING_LOGO_FORMAT_ERROR = () =>
-  `Uploaded file must be in .PNG or .JPG format`;
+  `Uploaded file must be in .PNG, .JPG or .SVG format`;
 export const ADMIN_BRANDING_LOGO_REQUIREMENT = () =>
-  `.PNG or .JPG only • Max 2MB`;
+  `.PNG, .JPG or .SVG only • Max 2MB`;
+export const LOGO_SVG_CONVERSION_ERROR = () =>
+  `This SVG could not be converted to an image. Upload a PNG or JPG instead.`;
 export const ADMIN_BRANDING_LOGO_SIZE_HELP = () =>
   "Set maximum logo size in pixels. Defaults to 10rem (160px) width and 1.5rem (24px) height.";
 export const ADMIN_BRANDING_FAVICON_DIMENSION_ERROR = () =>
@@ -2301,7 +2303,8 @@ export const APP_NAVIGATION_SETTING = {
   showAllAppsLabel: () => "Show all apps",
   showAllAppsTooltip: () =>
     "Toggle to show the all apps button in the published app.",
-  logoUploadFormatError: () => `Uploaded file must be in .PNG or .JPG formats.`,
+  logoUploadFormatError: () =>
+    `Uploaded file must be in .PNG, .JPG or .SVG formats.`,
   logoUploadSizeError: () => `Uploaded file must be less than 1MB.`,
   showLogoLabel: () => "Show logo",
   showApplicationTitleLabel: () => "Show application title",

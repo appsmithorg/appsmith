@@ -4,6 +4,27 @@
 
 http://:5050
 
+# Stands in for a stored SVG asset: the server sends its own sandbox policy.
+handle /api/v1/assets/svg {
+	header Content-Security-Policy "sandbox; default-src 'none'; style-src 'unsafe-inline'"
+	header X-Content-Type-Options "nosniff"
+	header Content-Disposition `attachment; filename="logo.svg"`
+	respond "svg"
+}
+
+# Stands in for an old profile photo that is an SVG asset.
+handle /api/v1/users/photo/* {
+	header Content-Security-Policy "sandbox; default-src 'none'; style-src 'unsafe-inline'"
+	header X-Content-Type-Options "nosniff"
+	respond "svg"
+}
+
+# Stands in for Keycloak, which sends its own CSP.
+handle /auth/* {
+	header Content-Security-Policy "frame-src 'self'; frame-ancestors 'self'; object-src 'none';"
+	respond "keycloak"
+}
+
 respond "Scheme = '{scheme}'
 X-Forwarded-Proto = '{header.x-forwarded-proto}'
 Host = '{host}'
