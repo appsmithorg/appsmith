@@ -38,7 +38,10 @@ export class JSEditor {
   public runFunctionSelectLocator = "[data-testid='t--js-function-run']";
   public formatCodeLocator = "[data-testid='t--js-format-code']";
   public formatOnSaveLocator = "[data-testid='t--js-format-on-save']";
-  public jsObjectCodeMirrorLocator = ".js-editor .CodeMirror";
+  // CodeMirror puts its own class on the element that holds the editor
+  // instance, so the data-testid of the wrapper scopes the lookup.
+  public jsObjectCodeMirrorLocator =
+    "[data-testid='t--js-object-editor'] .CodeMirror";
   public listOfJsDismissibleTabs =
     "[data-testid='t--tabs-container'] .editor-tab";
 
@@ -130,6 +133,7 @@ export class JSEditor {
   // Asserts the full code of the JS object that is open.
   public AssertJSObjectCode(expectedCode: string) {
     return cy.get(this.jsObjectCodeMirrorLocator).should(($editor: any) => {
+      expect($editor).to.have.length(1);
       expect($editor[0].CodeMirror.getValue()).to.eq(expectedCode);
     });
   }
@@ -142,13 +146,17 @@ export class JSEditor {
         cy.wrap($switch).click({ force: true });
       }
     });
-    cy.get(this.formatOnSaveLocator).should(
-      enable ? "be.checked" : "not.be.checked",
-    );
+    cy.get(this.formatOnSaveLocator).should(($switch) => {
+      expect($switch).to.have.length(1);
+      expect($switch.is(":checked")).to.eq(enable);
+    });
 
     // Close the settings and check that they closed.
     this.toolbar.toggleSettings();
-    cy.get(this.formatOnSaveLocator).should("not.exist");
+    cy.get("body").should(($body) => {
+      expect($body).to.have.length(1);
+      expect($body.find(this.formatOnSaveLocator)).to.have.length(0);
+    });
   }
 
   // Turns "Format on save" off without the UI. The setting lives in the

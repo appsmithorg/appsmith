@@ -151,7 +151,9 @@ return Promise.all(allFuncs).then(() => showAlert("Wonderful! all apis executed"
         prettify: false,
       });
 
-      cy.get("div.CodeMirror").matchImageSnapshot("jsObjBeforePrettify1");
+      cy.get(jsEditor.jsObjectCodeMirrorLocator).matchImageSnapshot(
+        "jsObjBeforePrettify1",
+      );
 
       // The code has a syntax error, so "Format code" must leave it as it is
       // and tell the user why. Compare the text and not a second snapshot.

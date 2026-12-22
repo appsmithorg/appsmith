@@ -57,10 +57,6 @@ describe("JS object: format code", { tags: ["@tag.JS"] }, () => {
     jsEditor.ResetFormatOnSave();
   });
 
-  after(() => {
-    jsEditor.ResetFormatOnSave();
-  });
-
   it("1. Formats all the code from the toolbar button", () => {
     createJSObject(UNFORMATTED_CODE);
     jsEditor.AssertJSObjectCode(UNFORMATTED_CODE);

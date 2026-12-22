@@ -409,10 +409,12 @@ class CodeEditor extends Component<Props, State> {
         ),
         [getSaveAndAutoIndentKey()]: (editor) => {
           void runSaveShortcut(editor, !!this.props.isJSObject).then(
-            (outcome) =>
+            (outcome) => {
+              this.saveShortcutChangeAfterBlur();
               AnalyticsUtil.logEvent("PRETTIFY_AND_SAVE_KEYBOARD_SHORTCUT", {
                 outcome,
-              }),
+              });
+            },
           );
         },
         [getDeleteLineShortcut()]: () => {
@@ -433,10 +435,12 @@ class CodeEditor extends Component<Props, State> {
 
         options.extraKeys[autoIndentKey] = (editor) => {
           void runFormatShortcut(editor, !!this.props.isJSObject).then(
-            (outcome) =>
+            (outcome) => {
+              this.saveShortcutChangeAfterBlur();
               AnalyticsUtil.logEvent("PRETTIFY_CODE_KEYBOARD_SHORTCUT", {
                 outcome,
-              }),
+              });
+            },
           );
         };
       }
@@ -932,6 +936,8 @@ class CodeEditor extends Component<Props, State> {
   };
 
   componentWillUnmount() {
+    this.isUnmounted = true;
+
     if (this.codeEditorTarget.current) {
       resizeObserver.unobserve(this.codeEditorTarget.current, [
         this.debounceEditorRefresh,
@@ -1315,6 +1321,37 @@ class CodeEditor extends Component<Props, State> {
         tooltip.classList.add(LINT_TOOLTIP_JUSTIFIED_LEFT_CLASS);
       }
     }
+  };
+
+  /**
+   * Saves the change of a format or save shortcut that finished after the
+   * editor lost focus.
+   *
+   * Both shortcuts finish after an await. `handleChange` saves a change only
+   * while the editor has focus. Without this save, the store keeps the old
+   * code and a later render puts it back in the editor.
+   *
+   * It saves nothing after the editor unmounts. The blur already saved the
+   * code as it was before the shortcut.
+   */
+  private isUnmounted = false;
+
+  saveShortcutChangeAfterBlur = () => {
+    if (
+      this.isUnmounted ||
+      this.state.isFocused ||
+      !this.editor ||
+      !this.props.input.onChange
+    ) {
+      return;
+    }
+
+    const value = this.editor.getValue() || "";
+
+    if (value === (this.props.input.value || "")) return;
+
+    this.props.startingEntityUpdate();
+    this.props.input.onChange(value);
   };
 
   handleChange = (

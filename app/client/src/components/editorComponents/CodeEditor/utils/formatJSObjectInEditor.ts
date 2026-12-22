@@ -23,6 +23,8 @@ export type ShortcutOutcome = FormatOutcome | "indented";
 interface FormatOptions {
   // Show a toast when the code cannot be formatted. Defaults to true.
   showError?: boolean;
+  // Format all the code, also when text is selected. Defaults to false.
+  wholeDocument?: boolean;
 }
 
 const FORMAT_CHANGE_ORIGIN = "format";
@@ -117,7 +119,12 @@ export const runSaveShortcut = async (
   isJSObject: boolean,
 ): Promise<ShortcutOutcome> => {
   if (isJSObject && isFormatOnSaveEnabled()) {
-    const outcome = await formatJSObjectInEditor(editor, { showError: false });
+    // "Format on save" formats all the code. A selection only limits the
+    // explicit "Format selection" action.
+    const outcome = await formatJSObjectInEditor(editor, {
+      showError: false,
+      wholeDocument: true,
+    });
 
     if (outcome !== "failed") return outcome;
   } else if (isJSObject && (await isFormattedInEditor(editor))) {
@@ -139,7 +146,8 @@ const getSyntaxErrorLine = (error: unknown) => {
 /**
  * Formats the JS object code in the editor with Prettier.
  *
- * - With text selected, formats only the selection.
+ * - With text selected, formats only the selection, unless `wholeDocument`
+ *   is true.
  * - When the code cannot be formatted, leaves it as it is, shows a toast
  *   (unless `showError` is false) and returns `failed`. It does not throw
  *   for that case.
@@ -147,18 +155,19 @@ const getSyntaxErrorLine = (error: unknown) => {
  */
 export const formatJSObjectInEditor = async (
   editor: CodeMirror.Editor,
-  { showError = true }: FormatOptions = {},
+  { showError = true, wholeDocument = false }: FormatOptions = {},
 ): Promise<FormatOutcome> => {
   if (editor.getOption("readOnly")) return "skipped";
 
   const doc = editor.getDoc();
   const code = editor.getValue();
-  const selection = editor.somethingSelected()
-    ? {
-        start: doc.indexFromPos(doc.getCursor("from")),
-        end: doc.indexFromPos(doc.getCursor("to")),
-      }
-    : undefined;
+  const selection =
+    !wholeDocument && editor.somethingSelected()
+      ? {
+          start: doc.indexFromPos(doc.getCursor("from")),
+          end: doc.indexFromPos(doc.getCursor("to")),
+        }
+      : undefined;
   let formattedCode: string;
   let cursorOffset: number;
 

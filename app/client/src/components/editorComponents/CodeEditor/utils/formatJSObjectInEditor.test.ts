@@ -111,6 +111,22 @@ describe("formatJSObjectInEditor", () => {
     );
   });
 
+  it("formats all the code with text selected when asked for the whole document", async () => {
+    const editor = createEditor(UNFORMATTED);
+    const doc = editor.getDoc();
+
+    doc.setSelection(
+      doc.posFromIndex(UNFORMATTED.indexOf("myFun2")),
+      doc.posFromIndex(UNFORMATTED.lastIndexOf("}") - 1),
+    );
+
+    await expect(
+      formatJSObjectInEditor(editor, { wholeDocument: true }),
+    ).resolves.toBe("formatted");
+
+    expect(editor.getValue()).toBe(FORMATTED);
+  });
+
   it("formats only the selected function", async () => {
     const editor = createEditor(UNFORMATTED);
     const doc = editor.getDoc();
@@ -226,6 +242,24 @@ describe("editor shortcuts", () => {
       setFormatOnSaveEnabled(true);
 
       const editor = createEditor(UNFORMATTED);
+
+      await expect(runSaveShortcut(editor, true)).resolves.toBe("formatted");
+
+      expect(editor.getValue()).toBe(FORMATTED);
+    });
+
+    // "Format on save" formats the whole JS object. A selection only limits
+    // the explicit "Format selection" action.
+    it("formats all the code when text is selected and Format on save is on", async () => {
+      setFormatOnSaveEnabled(true);
+
+      const editor = createEditor(UNFORMATTED);
+      const doc = editor.getDoc();
+
+      doc.setSelection(
+        doc.posFromIndex(UNFORMATTED.indexOf("myFun2")),
+        doc.posFromIndex(UNFORMATTED.lastIndexOf("}") - 1),
+      );
 
       await expect(runSaveShortcut(editor, true)).resolves.toBe("formatted");
 
