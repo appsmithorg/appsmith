@@ -14084,7 +14084,7 @@ __metadata:
     "@types/node": "*"
     "@types/nodemailer": ^8.0.0
     "@types/readline-sync": ^1.4.8
-    axios: ^1.18.0
+    axios: ^1.21.0
     dotenv: 10.0.0
     express: ^4.20.0
     express-validator: ^6.14.2
@@ -14231,7 +14231,7 @@ __metadata:
     assert-never: ^1.2.1
     astring: ^1.7.5
     async-mutex: ^0.5.0
-    axios: ^1.20.0
+    axios: ^1.21.0
     babel-jest: ^27.4.2
     babel-loader: ^8.2.3
     babel-plugin-lodash: ^3.3.4
@@ -14892,15 +14892,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"axios@npm:^1.20.0":
-  version: 1.20.0
-  resolution: "axios@npm:1.20.0"
+"axios@npm:^1.21.0":
+  version: 1.23.0
+  resolution: "axios@npm:1.23.0"
   dependencies:
-    follow-redirects: ^1.16.0
+    follow-redirects: ^1.16.2
     form-data: ^4.0.6
     https-proxy-agent: ^5.0.1
-    proxy-from-env: ^2.1.0
-  checksum: 58ff916938e317352e0c3483496a4609fd528da4823a8580969821748284bea2add069a39f2285a161020ce0886f33a982a162ebb49b5403c51a6977a1d50627
+  checksum: 55bb4a1846fe4b288bf32e88c335899110c9fc66012ea59d1524a224cfa1031d07b42ed3a6436c9e8e1d90a54a3aa6acf089ba35dbb672eea86ab069ae7a1043
   languageName: node
   linkType: hard
 
@@ -29237,13 +29236,6 @@ __metadata:
   version: 1.0.0
   resolution: "proxy-from-env@npm:1.0.0"
   checksum: 292e28d1de0c315958d71d8315eb546dd3cd8c8cbc2dab7c54eeb9f5c17f421771964ad0b5e1f77011bab2305bdae42e1757ce33bdb1ccc3e87732322a8efcf1
-  languageName: node
-  linkType: hard
-
-"proxy-from-env@npm:^2.1.0":
-  version: 2.1.0
-  resolution: "proxy-from-env@npm:2.1.0"
-  checksum: b106ad790f26d47ba4791af3fe8cba5c8d35d85020119c82c05b413eb11b3ab97d2393ecaed51bca97c2788fa256408283dfeb4d970b2ebcae6702310f064e7e
   languageName: node
   linkType: hard
 
