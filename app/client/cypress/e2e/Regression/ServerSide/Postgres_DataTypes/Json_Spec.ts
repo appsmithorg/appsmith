@@ -44,7 +44,7 @@ describe(
     //#region Json Datatype
 
     it("1. Creating table query - jsonbooks", () => {
-      query = `CREATE TABLE jsonbooks(serialId SERIAL PRIMARY KEY, details JSON)`;
+      query = `DROP TABLE IF EXISTS jsonbooks; CREATE TABLE jsonbooks(serialId SERIAL PRIMARY KEY, details JSON)`;
       dataSources.CreateQueryForDS(dsName, query, "createTable");
       dataSources.RunQuery();
     });
@@ -349,7 +349,7 @@ describe(
     });
 
     it("15. Creating enum & table queries - jsonBbooks", () => {
-      query = `CREATE TYPE genres AS ENUM ('Fiction', 'Thriller', 'Horror', 'Marketing & Sales', 'Self-Help', 'Psychology', 'Law', 'Politics', 'Productivity', 'Reference', 'Spirituality');`;
+      query = `DROP TABLE IF EXISTS "jsonBbooks"; DROP TYPE IF EXISTS genres; CREATE TYPE genres AS ENUM ('Fiction', 'Thriller', 'Horror', 'Marketing & Sales', 'Self-Help', 'Psychology', 'Law', 'Politics', 'Productivity', 'Reference', 'Spirituality');`;
       dataSources.CreateQueryForDS(dsName, query, "createEnum");
       dataSources.RunQuery();
 

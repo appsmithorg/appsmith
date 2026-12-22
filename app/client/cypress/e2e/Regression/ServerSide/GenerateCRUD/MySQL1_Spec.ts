@@ -133,7 +133,8 @@ describe(
     });
 
     it("4. Create new CRUD Table 'Productlines' and populate & refresh Entity Explorer to find the new table + Bug 14063", () => {
-      let tableCreateQuery = `CREATE TABLE productlines (
+      let tableCreateQuery = `DROP TABLE IF EXISTS productlines;
+    CREATE TABLE productlines (
       productLine varchar(50) NOT NULL,
       textDescription varchar(4000) DEFAULT NULL,
       htmlDescription mediumtext,

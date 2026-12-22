@@ -92,7 +92,7 @@ class GitRouteAspectMcpCheckoutGuardTest {
 
         // Every case that enters the flow stops at the first state, the artifact lookup, with an ACL denial. That
         // proves the guard let it through without needing Redis, a repository, or SSH behind it.
-        when(gitRouteArtifact.getArtifact(any(), anyString()))
+        when(gitRouteArtifact.getArtifact(any(), anyString(), any()))
                 .thenReturn(Mono.error(
                         new AppsmithException(AppsmithError.ACL_NO_RESOURCE_FOUND, "application", ARTIFACT_ID)));
 
@@ -187,7 +187,7 @@ class GitRouteAspectMcpCheckoutGuardTest {
                         .isEqualTo(AppsmithError.ACL_NO_RESOURCE_FOUND))
                 .verify();
 
-        verify(gitRouteArtifact).getArtifact(ArtifactType.APPLICATION, ARTIFACT_ID);
+        verify(gitRouteArtifact).getArtifact(ArtifactType.APPLICATION, ARTIFACT_ID, GitRouteOperation.Permission.EDIT);
     }
 
     private static GitRefDTO gitRef(String refName, RefType refType) {
