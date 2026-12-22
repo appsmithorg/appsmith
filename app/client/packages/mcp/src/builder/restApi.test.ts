@@ -2,6 +2,7 @@ import {
   buildRestActionDto,
   compileRestApi,
   mcpAuthoredRestConfig,
+  restApiEntityReads,
   restApiQueryReads,
   restApiSpecSchema,
 } from "./restApi.js";
@@ -592,6 +593,56 @@ describe("computed request values: { expr } and { store }", () => {
         },
       }).success,
     ).toBe(false);
+  });
+
+  it("refuses a path or a query parameter that compiles to more than the size limit", () => {
+    const long = {
+      fn: "concat",
+      args: Array.from({ length: 8 }, () => "x".repeat(900)),
+    };
+    const big = { expr: { array: [long, long] } };
+
+    expect(() =>
+      compileRestApi(
+        parse({ ...base, queryParameters: [{ key: "q", value: big }] }),
+      ),
+    ).toThrow("size limit");
+    expect(() => compileRestApi(parse({ ...base, pathParams: [big] }))).toThrow(
+      "size limit",
+    );
+  });
+
+  it("reads back a config with a computed value through the marker", () => {
+    const spec = parse({
+      ...base,
+      queryParameters: [{ key: "q", value: recipients }],
+    });
+    const compiled = compileRestApi(spec);
+    const dto = buildRestActionDto(spec, compiled);
+
+    expect(
+      mcpAuthoredRestConfig(dto.actionConfiguration)?.queryParameters,
+    ).toEqual(compiled.queryParameters);
+  });
+
+  it("lists the names a request reads as a widget", () => {
+    const spec = parse({
+      ...base,
+      method: "POST",
+      pathParams: [{ widget: "GetSegment", property: "data.id" }],
+      body: {
+        type: "json",
+        values: {
+          b: { expr: { table: "UsersTable", column: "id" } },
+          c: { literal: "x" },
+        },
+      },
+    });
+
+    expect(restApiEntityReads(spec).sort()).toEqual([
+      "GetSegment",
+      "UsersTable",
+    ]);
   });
 
   it("lists the queries an expr reads", () => {

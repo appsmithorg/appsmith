@@ -228,6 +228,7 @@ import {
   mcpAuthoredRestConfig,
   restTimeoutPatch,
   compileRestApi,
+  restApiEntityReads,
   restApiQueryReads,
   restApiSpecSchema,
 } from "./builder/restApi.js";
@@ -3079,25 +3080,73 @@ function fingerprintJsList(collections: unknown): string {
 
 // Idempotency lookup: an existing action on the same page with the same name (the server rejects duplicates, so we
 // return the existing one instead of erroring on a retry).
-// Checks the queries whose data the computed values of a REST request read. Returns a refusal, or undefined.
+// Whether the values of a REST request read anything this check must look at.
+function restReadsEntities(spec: RestApiSpec): boolean {
+  return (
+    restApiQueryReads(spec).length > 0 || restApiEntityReads(spec).length > 0
+  );
+}
+
+// Checks what the values of a REST request read. Returns a refusal, or undefined.
 //
-// The server runs a query on page load when something that runs on page load reads its data, unless a user set
-// the query's run behaviour. So a read of a manual query could make that query run with no user action, and
-// nothing here knows that the query is a read. A read is accepted only when the query already runs on page load
-// or automatically. An agent gets a query there with update_action, which only accepts a read.
+// The server runs a query or a JS function on page load when something that runs on page load reads its data,
+// unless a user set its run behaviour. So a read of a manual query could make that query run with no user action,
+// and nothing here knows that the query is a read.
+// - A read of a query is accepted only when the query already runs on page load or automatically. An agent gets a
+//   query there with update_action, which only accepts a read.
+// - A read of a JS object is refused.
+// The rule goes by the name the compiler writes, not by the kind of leaf. `{ widget: "GetUsers", property:
+// "data" }` reads the query GetUsers just as `{ query: "GetUsers" }` does.
+// `ownNames` are the names of the action itself: the name in the spec and, for an update, the stored name.
 function restQueryReadProblem(
   actions: unknown,
+  jsObjects: unknown,
   spec: RestApiSpec,
+  ownNames: readonly string[] = [spec.name],
 ): { error: string; code: string } | undefined {
-  for (const name of restApiQueryReads(spec)) {
-    if (name === spec.name) {
+  // The action list also holds the functions of JS objects, under their bare names. They are not queries: a
+  // function that runs on page load must not stand in for a manual query of the same name.
+  const queries = (Array.isArray(actions) ? actions : []).filter(
+    (entry) =>
+      ((entry as { pluginType?: unknown } | null)?.pluginType ??
+        (entry as { unpublishedAction?: { pluginType?: unknown } } | null)
+          ?.unpublishedAction?.pluginType) !== "JS",
+  );
+  const queryLeaves = new Set(restApiQueryReads(spec));
+  const jsObjectNames = new Set(
+    (Array.isArray(jsObjects) ? jsObjects : [])
+      .filter((entry) => {
+        const pageId =
+          (entry as { pageId?: unknown } | null)?.pageId ??
+          (entry as { unpublishedCollection?: { pageId?: unknown } } | null)
+            ?.unpublishedCollection?.pageId;
+
+        return pageId === undefined || pageId === spec.pageId;
+      })
+      .map(
+        (entry) =>
+          (entry as { name?: unknown } | null)?.name ??
+          (entry as { unpublishedCollection?: { name?: unknown } } | null)
+            ?.unpublishedCollection?.name,
+      ),
+  );
+
+  for (const name of new Set([...queryLeaves, ...restApiEntityReads(spec)])) {
+    if (ownNames.includes(name)) {
       return {
         error: `"${name}" cannot read its own data in a request value`,
         code: "query_read_not_allowed",
       };
     }
 
-    const found = findExistingAction(actions, name, spec.pageId);
+    if (jsObjectNames.has(name)) {
+      return {
+        error: `a request value cannot read the JS object "${name}", because the read could make its function run with no user action. Let the function store the value, and read it with { store }`,
+        code: "query_read_not_allowed",
+      };
+    }
+
+    const found = findExistingAction(queries, name, spec.pageId);
     const onPage =
       found !== undefined &&
       ((found as { pageId?: unknown }).pageId ??
@@ -3105,6 +3154,9 @@ function restQueryReadProblem(
           .unpublishedAction?.pageId) === spec.pageId;
 
     if (!onPage) {
+      // A name that is not a query on the page is a widget, unless a { query } leaf named it.
+      if (!queryLeaves.has(name)) continue;
+
       return {
         error: `query "${name}" was not found on this page`,
         code: "query_not_found",
@@ -8009,7 +8061,7 @@ export function buildMcpServer(
 
     registerTool(
       "create_rest_api",
-      "Create a REST API action from a structured specification using an existing REST datasource. The datasource retains its server-side base URL and credentials. Supports safe path segments, dynamic path segments from widgets (pathParams, e.g. path '/us' + a zip from an input -> /us/{value}), query parameters, fixed headers, literals, and validated widget-property bindings. A JSON or form body adds the matching Content-Type header. A Content-Type header in the spec is kept as it is, so leave it out unless the API needs another type. Idempotent by page + name. A value (in body values, form fields, queryParameters and pathParams) is one of: { literal }, { widget, property }, { store: 'key' } (a key of the Appsmith store), or { expr: <tree> }, a computed value in the expression grammar of the JS object guide (get_guide 'js-objects'). An expr builds a nested object or array ({ object: { to: { array: [{ widget, property }] } } }) and reads widgets, the store, the signed-in user and query data; fn toJson turns a value into JSON text for a parameter. An expr has no call, param, var or constant, and no text with { or }. An expr may read { query } only when that query is on the same page and already runs on page load or automatically (code query_read_not_allowed otherwise); for a manual query, let a JS object function store the data and read { store }." +
+      "Create a REST API action from a structured specification using an existing REST datasource. The datasource retains its server-side base URL and credentials. Supports safe path segments, dynamic path segments from widgets (pathParams, e.g. path '/us' + a zip from an input -> /us/{value}), query parameters, fixed headers, literals, and validated widget-property bindings. A JSON or form body adds the matching Content-Type header. A Content-Type header in the spec is kept as it is, so leave it out unless the API needs another type. Idempotent by page + name. A value (in body values, form fields, queryParameters and pathParams) is one of: { literal }, { widget, property }, { store: 'key' } (a key of the Appsmith store), or { expr: <tree> }, a computed value in the expression grammar of the JS object guide (get_guide 'js-objects'). An expr builds a nested object or array ({ object: { to: { array: [{ widget, property }] } } }) and reads widgets, the store, the signed-in user and query data; fn toJson turns a value into JSON text for a parameter. An expr has no call, param, var or constant, and no text with { or }. An expr may read { query } only when that query is on the same page and already runs on page load or automatically (code query_read_not_allowed otherwise); for a manual query, let a JS object function store the data and read { store }. The same rule applies when a { widget, property } value names a query, and a value cannot name a JS object. A widget, store or user value is set in the viewer's browser, so the API must not trust it as proof of who the viewer is." +
         runSettingsHint,
       {
         api: z.record(z.unknown()),
@@ -8077,7 +8129,13 @@ export function buildMcpServer(
           });
         }
 
-        const readProblem = restQueryReadProblem(actions, spec);
+        const readProblem = restReadsEntities(spec)
+          ? restQueryReadProblem(
+              actions,
+              await api.listActionCollections(spec.applicationId),
+              spec,
+            )
+          : undefined;
 
         if (readProblem) return result({ created: false, ...readProblem });
 
@@ -9187,22 +9245,43 @@ export function buildMcpServer(
             }
           }
 
-          // A computed value of a REST request may read query data. See restQueryReadProblem.
+          // A value of a REST request may read query data. See restQueryReadProblem.
           if (
             parsed.data.kind === "REST" &&
             parsed.data.rest !== undefined &&
-            restApiQueryReads(parsed.data.rest).length > 0
+            restReadsEntities(parsed.data.rest)
           ) {
+            const storedName = actionSource(current)?.name;
+            const storedPageId = actionSource(current)?.pageId;
+
+            // The reads are checked against the page in the spec. The server keeps the action on its own page.
+            if (
+              typeof storedPageId === "string" &&
+              storedPageId !== parsed.data.rest.pageId
+            ) {
+              return result({
+                error: `the spec names page ${parsed.data.rest.pageId}, but the action is on page ${storedPageId}. Send the action's own pageId`,
+                code: "page_mismatch",
+              });
+            }
+
             const readProblem =
               scope.container === undefined
                 ? restQueryReadProblem(
                     await api.listActions(scope.id),
+                    await api.listActionCollections(scope.id),
                     parsed.data.rest,
+                    [
+                      parsed.data.rest.name,
+                      ...(typeof storedName === "string" ? [storedName] : []),
+                    ],
                   )
-                : {
-                    error: `a request value cannot read query data in a ${scope.noun}`,
-                    code: "query_read_not_allowed",
-                  };
+                : restApiQueryReads(parsed.data.rest).length > 0
+                  ? {
+                      error: `a request value cannot read query data in a ${scope.noun}`,
+                      code: "query_read_not_allowed",
+                    }
+                  : undefined;
 
             if (readProblem) return result(readProblem);
           }

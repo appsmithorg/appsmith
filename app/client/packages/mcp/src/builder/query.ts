@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { RAW_EXPRESSION, storedId } from "./schema.js";
+import {
+  expectedShapes,
+  RAW_EXPRESSION,
+  storedId,
+  VALUE_SHAPES,
+  withValueShorthand,
+} from "./schema.js";
 import { RESERVED_RESULT_NAMES } from "./sqlReservedWords.js";
 
 // M4 create_query — a STRUCTURED query builder (Security ruling "Option B"). The agent never authors raw SQL or raw
@@ -135,10 +141,15 @@ const literalScalar = z.union([
 ]);
 
 // The ONLY place dynamic data enters a query: a literal (emitted as a bind param) or a widget reference.
-const valueRef = z.union([
-  z.object({ literal: literalScalar }).strict(),
-  z.object({ widget: bindingIdentifier, property: propertyPath }).strict(),
-]);
+const valueRef = withValueShorthand(
+  z.union(
+    [
+      z.object({ literal: literalScalar }).strict(),
+      z.object({ widget: bindingIdentifier, property: propertyPath }).strict(),
+    ],
+    expectedShapes(VALUE_SHAPES),
+  ),
+);
 
 const OPERATORS = {
   eq: "=",

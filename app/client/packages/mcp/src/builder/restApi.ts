@@ -3,11 +3,17 @@ import { z } from "zod";
 import {
   bindingExprProblem,
   bindingExprQueries,
+  bindingExprReads,
   bindingExprSchema,
   compileBindingExpr,
 } from "./bindingExpr.js";
 import type { Expr } from "./jsExpr.js";
-import { RAW_EXPRESSION, storedId, storeKeySchema } from "./schema.js";
+import {
+  expectedShapes,
+  RAW_EXPRESSION,
+  storedId,
+  storeKeySchema,
+} from "./schema.js";
 import { canonicalStableSerialize } from "./semantic.js";
 
 const MAX_BODY_BYTES = 8 * 1024;
@@ -56,24 +62,41 @@ const exprRef = bindingExprSchema.superRefine((value, ctx) => {
   }
 });
 
+function literalShorthand(value: unknown): unknown {
+  return typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+    ? { literal: value }
+    : value;
+}
+
 // A key of the Appsmith store. Short form of `{ expr: { store: key } }`.
 const storeRef = z.object({ store: storeKeySchema }).strict();
 
-const valueRef = z.union([
-  z.object({ literal: literalScalar }).strict(),
-  z
-    .object({
-      widget: actionName,
-      property: z
-        .string()
-        .min(1)
-        .max(128)
-        .regex(PROPERTY_PATH, "must be a dotted identifier path"),
-    })
-    .strict(),
-  storeRef,
-  exprRef,
-]);
+// Plain text, a number or a boolean is a short form of `{ literal }`.
+const valueRef = z.preprocess(
+  literalShorthand,
+  z.union(
+    [
+      z.object({ literal: literalScalar }).strict(),
+      z
+        .object({
+          widget: actionName,
+          property: z
+            .string()
+            .min(1)
+            .max(128)
+            .regex(PROPERTY_PATH, "must be a dotted identifier path"),
+        })
+        .strict(),
+      storeRef,
+      exprRef,
+    ],
+    expectedShapes(
+      "{ literal: <text, number, true, false or null> }, { widget: <name>, property: <path> }, { store: <key> } or { expr: <tree> }",
+    ),
+  ),
+);
 
 const keyValueRef = z
   .object({
@@ -86,29 +109,37 @@ const keyValueRef = z
 // zip code from an input). Literal segments use the same conservative charset as the static path; a widget
 // reference compiles to `{{ Widget.property }}` and is checked by SAFE_BINDING. The agent never writes raw `{{ }}`.
 // A segment may also be a store key or a computed value, as in valueRef.
-const pathSegmentRef = z.union([
-  z
-    .object({
-      literal: z
-        .string()
-        .min(1)
-        .max(200)
-        .regex(PATH_SEGMENT, "must be a safe path segment"),
-    })
-    .strict(),
-  z
-    .object({
-      widget: actionName,
-      property: z
-        .string()
-        .min(1)
-        .max(128)
-        .regex(PROPERTY_PATH, "must be a dotted identifier path"),
-    })
-    .strict(),
-  storeRef,
-  exprRef,
-]);
+const pathSegmentRef = z.preprocess(
+  literalShorthand,
+  z.union(
+    [
+      z
+        .object({
+          literal: z
+            .string()
+            .min(1)
+            .max(200)
+            .regex(PATH_SEGMENT, "must be a safe path segment"),
+        })
+        .strict(),
+      z
+        .object({
+          widget: actionName,
+          property: z
+            .string()
+            .min(1)
+            .max(128)
+            .regex(PROPERTY_PATH, "must be a dotted identifier path"),
+        })
+        .strict(),
+      storeRef,
+      exprRef,
+    ],
+    expectedShapes(
+      "{ literal: <path segment> }, { widget: <name>, property: <path> }, { store: <key> } or { expr: <tree> }",
+    ),
+  ),
+);
 
 const safePath = z
   .string()
@@ -416,20 +447,30 @@ export function compileRestApi(spec: RestApiSpec): CompiledRestApi {
     assertBodySafe(field.value, computed),
   );
 
+  const path = compilePath(spec, computed);
+  const queryParameters = (spec.queryParameters ?? []).map(
+    ({ key, value }) => ({ key, value: emitParameterValue(value, computed) }),
+  );
+
+  // A computed value can be long. The path and each query parameter get the size limit of the body.
+  for (const text of [path, ...queryParameters.map(({ value }) => value)]) {
+    if (Buffer.byteLength(text, "utf8") > MAX_BODY_BYTES) {
+      throw new Error(
+        "a compiled path or query parameter exceeds the size limit",
+      );
+    }
+  }
+
   return {
-    path: compilePath(spec, computed),
-    queryParameters: (spec.queryParameters ?? []).map(({ key, value }) => ({
-      key,
-      value: emitParameterValue(value, computed),
-    })),
+    path,
+    queryParameters,
     headers: withContentType(spec.headers ?? [], compiledBody.apiContentType),
     ...compiledBody,
   };
 }
 
-// The queries whose data the computed values of a request read. The tool checks each name against the page.
-export function restApiQueryReads(spec: RestApiSpec): string[] {
-  const values: (ValueRef | PathSegmentRef)[] = [
+function requestValues(spec: RestApiSpec): (ValueRef | PathSegmentRef)[] {
+  return [
     ...(spec.pathParams ?? []),
     ...(spec.queryParameters ?? []).map(({ value }) => value),
     ...(spec.body?.type === "json" ? Object.values(spec.body.values) : []),
@@ -437,13 +478,36 @@ export function restApiQueryReads(spec: RestApiSpec): string[] {
       ? spec.body.fields.map(({ value }) => value)
       : []),
   ];
+}
+
+// The queries whose data the computed values of a request read. The tool checks each name against the page.
+export function restApiQueryReads(spec: RestApiSpec): string[] {
   const names = new Set<string>();
 
-  for (const value of values) {
+  for (const value of requestValues(spec)) {
     const expr = exprOf(value);
 
     if (expr !== undefined) {
       for (const name of bindingExprQueries(expr)) names.add(name);
+    }
+  }
+
+  return [...names];
+}
+
+// The names a request reads as a widget: a `{ widget, property }` value, and each `widget` or `table` leaf of a
+// computed value. The compiler writes `<name>.<property>` for them and does not know what the name belongs to.
+// It can be a query or a JS object, so the tool checks these names as well.
+export function restApiEntityReads(spec: RestApiSpec): string[] {
+  const names = new Set<string>();
+
+  for (const value of requestValues(spec)) {
+    const expr = exprOf(value);
+
+    if (expr !== undefined) {
+      for (const read of bindingExprReads(expr)) names.add(read.widget);
+    } else if ("widget" in value) {
+      names.add(value.widget);
     }
   }
 

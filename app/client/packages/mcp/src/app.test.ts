@@ -4051,6 +4051,78 @@ describe("M4 data layer — sub-flag gates the data tools", () => {
         expect(api.createAction).not.toHaveBeenCalled();
       });
 
+      it.each([
+        ["a widget value", { widget: "loadSegment", property: "data" }],
+        [
+          "a widget leaf in an expr",
+          { expr: { array: [{ widget: "loadSegment", property: "data" }] } },
+        ],
+      ])("is refused when %s names a manual query", async (_name, value) => {
+        const { api, call } = restApi(other("MANUAL"));
+        const body = await call({
+          queryParameters: [{ key: "segment", value }],
+        });
+
+        expect(body.code).toBe("query_read_not_allowed");
+        expect(api.createAction).not.toHaveBeenCalled();
+      });
+
+      it("does not take a JS function that runs on page load for the manual query of the same name", async () => {
+        const { api, call } = restApi({
+          listActions: jest.fn(async () => [
+            {
+              id: "f1",
+              name: "loadSegment",
+              pageId: "p1",
+              pluginType: "JS",
+              runBehaviour: "ON_PAGE_LOAD",
+            },
+            {
+              id: "a0",
+              name: "loadSegment",
+              pageId: "p1",
+              pluginType: "API",
+              runBehaviour: "MANUAL",
+            },
+          ]),
+        });
+        const body = await call(reading("loadSegment"));
+
+        expect(body.code).toBe("query_read_not_allowed");
+        expect(api.createAction).not.toHaveBeenCalled();
+      });
+
+      it("is refused when a value names a JS object of the page", async () => {
+        const { api, call } = restApi({
+          listActionCollections: jest.fn(async () => [
+            { id: "c1", name: "Loader", pageId: "p1" },
+          ]),
+        });
+        const body = await call({
+          queryParameters: [
+            {
+              key: "segment",
+              value: { widget: "Loader", property: "load.data" },
+            },
+          ],
+        });
+
+        expect(body.code).toBe("query_read_not_allowed");
+        expect(String(body.error)).toContain("JS object");
+        expect(api.createAction).not.toHaveBeenCalled();
+      });
+
+      it("accepts a value that names a widget", async () => {
+        const { call } = restApi(other("MANUAL"));
+        const body = await call({
+          queryParameters: [
+            { key: "q", value: { widget: "SearchInput", property: "text" } },
+          ],
+        });
+
+        expect(body.created).toBe(true);
+      });
+
       it("is refused when the action reads its own data", async () => {
         const { api, call } = restApi(other("ON_PAGE_LOAD"));
         const body = await call(reading("listUsers"));

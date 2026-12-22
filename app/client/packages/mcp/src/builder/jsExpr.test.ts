@@ -49,6 +49,23 @@ function steps(input: unknown): Step[] {
   return parsed.data;
 }
 
+describe("an object key that JSON.stringify would call", () => {
+  it("refuses toJSON as an object key", () => {
+    expect(
+      validateExpr(
+        { object: { toJSON: { widget: "Obj", property: "fn" } } } as never,
+        {
+          params: new Set(),
+          vars: new Set(),
+          constants: new Set(),
+          functions: new Set(),
+          allowItem: false,
+        },
+      ),
+    ).toContain("toJSON");
+  });
+});
+
 describe("jsExpr — the Banner editor examples compile from structure alone", () => {
   it("splitLines: split on commas/newlines, trim, drop blanks, dedupe", () => {
     // splitLines(value) { return [...new Set((value || "").split(/[\r\n,]+/).map(s => s.trim()).filter(Boolean))]; }

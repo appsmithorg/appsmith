@@ -992,6 +992,12 @@ export function exprProblem(
   }
 
   if ("object" in expr) {
+    // JSON.stringify calls a `toJSON` member of the value it writes. With this key, an object could make toJson
+    // (or anything else that writes JSON) call a function the grammar never checked.
+    if (Object.hasOwn(expr.object, "toJSON")) {
+      return '"toJSON" is not allowed as an object key';
+    }
+
     for (const value of Object.values(expr.object)) {
       const problem = exprProblem(value, ctx, depth + 1);
 
