@@ -73,6 +73,19 @@ function literalShorthand(value: unknown): unknown {
 // A key of the Appsmith store. Short form of `{ expr: { store: key } }`.
 const storeRef = z.object({ store: storeKeySchema }).strict();
 
+// A value a JS object function passes when it runs the action: `{ run: "ListContacts", with: { after: … } }` makes
+// `this.params.after` available inside the request. Compiled to the checked binding `{{ this.params.<name> }}`, as in
+// the Mongo builder. Without a caller, the value is empty.
+const paramRef = z
+  .object({
+    param: z
+      .string()
+      .min(1)
+      .max(64)
+      .regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "must be a plain identifier"),
+  })
+  .strict();
+
 // Plain text, a number or a boolean is a short form of `{ literal }`.
 const valueRef = z.preprocess(
   literalShorthand,
@@ -90,10 +103,11 @@ const valueRef = z.preprocess(
         })
         .strict(),
       storeRef,
+      paramRef,
       exprRef,
     ],
     expectedShapes(
-      "{ literal: <text, number, true, false or null> }, { widget: <name>, property: <path> }, { store: <key> } or { expr: <tree> }",
+      "{ literal: <text, number, true, false or null> }, { widget: <name>, property: <path> }, { store: <key> }, { param: <name> } or { expr: <tree> }",
     ),
   ),
 );
@@ -158,10 +172,11 @@ const pathSegmentRef = z.preprocess(
         })
         .strict(),
       storeRef,
+      paramRef,
       exprRef,
     ],
     expectedShapes(
-      "{ literal: <path segment> }, { widget: <name>, property: <path> }, { store: <key> } or { expr: <tree> }",
+      "{ literal: <path segment> }, { widget: <name>, property: <path> }, { store: <key> }, { param: <name> } or { expr: <tree> }",
     ),
   ),
 );
@@ -310,9 +325,14 @@ function emitValue(value: ValueRef, computed: ComputedBindings): string {
 
   if (expr !== undefined) return emitComputed(expr, computed);
 
-  if (!("widget" in value)) throw new Error("unknown request value");
+  if (!("widget" in value) && !("param" in value)) {
+    throw new Error("unknown request value");
+  }
 
-  const binding = `{{ ${value.widget}.${value.property} }}`;
+  const binding =
+    "param" in value
+      ? `{{ this.params.${value.param} }}`
+      : `{{ ${value.widget}.${value.property} }}`;
 
   if (!SAFE_BINDING.test(binding)) {
     throw new Error(`unsafe binding emitted: ${binding}`);
@@ -334,9 +354,14 @@ function emitPathSegment(
 
   if (expr !== undefined) return emitComputed(expr, computed);
 
-  if (!("widget" in segment)) throw new Error("unknown path segment");
+  if (!("widget" in segment) && !("param" in segment)) {
+    throw new Error("unknown path segment");
+  }
 
-  const binding = `{{ ${segment.widget}.${segment.property} }}`;
+  const binding =
+    "param" in segment
+      ? `{{ this.params.${segment.param} }}`
+      : `{{ ${segment.widget}.${segment.property} }}`;
 
   if (!SAFE_BINDING.test(binding)) {
     throw new Error(`unsafe path binding emitted: ${binding}`);

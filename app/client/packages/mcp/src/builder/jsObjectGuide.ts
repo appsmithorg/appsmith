@@ -12,8 +12,10 @@ import {
   PARAMS_MAX,
   SEPARATOR_NAMES,
   type SeparatorName,
+  REPEAT_MAX,
   STEP_MAX_DEPTH,
   STEPS_MAX,
+  WAIT_MAX_MS,
 } from "./jsExpr.js";
 import type { JsObjectDefinition } from "./jsObject.js";
 
@@ -86,6 +88,17 @@ const FN_DESCRIPTIONS: Record<Fn, string> = {
     "whole calendar days from the first date to the second (negative when the second is earlier)",
   isoDate:
     "a date as local `YYYY-MM-DD` text, for display or a date column; null for a missing or invalid date",
+  concatArrays:
+    "two to eight lists joined into one, in order; a value that is not a list counts as empty. Use it to add a page of results to the rows so far",
+  flatten:
+    "a list with one level of nesting removed (`[[1, 2], 3]` gives `[1, 2, 3]`); a value that is not a list gives an empty list",
+  replaceTokens:
+    "text with `[[name]]` or `[[name|fallback]]` placeholders, filled from the keys of an object given second. The name becomes a key the way parseCsv names its columns (lower case, other characters than a-z and 0-9 as `_`), so `[[First name|there]]` reads the key `first_name`, and a row of parseCsv fills the placeholders of its own columns. A missing, null or empty value gives the fallback, or nothing",
+  parseCsv:
+    'CSV text as a list of rows, one object for each row, keyed by the header row. Each header becomes a key in lower case with other characters than a-z and 0-9 as `_`, so the columns `Email` and `First name` give `[{ "email": "a@x.io", "first_name": "Ada" }]` and `get` can read them. Quoted cells may hold commas, line breaks and doubled quotes; empty rows are skipped; every value is text. Text over 5,000,000 characters throws',
+  contains: "text contains the second text (`includes` is for lists)",
+  isEmail:
+    "the value is text with the shape of one email address (`name@domain.tld`, no spaces, at most 254 characters). It does not prove that the address exists",
   toJson:
     'a value as JSON text (`{"a":1}`), for a request value that an API reads as JSON; a missing value gives `"null"`',
   formatDate:
@@ -134,6 +147,10 @@ export const FN_GROUPS: { title: string; names: Fn[] }[] = [
       "stripPrefix",
       "stripSuffix",
       "replaceAll",
+      "contains",
+      "isEmail",
+      "replaceTokens",
+      "parseCsv",
     ],
   },
   {
@@ -171,6 +188,8 @@ export const FN_GROUPS: { title: string; names: Fn[] }[] = [
     names: [
       "includes",
       "unique",
+      "concatArrays",
+      "flatten",
       "join",
       "first",
       "last",
@@ -652,6 +671,143 @@ export const JS_OBJECT_GUIDE_EXAMPLES: {
       ],
     },
   },
+  {
+    title: "Load every page of a list into one array",
+    what: 'A bounded `repeat` loop for a cursor-based API. The REST API `ListContacts` reads its cursor from the caller: create it with the query parameter `{ key: "after", value: { param: "after" } }`. The loop stops when the API says there is no more, or after 100 pages. On HTTP 429 it waits and tries the page again; on any other failure it stops.',
+    definition: {
+      functions: [
+        {
+          name: "loadAllContacts",
+          steps: [
+            { let: "all", value: { array: [] } },
+            { let: "after", value: "" },
+            { let: "more", value: true },
+            {
+              repeat: 100,
+              while: { var: "more" },
+              do: [
+                { let: "page", value: null },
+                {
+                  run: "ListContacts",
+                  with: { after: { var: "after" } },
+                  into: "result",
+                  onError: [
+                    {
+                      if: { op: "eq", args: [{ errorStatus: true }, 429] },
+                      then: [{ wait: 2000 }],
+                      else: [{ throw: "The contacts could not be loaded" }],
+                    },
+                  ],
+                },
+                { set: "page", value: { var: "result" } },
+                {
+                  if: { fn: "isEmpty", args: [{ var: "page" }] },
+                  then: [{ log: "rate limited, trying the page again" }],
+                  else: [
+                    {
+                      set: "all",
+                      value: {
+                        fn: "concatArrays",
+                        args: [
+                          { var: "all" },
+                          { fn: "get", args: [{ var: "page" }, "data"] },
+                        ],
+                      },
+                    },
+                    {
+                      set: "more",
+                      value: {
+                        op: "eq",
+                        args: [
+                          { fn: "get", args: [{ var: "page" }, "has_more"] },
+                          true,
+                        ],
+                      },
+                    },
+                    {
+                      set: "after",
+                      value: {
+                        fn: "coalesce",
+                        args: [
+                          {
+                            fn: "get",
+                            args: [
+                              {
+                                fn: "last",
+                                args: [
+                                  {
+                                    fn: "get",
+                                    args: [{ var: "page" }, "data"],
+                                  },
+                                ],
+                              },
+                              "id",
+                            ],
+                          },
+                          "",
+                        ],
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+            { storeValue: "contacts", value: { var: "all" } },
+            { return: { var: "all" } },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    title: "Read a CSV, clean pasted emails, and fill placeholders",
+    what: "`parseCsv` gives one object for each row, with a key for each column (`First name` becomes `first_name`). `isEmail` keeps text with the shape of an address. `replaceTokens` fills `[[first name|there]]` from an object, so a row of the CSV fills the placeholders of its own columns.",
+    definition: {
+      functions: [
+        {
+          name: "rowsFromCsv",
+          params: ["text"],
+          returns: { fn: "parseCsv", args: [{ param: "text" }] },
+        },
+        {
+          name: "emailsFromText",
+          params: ["text"],
+          returns: {
+            fn: "unique",
+            args: [
+              {
+                fn: "filter",
+                args: [
+                  {
+                    fn: "map",
+                    args: [
+                      {
+                        fn: "split",
+                        args: [{ param: "text" }, { sep: "commaOrNewline" }],
+                      },
+                      {
+                        fn: "lower",
+                        args: [{ fn: "trim", args: [{ item: true }] }],
+                      },
+                    ],
+                  },
+                  { fn: "isEmail", args: [{ item: true }] },
+                ],
+              },
+            ],
+          },
+        },
+        {
+          name: "previewFor",
+          params: ["html", "contact"],
+          returns: {
+            fn: "replaceTokens",
+            args: [{ param: "html" }, { param: "contact" }],
+          },
+        },
+      ],
+    },
+  },
 ];
 
 const json = (value: unknown): string => JSON.stringify(value, null, 2);
@@ -705,7 +861,7 @@ export function renderJsObjectsGuide(): string {
     }),
     "```",
     "",
-    '- `constants`: JSON literals on the object, read inside functions as `{ constant: "maxTags" }`.',
+    '- `constants`: JSON on the object, read inside functions as `{ constant: "maxTags" }`. A constant is a literal, or lists and objects of literals up to 8 deep and 16 KB (`{ "sizes": [1, 2], "labels": { "first name": "Name" } }`); read a field of one with `get`.',
     `- \`functions[].params\`: up to ${PARAMS_MAX} names, read as \`{ param: \"value\" }\`. Reserved words, host globals`,
     "  (`window`, `eval`, `navigateTo`, …) and prototype names are refused.",
     `- \`functions[].steps\`: an ordered list of statements (at most ${STEPS_MAX} in a function, nested at most`,
@@ -724,6 +880,8 @@ export function renderJsObjectsGuide(): string {
     '| run | `{ "run": "QueryName", "with": { "key": expr }, "into": "result" }` | `await QueryName.run({ key })`; `with` values become `this.params.key` inside the query; `into` declares a local holding the result. Both optional |',
     '| if | `{ "if": expr, "then": [steps], "else": [steps] }` | branch; `else` optional |',
     '| forEach | `{ "forEach": expr, "as": "item", "do": [steps] }` | loop over an array, one local per element |',
+    `| repeat | \`{ "repeat": 100, "while": expr, "do": [steps] }\` | a bounded loop: run the steps up to \`repeat\` times (1 to ${REPEAT_MAX}), and stop early when \`while\` is false at the start of a pass. \`while\` is optional. A repeat cannot be inside another repeat. Use it to load a list page by page: keep a \`more\` local, and set it from the response at the end of each pass |`,
+    `| wait | \`{ "wait": 1500 }\` | pause for that many milliseconds (1 to ${WAIT_MAX_MS}), for example between two requests to a rate-limited API |`,
     '| throw | `{ "throw": "message" }` | stop with `Error(message)`; the message is a literal |',
     '| return | `{ "return": expr }` | return a value |',
     '| showAlert | `{ "showAlert": "message", "style": "info" }` | toast; style info (default), success, warning, or error; the message may also be an expression, rendered as text |',
@@ -755,6 +913,7 @@ export function renderJsObjectsGuide(): string {
     '| store | `{ "store": "currentUser" }` | `appsmith.store.currentUser` |',
     '| table | `{ "table": "tblOrders", "column": "instance ids" }` | a column of the table\'s selected row, for names that are not identifiers (`tblOrders.selectedRow["instance ids"]`). Add `"row": "triggered"` for the row whose button column was clicked |',
     '| user | `{ "user": "name" }` | the signed-in viewer: `"name"`, `"email"` or `"username"` (`appsmith.user.name`) |',
+    '| errorStatus | `{ "errorStatus": true }` | only inside the `onError` steps of a run: the HTTP status of the failed query as a number (429, 404), or null when there is none. Nothing else about the error is exposed |',
     "",
     "The calendar helpers (addDays, addMonths, addYears, startOfDay, diffDays, isoDate) read YYYY-MM-DD at local midnight, preserve years 0000–0099, and return null for invalid calendar dates such as 2026-02-29.",
     "To compare dates with `lt` or `gt`, wrap each side in `date`: a date picker's `selectedDate` is ISO text, and text compared with a date is always false.",
@@ -848,6 +1007,12 @@ export function renderJsObjectsGuide(): string {
     '| `s.split(/[\\r\\n,]+/)` | `{ "fn": "split", "args": [s, { "sep": "commaOrNewline" }] }` |',
     '| `for (const row of rows) { … }` | `{ "forEach": rows, "as": "row", "do": [...] }` |',
     '| `this.maxTags` | `{ "constant": "maxTags" }` |',
+    '| `while (more && n < 100) { … }`, `do { … } while (more)` | `{ "repeat": 100, "while": more, "do": [...] }` |',
+    '| `await new Promise(r => setTimeout(r, 1500))` | `{ "wait": 1500 }` |',
+    '| `rows.concat(page)`, `[...rows, ...page]` | `{ "fn": "concatArrays", "args": [rows, page] }` |',
+    '| `s.includes("@")` | `{ "fn": "contains", "args": [s, "@"] }` |',
+    '| `html.replace(/\\[\\[(.+?)\\]\\]/g, …)` | `{ "fn": "replaceTokens", "args": [html, values] }` |',
+    '| `catch (e) { if (e.status === 429) … }` | inside `onError`: `{ "op": "eq", "args": [{ "errorStatus": true }, 429] }` |',
     "",
     "Not available inside a function, and what to do instead:",
     "",
@@ -861,7 +1026,8 @@ export function renderJsObjectsGuide(): string {
     '- `removeValue(key)`: not inside a function; use the `wire_event` action `{ "clearStoreKey": { "key": "…" } }`.',
     "- `clearStore`, `download`, `copyToClipboard`: not available through MCP; write the function in the editor.",
     "- `console.log`: use the `log` statement.",
-    "- `setTimeout`, `setInterval`, `fetch`, regular expressions, `moment`, `_` (lodash), string",
+    "- An unbounded `while` loop: use `repeat` with a count that covers the largest case.",
+    "- `setInterval`, `fetch`, your own regular expressions, `moment`, `_` (lodash), string",
     "  formatting beyond the functions above, and any member access not listed: write that function in the",
     "  Appsmith editor. An event can still `call` it, and `read_js_object` lists it as editor-authored.",
     "",

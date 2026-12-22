@@ -120,7 +120,7 @@ describe("short forms of a value", () => {
     });
 
     expect(JSON.stringify(parsed.error?.issues)).toContain(
-      "{ store: <key> } or { expr: <tree> }",
+      "{ store: <key> }, { param: <name> } or { expr: <tree> }",
     );
   });
 });

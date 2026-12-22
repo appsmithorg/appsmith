@@ -782,6 +782,27 @@ describe("jsExpr — every fn and op compiles to valid JS that computes the expe
       [["2028-01-01", "2029-01-01"], 366],
       [["2026-10-31", false], null],
     ],
+    concatArrays: [
+      [
+        [{ array: [1] }, { array: [2, 3] }],
+        [1, 2, 3],
+      ],
+      [[{ array: [1] }, "text"], [1]],
+    ],
+    flatten: [[[{ array: [{ array: [1, 2] }, 3] }], [1, 2, 3]]],
+    replaceTokens: [
+      [["Hi [[Name|there]]", { object: { name: "Ada" } }], "Hi Ada"],
+      [["Hi [[Name|there]]", null], "Hi there"],
+    ],
+    parseCsv: [[["a,B c\n1,2"], [{ a: "1", b_c: "2" }]]],
+    contains: [
+      [["a@b.io", "@"], true],
+      [["ab", "@"], false],
+    ],
+    isEmail: [
+      [["a@b.io"], true],
+      [["a@b"], false],
+    ],
     toJson: [
       [
         [{ object: { a: 1, b: { array: ["x", null] } } }],

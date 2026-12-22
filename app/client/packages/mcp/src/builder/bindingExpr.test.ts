@@ -116,6 +116,12 @@ const SAMPLE_ARGS: Record<Fn, unknown[]> = {
   isoDate: ["2026-10-31"],
   formatDate: [NESTED, "MMM d, yyyy 'at' h:mm a", "America/New_York"],
   toJson: [NESTED],
+  concatArrays: [NESTED, NESTED],
+  flatten: [NESTED],
+  replaceTokens: ["Hi [[name|there]]", NESTED],
+  parseCsv: ["a,b"],
+  contains: ["text", "t"],
+  isEmail: ["a@b.io"],
 };
 
 describe("binding expressions stay one {{ }} binding (APP-16381)", () => {
@@ -237,6 +243,12 @@ describe("existing jsExpr templates are unchanged", () => {
         // Added after this digest was taken. Excluding it keeps the digest a check on the older templates.
         "formatDate",
         "toJson",
+        "concatArrays",
+        "flatten",
+        "replaceTokens",
+        "parseCsv",
+        "contains",
+        "isEmail",
       ].includes(fn),
   );
 

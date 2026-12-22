@@ -261,6 +261,16 @@ const FNS = Object.freeze({
   formatDate: [2, 3],
   // A value as JSON text, for a request value that an API reads as JSON.
   toJson: [1, 1],
+  // Lists: join several into one, or remove one level of nesting. A value that is not a list counts as empty.
+  concatArrays: [2, 8],
+  flatten: [1, 1],
+  // Text with `[[name]]` or `[[name|fallback]]` placeholders, filled from the keys of an object.
+  replaceTokens: [2, 2],
+  // CSV text as a list of rows, one object for each row, keyed by the header row.
+  parseCsv: [1, 1],
+  // Text checks. `includes` is for lists; `contains` is for text.
+  contains: [2, 2],
+  isEmail: [1, 1],
 } as const);
 
 export type Fn = keyof typeof FNS;
@@ -441,6 +451,9 @@ export type Expr =
   | { store: string }
   // A field of the signed-in viewer (`appsmith.user.name`).
   | { user: UserField }
+  // The HTTP status of the query that failed, as a number, or null when there is none. Only inside the onError
+  // steps of a run.
+  | { errorStatus: true }
   | { op: Op; args: Expr[] }
   // `{ sep }` is admitted only as split's second argument, and a GroupAggregate only as groupBy's third (enforced in
   // exprProblem).
@@ -530,6 +543,7 @@ export const exprSchema: z.ZodType<Expr> = z.lazy(() =>
     z.object({ constant: memberName }).strict(),
     z.object({ store: storeKeySchema }).strict(),
     z.object({ user: z.enum(USER_FIELDS) }).strict(),
+    z.object({ errorStatus: z.literal(true) }).strict(),
     z
       .object({ op: z.enum(OPS), args: z.array(exprSchema).min(1).max(8) })
       .strict(),
@@ -560,6 +574,10 @@ export const exprSchema: z.ZodType<Expr> = z.lazy(() =>
 // --- Statements -------------------------------------------------------------------------------------------------
 
 export const STEPS_MAX = 40;
+// The most passes of one `repeat` loop. A repeat cannot sit inside another repeat, so this is the cap of a function.
+export const REPEAT_MAX = 1000;
+// The longest single `wait`, in milliseconds.
+export const WAIT_MAX_MS = 10_000;
 export const STEP_MAX_DEPTH = 4;
 export const PARAMS_MAX = 8;
 
@@ -575,6 +593,10 @@ export type Step =
     }
   | { if: Expr; then: Step[]; else?: Step[] }
   | { forEach: Expr; as: string; do: Step[] }
+  // A bounded loop: runs `do` up to `repeat` times, and stops early when `while` is false at the start of a pass.
+  | { repeat: number; while?: Expr; do: Step[] }
+  // Pause for a number of milliseconds.
+  | { wait: number }
   | { throw: string }
   | { return: Expr }
   | { showAlert: Expr; style?: "info" | "success" | "warning" | "error" }
@@ -628,6 +650,14 @@ export const stepSchema: z.ZodType<Step> = z.lazy(() =>
         do: z.array(stepSchema).min(1).max(STEPS_MAX),
       })
       .strict(),
+    z
+      .object({
+        repeat: z.number().int().min(1).max(REPEAT_MAX),
+        while: exprSchema.optional(),
+        do: z.array(stepSchema).min(1).max(STEPS_MAX),
+      })
+      .strict(),
+    z.object({ wait: z.number().int().min(1).max(WAIT_MAX_MS) }).strict(),
     z.object({ throw: safeMessage }).strict(),
     z.object({ return: exprSchema }).strict(),
     z
@@ -682,6 +712,10 @@ export interface ExprContext {
   // mutual recursion across siblings or objects is not detected).
   self?: string;
   allowItem: boolean;
+  // Set inside the onError steps of a run: { errorStatus } is valid there.
+  inOnError?: boolean;
+  // Set inside the steps of a repeat: another repeat is refused there.
+  inRepeat?: boolean;
 }
 
 function isLiteral(expr: Expr): expr is Literal {
@@ -802,6 +836,12 @@ export function exprProblem(
     return ctx.allowItem
       ? undefined
       : "{ item } is only valid inside map / filter / some / every / find";
+  }
+
+  if ("errorStatus" in expr) {
+    return ctx.inOnError
+      ? undefined
+      : "{ errorStatus } is only valid inside the onError steps of a run";
   }
 
   if ("constant" in expr) {
@@ -1125,7 +1165,7 @@ function stepProblem(
     if (step.onError) {
       const problem = stepsProblem(
         step.onError,
-        local,
+        { ...local, inOnError: true },
         depth + 1,
         counter,
         undefined,
@@ -1178,6 +1218,26 @@ function stepProblem(
       stepsProblem(
         step.do,
         { ...local, vars: inner },
+        depth + 1,
+        counter,
+        undefined,
+        `${at}.do`,
+      )
+    );
+  }
+
+  if ("repeat" in step) {
+    if (local.inRepeat) {
+      return `${at}: a repeat cannot be inside another repeat`;
+    }
+
+    return (
+      (step.while === undefined
+        ? undefined
+        : prefixed(validateExpr(step.while, local))) ??
+      stepsProblem(
+        step.do,
+        { ...local, inRepeat: true },
         depth + 1,
         counter,
         undefined,
@@ -1339,6 +1399,50 @@ const WHOLE_OF =
 // and 29 February + 1 year is 28 February. The time of day is kept.
 const ADD_MONTHS =
   "((d, n) => { if (d === null || n === null) { return null; } const day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth() + n); const last = new Date(d.getTime()); last.setMonth(last.getMonth() + 1, 0); d.setDate(Math.min(day, last.getDate())); return d; })";
+
+// The HTTP status of a failed query as a number. The client stores it as text, such as "404" or "404 NOT_FOUND".
+// A value with no leading number, such as a plugin error code, gives null.
+const ERROR_STATUS_OF =
+  '((s) => { const n = Number.parseInt(String(s ?? ""), 10); return Number.isFinite(n) ? n : null; })';
+// The queries of the onError blocks being compiled, innermost last. { errorStatus } reads the last one.
+// Compilation is synchronous, so the stack cannot leak into another compile.
+const errorQueries: string[] = [];
+
+function withErrorQuery<T>(query: string, compile: () => T): T {
+  errorQueries.push(query);
+
+  try {
+    return compile();
+  } finally {
+    errorQueries.pop();
+  }
+}
+
+// A column or placeholder name as a key: lower case, with each run of other characters than a-z and 0-9 as one
+// `_`, and no `_` at either end. A name that starts with a digit gets a leading `_`. So "First name" and
+// "first-name" are both first_name, and every key can be read with `get`.
+const KEY_OF =
+  '((name) => { const k = String(name).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, ""); return /^[0-9]/.test(k) ? "_" + k : k; })';
+
+// replaceTokens: fills `[[name]]` and `[[name|fallback]]` in text from an object.
+// - The name is turned into a key with KEY_OF, so `[[First name]]` reads the key first_name.
+// - Only an own key of the object is read. A missing, null or empty value gives the fallback, or nothing.
+// - The regex is fixed, has no nested repeat, and runs in linear time.
+const REPLACE_TOKENS = `((text, values) => { const KEY_OF = ${KEY_OF}; return String(text ?? "").replace(/\\[\\[([^\\[\\]|]+)(?:\\|([^\\[\\]]*))?\\]\\]/g, (match, name, fallback) => { const key = KEY_OF(name); const v = values !== null && typeof values === "object" && Object.hasOwn(values, key) ? values[key] : undefined; return v === undefined || v === null || v === "" ? fallback ?? "" : String(v); }); })`;
+
+// isEmail: text that has the shape of one email address (something@domain.tld, no spaces). It does not prove the
+// address exists. Text over 254 characters is not an address, which also bounds the work of the regex.
+const IS_EMAIL =
+  '((v) => typeof v === "string" && v.length <= 254 && /^[^\\s@]+@[^\\s@.]+(\\.[^\\s@.]+)+$/.test(v))';
+
+export const PARSE_CSV_MAX_CHARS = 5_000_000;
+// parseCsv: CSV text as a list of objects, keyed by the header row. Each header is turned into a key with KEY_OF.
+// A header with no letter or digit is column_<position>. One pass over the text.
+// - A cell may be quoted. A quoted cell may hold commas, line breaks and doubled quotes.
+// - A row with only empty cells is skipped. A missing cell is "".
+// - Object.fromEntries defines each key as an own property, so a header such as __proto__ is only a key.
+// - Text over PARSE_CSV_MAX_CHARS throws.
+const PARSE_CSV = `((text) => { const s = String(text ?? ""); if (s.length > ${PARSE_CSV_MAX_CHARS}) { throw new Error("parseCsv: the text is longer than ${PARSE_CSV_MAX_CHARS} characters"); } const rows = []; let row = []; let cell = ""; let quoted = false; for (let i = s.charCodeAt(0) === 65279 ? 1 : 0; i < s.length; i += 1) { const c = s[i]; if (quoted) { if (c !== "\\"") { cell += c; } else if (s[i + 1] === "\\"") { cell += c; i += 1; } else { quoted = false; } } else if (c === "\\"" && cell === "") { quoted = true; } else if (c === ",") { row.push(cell); cell = ""; } else if (c === "\\n" || c === "\\r") { if (c === "\\r" && s[i + 1] === "\\n") { i += 1; } row.push(cell); cell = ""; rows.push(row); row = []; } else { cell += c; } } if (cell !== "" || row.length > 0) { row.push(cell); rows.push(row); } const filled = rows.filter((cells) => cells.some((v) => v.trim() !== "")); if (filled.length < 2) { return []; } const KEY_OF = ${KEY_OF}; const names = filled[0].map((name, index) => KEY_OF(name) || "column_" + (index + 1)); return filled.slice(1).map((cells) => Object.fromEntries(names.map((name, index) => [name, cells[index] ?? ""]))); })`;
 
 // Refuses to call a query with an undefined parameter (see the run step in compileSteps).
 const PARAMS_GUARD =
@@ -1516,6 +1620,17 @@ export function compileExpr(expr: Expr): string {
   }
 
   if ("constant" in expr) return `this.${expr.constant}`;
+
+  if ("errorStatus" in expr) {
+    const query = errorQueries[errorQueries.length - 1];
+
+    // exprProblem refuses the node outside onError, so this only guards a direct caller.
+    if (query === undefined) {
+      throw new Error("{ errorStatus } is only valid inside onError");
+    }
+
+    return `${ERROR_STATUS_OF}(${query}.responseMeta?.statusCode)`;
+  }
 
   if ("store" in expr) return `appsmith.store.${expr.store}`;
 
@@ -1717,6 +1832,18 @@ export function compileExpr(expr: Expr): string {
       case "toJson":
         // JSON.stringify gives undefined for a missing value. The text "null" keeps the result a string.
         return `((v) => v === undefined ? "null" : JSON.stringify(v))(${a[0]})`;
+      case "concatArrays":
+        return `[${a.join(", ")}].flatMap(${ARRAY_OF})`;
+      case "flatten":
+        return `${list(0)}.flat()`;
+      case "replaceTokens":
+        return `${REPLACE_TOKENS}(${a[0]}, ${a[1]})`;
+      case "parseCsv":
+        return `${PARSE_CSV}(${a[0]})`;
+      case "contains":
+        return `${text(0)}.includes(${text(1)})`;
+      case "isEmail":
+        return `${IS_EMAIL}(${a[0]})`;
       case "formatDate":
         return compileFormatDate(
           a[0],
@@ -1773,7 +1900,9 @@ export function compileStepsBlock(steps: Step[], indent: string): string[] {
           `${at}try {`,
           `${deeper}${attempt}`,
           `${at}} catch ($e) {`,
-          ...compileStepsBlock(step.onError ?? [], deeper),
+          ...withErrorQuery(step.run, () =>
+            compileStepsBlock(step.onError ?? [], deeper),
+          ),
           `${at}}`,
         ].join("\n");
       };
@@ -1839,6 +1968,19 @@ export function compileStepsBlock(steps: Step[], indent: string): string[] {
           body(step.do),
         ),
       );
+    } else if ("repeat" in step) {
+      statements.push(
+        block(`for (let $i = 0; $i < ${step.repeat}; $i += 1)`, [
+          ...(step.while === undefined
+            ? []
+            : [
+                `${inner}if (!(${stripOuterParens(compileExpr(step.while))})) {`,
+                `${inner}\tbreak;`,
+                `${inner}}`,
+              ]),
+          ...body(step.do),
+        ]),
+      );
     } else {
       // Every other statement is a single line, identical to the one-line layout.
       for (const line of compileSteps([step])) {
@@ -1879,7 +2021,9 @@ export function compileSteps(steps: Step[]): string[] {
         const attempt = step.into
           ? `${step.into} = await ${step.run}.run(${args});`
           : `await ${step.run}.run(${args});`;
-        const recover = compileSteps(step.onError).join(" ");
+        const recover = withErrorQuery(step.run, () =>
+          compileSteps(step.onError ?? []).join(" "),
+        );
         const prelude = step.with ? `const $a = ${params}; ` : "";
 
         lines.push(
@@ -1899,6 +2043,21 @@ export function compileSteps(steps: Step[]): string[] {
     } else if ("forEach" in step) {
       lines.push(
         `for (let ${step.as} of ${ARRAY_OF}(${compileExpr(step.forEach)})) { ${compileSteps(step.do).join(" ")} }`,
+      );
+    } else if ("repeat" in step) {
+      // `$i` cannot collide with a name of the caller (identifiers admit no dollar sign). The count is a checked
+      // whole number, so the loop always ends.
+      const guard =
+        step.while === undefined
+          ? ""
+          : `if (!(${compileExpr(step.while)})) { break; } `;
+
+      lines.push(
+        `for (let $i = 0; $i < ${step.repeat}; $i += 1) { ${guard}${compileSteps(step.do).join(" ")} }`,
+      );
+    } else if ("wait" in step) {
+      lines.push(
+        `await new Promise((resolve) => setTimeout(resolve, ${step.wait}));`,
       );
     } else if ("throw" in step) {
       lines.push(`throw new Error(${q(step.throw)});`);

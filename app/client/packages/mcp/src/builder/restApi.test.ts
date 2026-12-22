@@ -970,3 +970,45 @@ describe("a multipart body", () => {
     ).toBeDefined();
   });
 });
+
+describe("{ param }: a value a JS object function passes when it runs the action", () => {
+  it("compiles to this.params in a query parameter, a body and a path segment", () => {
+    const compiled = compileRestApi(
+      parse({
+        ...base,
+        method: "POST",
+        pathParams: [{ param: "segmentId" }],
+        queryParameters: [{ key: "after", value: { param: "after" } }],
+        body: { type: "json", values: { email: { param: "email" } } },
+      }),
+    );
+
+    expect(compiled.path).toBe("/v1/users/{{ this.params.segmentId }}");
+    expect(compiled.queryParameters).toEqual([
+      { key: "after", value: "{{ this.params.after }}" },
+    ]);
+    expect(compiled.body).toBe('{"email":{{ this.params.email }}}');
+  });
+
+  it("reads no query and no widget", () => {
+    const spec = parse({
+      ...base,
+      queryParameters: [{ key: "after", value: { param: "after" } }],
+    });
+
+    expect(restApiQueryReads(spec)).toEqual([]);
+    expect(restApiEntityReads(spec)).toEqual([]);
+  });
+
+  it.each(["a.b", "a b", "{{x}}", "", "params['x']"])(
+    "refuses the name %j",
+    (param) => {
+      expect(
+        restApiSpecSchema.safeParse({
+          ...base,
+          queryParameters: [{ key: "after", value: { param } }],
+        }).success,
+      ).toBe(false);
+    },
+  );
+});
