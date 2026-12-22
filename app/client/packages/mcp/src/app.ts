@@ -2789,6 +2789,19 @@ const functionEditsSchema = z
   })
   .strict();
 
+// The tool that confirms each prepared operation, for list_pending_approvals.
+const CONFIRM_TOOL_OF_OPERATION: Record<string, string> = {
+  commit: "confirm_commit",
+  delete_action: "confirm_delete_action",
+  delete_js_object: "confirm_delete_js_object",
+  delete_page: "confirm_delete_page",
+  publish: "confirm_publish",
+  remove_widgets: "confirm_remove_widgets",
+  replace_js_object: "confirm_replace_js_object",
+  rollback: "confirm_rollback",
+  run_action: "confirm_run_action",
+};
+
 // The parts of a JS object that read_js_object returns on request.
 const JS_OBJECT_PARTS = ["signatures", "definition", "source"] as const;
 
@@ -3779,12 +3792,14 @@ export function buildMcpServer(
   // machinery). ONE mechanism: a session-local attempt counter keyed by confirmationId. Non-accept answers never
   // consume the one-time confirmation, so re-prompting is bounded at MCP_MAX_ELICITATIONS per confirmation — then
   // the token is invalidated (prompt-fatigue guard) [SECURITY REV-2 CONDITION 2]. Entries are swept lazily once
-  // they outlive any confirmation they could belong to (the gov token TTL is 5 minutes; sweep at 10). -------------
+  // they outlive any confirmation they could belong to (twice the confirmation lifetime). -------------
   const elicitationAttempts = new Map<
     string,
     { count: number; spent?: boolean; expiresAt: number }
   >();
-  const ELICITATION_ATTEMPTS_TTL_MS = 10 * 60 * 1000;
+  // Twice the life of a confirmation, so an entry always outlives the confirmation it counts prompts for.
+  const ELICITATION_ATTEMPTS_TTL_MS =
+    2 * (governance?.confirmationLifetimeMs ?? 5 * 60 * 1000);
   // Session-total prompt counter behind MCP_SESSION_MAX_ELICITATIONS (see the constant for the rationale).
   let sessionElicitationCount = 0;
   // Set after a client_error prompt outcome: the client declares elicitation but cannot deliver the dialog, so
@@ -4188,6 +4203,16 @@ export function buildMcpServer(
       };
     }
 
+    // When the confirmation expires, so the agent can tell the user how long the approval still waits.
+    const pending =
+      governance !== undefined
+        ? await governance
+            .readDestructiveConfirmation(spec.confirmationId, actorId)
+            .catch(() => undefined)
+        : undefined;
+    const stillValidUntil =
+      pending !== undefined ? ` until ${pending.expiresAt.toISOString()}` : "";
+
     // Non-accept never consumes the token — but re-prompting is bounded [SECURITY REV-2 CONDITION 2]. The
     // attempts entry is KEPT (until its TTL sweep) so later calls with the dead token refuse without prompting.
     if (attempts.count >= MCP_MAX_ELICITATIONS) {
@@ -4212,9 +4237,10 @@ export function buildMcpServer(
     return {
       approved: false,
       result: result({
-        error: `${NON_ACCEPT_PHRASES[answer.reason]} ${spec.operationNoun}; ${spec.nothingHappened}. The confirmation is still valid — call ${spec.confirmTool} again only after the user approves.`,
+        error: `${NON_ACCEPT_PHRASES[answer.reason]} ${spec.operationNoun}; ${spec.nothingHappened}. The confirmation is still valid${stillValidUntil} — call ${spec.confirmTool} again only after the user approves.${answer.reason === "timeout" ? " The user may be away: tell them the approval is waiting, and do not prepare a new one. list_pending_approvals shows it until it expires." : ""}`,
         code: spec.notConfirmedCode,
         reason: answer.reason,
+        ...(pending !== undefined && { expiresAt: pending.expiresAt }),
         ...(answer.detail !== undefined && { detail: answer.detail }),
         attemptsRemaining: MCP_MAX_ELICITATIONS - attempts.count,
       }),
@@ -5761,11 +5787,14 @@ export function buildMcpServer(
         }
 
         const confirmation = await gov.prepareDestructiveConfirmation({
-          actorId,
-          entityKey: change.entityKey,
-          operation: "rollback",
-          revision: change.revisionAfter,
-          digest: operationDigest({ changeId }),
+          ...{
+            actorId,
+            entityKey: change.entityKey,
+            operation: "rollback",
+            revision: change.revisionAfter,
+            digest: operationDigest({ changeId }),
+          },
+          organizationId,
         });
 
         return result({
@@ -5962,11 +5991,14 @@ export function buildMcpServer(
         }
 
         const confirmation = await gov.prepareDestructiveConfirmation({
-          actorId,
-          entityKey: `application:${applicationId}`,
-          operation: "publish",
-          revision: contentRevision,
-          digest: operationDigest({ applicationId }),
+          ...{
+            actorId,
+            entityKey: `application:${applicationId}`,
+            operation: "publish",
+            revision: contentRevision,
+            digest: operationDigest({ applicationId }),
+          },
+          organizationId,
         });
 
         return result({
@@ -5977,6 +6009,39 @@ export function buildMcpServer(
           revision: contentRevision,
           // Relay text for clients WITHOUT elicitation support: shown to the human before confirming.
           relay: `Show the user this and get their approval BEFORE calling confirm_publish: publish (deploy) the application "${promptSafe(applicationId)}" — its CURRENT state becomes what everyone who has access to the app sees. Do not call confirm_publish without the user's explicit approval.`,
+        });
+      },
+    );
+
+    registerTool(
+      "list_pending_approvals",
+      "List the approvals you prepared that still wait for the user: publish, commit, rollback, delete and run confirmations that are not used and not expired. Each entry has the confirmationId, the operation, the tool that confirms it, what it applies to, and expiresAt. Use it after an approval prompt timed out, or in a new session, to finish an approval without preparing it again. The confirm tool still asks the user and still checks the revision. Only your own confirmations in your organization are listed.",
+      {},
+      async () => {
+        const pending = await gov.listPendingConfirmations(
+          actorId,
+          organizationId,
+          50,
+        );
+
+        if (pending === undefined) {
+          return result({
+            error:
+              "this deployment keeps no list of pending approvals. Use the confirmationId that the prepare tool returned",
+            code: "pending_approvals_unavailable",
+          });
+        }
+
+        return result({
+          pendingApprovals: pending.map((confirmation) => ({
+            confirmationId: confirmation.id,
+            operation: confirmation.operation,
+            confirmTool:
+              CONFIRM_TOOL_OF_OPERATION[confirmation.operation] ?? null,
+            entity: confirmation.entityKey,
+            revision: confirmation.revision,
+            expiresAt: confirmation.expiresAt,
+          })),
         });
       },
     );
@@ -6466,7 +6531,7 @@ export function buildMcpServer(
 
     registerTool(
       "prepare_commit",
-      `Prepare to COMMIT AND PUSH all current changes of a git-connected application. The commit API always pushes to the customer's git remote — there is no commit-without-push — so this is only allowed when the application's branch starts with the reserved agent prefix "mcp/" (create_branch first and use the NEW applicationId it returns). The message must be a single printable line (max ${MCP_COMMIT_MESSAGE_MAX} characters, no control/bidi characters, no binding syntax, must not start with "["); the server prepends a non-strippable "[mcp] " marker. Returns a one-time confirmationId (5-minute TTL, bound to the app, branch, message, and current content revision) plus 'relay' text you MUST show the user before calling confirm_commit. Governed.`,
+      `Prepare to COMMIT AND PUSH all current changes of a git-connected application. The commit API always pushes to the customer's git remote — there is no commit-without-push — so this is only allowed when the application's branch starts with the reserved agent prefix "mcp/" (create_branch first and use the NEW applicationId it returns). The message must be a single printable line (max ${MCP_COMMIT_MESSAGE_MAX} characters, no control/bidi characters, no binding syntax, must not start with "["); the server prepends a non-strippable "[mcp] " marker. Returns a one-time confirmationId (it expires at expiresAt, 15 minutes by default; bound to the app, branch, message, and current content revision) plus 'relay' text you MUST show the user before calling confirm_commit. Governed.`,
       {
         applicationId: idSchema,
         message: z.string().min(1).max(1000),
@@ -6511,12 +6576,15 @@ export function buildMcpServer(
           ...(appName !== undefined ? { appName } : {}),
         };
         const confirmation = await gov.prepareDestructiveConfirmation({
-          actorId,
-          entityKey: `application:${applicationId}`,
-          operation: "commit",
-          revision,
-          digest: commitDigest(entry),
-          context: { ...entry },
+          ...{
+            actorId,
+            entityKey: `application:${applicationId}`,
+            operation: "commit",
+            revision,
+            digest: commitDigest(entry),
+            context: { ...entry },
+          },
+          organizationId,
         });
 
         const appLabel = truncateForPrompt(appName ?? applicationId, 40);
@@ -6999,14 +7067,17 @@ export function buildMcpServer(
         if (!parsed.success) return validationError(parsed.error.issues);
 
         const confirmation = await gov.prepareDestructiveConfirmation({
-          actorId,
-          entityKey: pagesEntityKey(parsed.data.applicationId),
-          operation: "delete_page",
-          revision: parsed.data.revision,
-          digest: operationDigest({
-            applicationId: parsed.data.applicationId,
-            pageId: parsed.data.pageId,
-          }),
+          ...{
+            actorId,
+            entityKey: pagesEntityKey(parsed.data.applicationId),
+            operation: "delete_page",
+            revision: parsed.data.revision,
+            digest: operationDigest({
+              applicationId: parsed.data.applicationId,
+              pageId: parsed.data.pageId,
+            }),
+          },
+          organizationId,
         });
 
         return result({
@@ -7277,13 +7348,14 @@ export function buildMcpServer(
           return compileError(error);
         }
 
-        const confirmation = await gov.prepareDestructiveConfirmation(
-          widgetRemovalBinding(
+        const confirmation = await gov.prepareDestructiveConfirmation({
+          ...widgetRemovalBinding(
             actorId,
             { applicationId, layoutId: read.layoutId, names, pageId },
             revision,
           ),
-        );
+          organizationId,
+        });
         const place = await removalPlace(applicationId, pageId);
 
         return result({
@@ -10140,14 +10212,17 @@ export function buildMcpServer(
           if (!parsed.success) return validationError(parsed.error.issues);
 
           const confirmation = await govData.prepareDestructiveConfirmation({
-            actorId,
-            entityKey: `action:${parsed.data.actionId}`,
-            operation: "delete_action",
-            revision: parsed.data.revision,
-            digest: operationDigest({
-              applicationId: parsed.data.applicationId,
-              actionId: parsed.data.actionId,
-            }),
+            ...{
+              actorId,
+              entityKey: `action:${parsed.data.actionId}`,
+              operation: "delete_action",
+              revision: parsed.data.revision,
+              digest: operationDigest({
+                applicationId: parsed.data.applicationId,
+                actionId: parsed.data.actionId,
+              }),
+            },
+            organizationId,
           });
 
           return result({
@@ -10292,11 +10367,14 @@ export function buildMcpServer(
         async ({ actionId, applicationId, revision }) => {
           const action = await api.getAction(applicationId, actionId);
           const confirmation = await govData.prepareDestructiveConfirmation({
-            actorId,
-            entityKey: `action:${actionId}`,
-            operation: "run_action",
-            revision,
-            digest: operationDigest({ actionId }),
+            ...{
+              actorId,
+              entityKey: `action:${actionId}`,
+              operation: "run_action",
+              revision,
+              digest: operationDigest({ actionId }),
+            },
+            organizationId,
           });
           const facts = actionPromptFacts(action);
           const label = truncateForPrompt(facts.name ?? actionId, 40);
@@ -11512,9 +11590,10 @@ export function buildMcpServer(
           if ("refusal" in checked) return checked.refusal;
 
           const { current, data, plan } = checked;
-          const confirmation = await govJs.prepareDestructiveConfirmation(
-            replaceBinding(data),
-          );
+          const confirmation = await govJs.prepareDestructiveConfirmation({
+            ...replaceBinding(data),
+            organizationId,
+          });
           const label = String((current as { name?: unknown }).name);
 
           return result({
@@ -11613,14 +11692,17 @@ export function buildMcpServer(
           if (!parsed.success) return validationError(parsed.error.issues);
 
           const confirmation = await govJs.prepareDestructiveConfirmation({
-            actorId,
-            entityKey: `jsobject:${parsed.data.collectionId}`,
-            operation: "delete_js_object",
-            revision: parsed.data.revision,
-            digest: operationDigest({
-              applicationId: parsed.data.applicationId,
-              collectionId: parsed.data.collectionId,
-            }),
+            ...{
+              actorId,
+              entityKey: `jsobject:${parsed.data.collectionId}`,
+              operation: "delete_js_object",
+              revision: parsed.data.revision,
+              digest: operationDigest({
+                applicationId: parsed.data.applicationId,
+                collectionId: parsed.data.collectionId,
+              }),
+            },
+            organizationId,
           });
 
           return result({
@@ -11900,9 +11982,10 @@ export function buildMcpServer(
 
           if (!plan.ok) return plan.result;
 
-          const confirmation = await gov.prepareDestructiveConfirmation(
-            bindingOf(plan.target, parsed.data),
-          );
+          const confirmation = await gov.prepareDestructiveConfirmation({
+            ...bindingOf(plan.target, parsed.data),
+            organizationId,
+          });
 
           return result({
             confirmationId: confirmation.id,

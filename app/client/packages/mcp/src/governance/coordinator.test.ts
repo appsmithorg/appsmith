@@ -381,3 +381,52 @@ describe("destructive confirmations", () => {
     ).resolves.toBeUndefined();
   });
 });
+
+describe("the life of a prepared confirmation", () => {
+  const binding = {
+    actorId: "user@appsmith.com",
+    entityKey: "application:app1",
+    operation: "publish",
+    revision: "r1",
+    digest: "d1",
+  };
+
+  it("is 15 minutes when nothing is set", async () => {
+    const now = new Date("2026-07-12T00:00:00.000Z");
+    const coordinator = new McpGovernanceCoordinator(
+      new MemoryGovernanceStore(),
+      { now: () => now },
+    );
+    const confirmation =
+      await coordinator.prepareDestructiveConfirmation(binding);
+
+    expect(confirmation.expiresAt.getTime() - now.getTime()).toBe(15 * 60_000);
+    expect(coordinator.confirmationLifetimeMs).toBe(15 * 60_000);
+  });
+
+  it("follows the configured value", async () => {
+    const now = new Date("2026-07-12T00:00:00.000Z");
+    const coordinator = new McpGovernanceCoordinator(
+      new MemoryGovernanceStore(),
+      { now: () => now, confirmationTtlMs: 120_000 },
+    );
+    const confirmation =
+      await coordinator.prepareDestructiveConfirmation(binding);
+
+    expect(confirmation.expiresAt.getTime() - now.getTime()).toBe(120_000);
+  });
+
+  it("gives no list of pending confirmations when the store keeps none", async () => {
+    const coordinator = new McpGovernanceCoordinator(
+      new MemoryGovernanceStore(),
+    );
+
+    expect(
+      await coordinator.listPendingConfirmations(
+        "user@appsmith.com",
+        "org1",
+        10,
+      ),
+    ).toBeUndefined();
+  });
+});

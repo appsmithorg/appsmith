@@ -403,7 +403,7 @@ unaffected — the parameter is optional and ignored.
   Appsmith.
 
   **Human approval and elicitation (all destructive operations).** `prepare_commit` returns a one-time confirmation
-  (5-minute TTL, bound to the app, branch, message, and current content revision — drift between prepare and
+  (15-minute TTL by default, bound to the app, branch, message, and current content revision — drift between prepare and
   confirm fails) plus relay text the agent must show the user. On MCP clients that declare **elicitation** support,
   `confirm_commit` prompts the human directly ("Commit ALL current changes on branch mcp/… and PUSH to the
   remote?"); only an explicit accept proceeds, and decline/cancel/timeout leave the confirmation unconsumed
@@ -450,6 +450,11 @@ unaffected — the parameter is optional and ignored.
   | `APPSMITH_MCP_DISABLE_ELICITATION`    | off     | Forces the relay posture for every session; no elicitation prompts are sent.                                                                                                 |
   | `APPSMITH_MCP_STRICT_ELICITATION`     | off     | Requires in-band prompts: non-elicitation clients are refused (`elicitation_required`) and a `client_error` never degrades to the relay posture. Wins over the disable knob. |
   | `APPSMITH_MCP_ELICITATION_TIMEOUT_MS` | 120000  | How long a confirm waits for the human's answer before a `timeout` outcome (clamped at 10 minutes).                                                                          |
+  | `APPSMITH_MCP_CONFIRMATION_TTL_MS`    | 900000  | How long a prepared confirmation (publish, commit, rollback, delete, run) stays valid. Kept between 1 minute and 60 minutes.                                                 |
+
+  An approval prompt that times out does not use up the confirmation. The agent can call the confirm tool again
+  until the confirmation expires, also from a new session: `list_pending_approvals` returns the caller's own
+  confirmations that still wait. The confirm tool asks the user again and checks the revision again.
 
   Clients that do not reset their tool-call timeout on MCP progress notifications may abort the confirm call
   before the default 120s elicitation wait ends (the server sends keep-alive progress pings only when the caller

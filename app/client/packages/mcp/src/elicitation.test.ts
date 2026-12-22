@@ -108,6 +108,14 @@ class MemoryGovernanceStore implements McpGovernanceStore {
   ): Promise<PreparedConfirmation | undefined> {
     return this.confirmations.get(id);
   }
+  async listConfirmations(
+    actorId: string,
+    limit: number,
+  ): Promise<PreparedConfirmation[]> {
+    return [...this.confirmations.values()]
+      .filter((confirmation) => confirmation.actorId === actorId)
+      .slice(0, limit);
+  }
   async saveChange(change: McpChangeRecord): Promise<void> {
     this.changes.push(change);
   }
@@ -1596,9 +1604,115 @@ describe("non-accept outcome disambiguation (reason field)", () => {
 
       expect(body.code).toBe("delete_page_not_confirmed");
       expect(body.reason).toBe("timeout");
+      // The approval still waits, and the answer says until when and where to find it.
+      expect(body.expiresAt).toBe(
+        store.confirmations.get(confirmationId)?.expiresAt.toISOString(),
+      );
+      expect(String(body.error)).toContain("list_pending_approvals");
+      expect(String(body.error)).toContain("do not prepare a new one");
     } finally {
       await session.close();
     }
+  });
+
+  describe("pending approvals", () => {
+    it("lists a prepared confirmation until it is used, and a later session can finish it", async () => {
+      const store = new MemoryGovernanceStore();
+      const first = await connectClient(pagesApi(), store, [DECLINE]);
+      let prepared: { confirmationId: string; revision: string };
+
+      try {
+        prepared = await prepareDelete(first.client);
+        // The user is not there to approve.
+        await confirmDelete(
+          first.client,
+          prepared.confirmationId,
+          prepared.revision,
+        );
+      } finally {
+        await first.close();
+      }
+
+      // A new session of the same user finds the approval and finishes it. The user is still asked.
+      const second = await connectClient(pagesApi(), store, [ACCEPT]);
+
+      try {
+        const listed = await callViaClient(
+          second.client,
+          "list_pending_approvals",
+          {},
+        );
+
+        expect(listed.pendingApprovals).toEqual([
+          {
+            confirmationId: prepared.confirmationId,
+            operation: "delete_page",
+            confirmTool: "confirm_delete_page",
+            entity: expect.any(String),
+            revision: prepared.revision,
+            expiresAt: expect.any(String),
+          },
+        ]);
+
+        const done = await confirmDelete(
+          second.client,
+          prepared.confirmationId,
+          prepared.revision,
+        );
+
+        expect(done.deleted).toBe(true);
+        expect(
+          (await callViaClient(second.client, "list_pending_approvals", {}))
+            .pendingApprovals,
+        ).toEqual([]);
+      } finally {
+        await second.close();
+      }
+    });
+
+    it("does not list another user's, another organization's or an expired confirmation", async () => {
+      const store = new MemoryGovernanceStore();
+      const owner = await connectClient(pagesApi(), store, []);
+
+      try {
+        await prepareDelete(owner.client);
+      } finally {
+        await owner.close();
+      }
+
+      for (const ctx of [
+        { actorId: "other@appsmith.com" },
+        { organizationId: "org-other" },
+        { organizationId: "" },
+      ]) {
+        const session = await connectClient(pagesApi(), store, [], ctx);
+
+        try {
+          expect(
+            (await callViaClient(session.client, "list_pending_approvals", {}))
+              .pendingApprovals,
+          ).toEqual([]);
+        } finally {
+          await session.close();
+        }
+      }
+
+      // Past its expiry it is not listed, even if the store still holds it.
+      for (const confirmation of store.confirmations.values()) {
+        confirmation.expiresAt = new Date(Date.now() - 1000);
+      }
+
+      const late = await connectClient(pagesApi(), store, []);
+
+      try {
+        expect(
+          (await callViaClient(late.client, "list_pending_approvals", {}))
+            .pendingApprovals,
+        ).toEqual([]);
+      } finally {
+        await late.close();
+      }
+    });
   });
 
   it("the exhaustion result carries the final attempt's reason", async () => {

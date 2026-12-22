@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { MongoClient, type Collection } from "mongodb";
 import { createClient, createCluster } from "redis";
 import type { RelayRedis } from "../session/relay.js";
@@ -40,6 +40,9 @@ export interface PreparedConfirmation {
   revision: string;
   digest: string;
   expiresAt: Date;
+  // The preparer's organization. Used only to list a caller's pending confirmations: an actor id is unique per
+  // organization, so a confirmation with no organization is never listed.
+  organizationId?: string;
   // Facts the confirm step needs that the digest alone cannot carry back (e.g. the exact commit message and
   // branch the digest binds, and a display name for the prompt). Persisted WITH the one-time confirmation so
   // any replica can serve the confirm — never process memory. See DestructiveConfirmationBinding.context.
@@ -67,6 +70,12 @@ export interface McpGovernanceStore {
   // NON-consuming read of a prepared confirmation [SECURITY F1]: lets the elicitation layer verify a confirmation
   // exists and belongs to the calling actor BEFORE prompting the human, without spending the one-time token.
   peekConfirmation(id: string): Promise<PreparedConfirmation | undefined>;
+  // The unexpired, unconsumed confirmations this actor prepared, at most `limit`. Optional: a store without it
+  // gives no list of pending approvals. The caller filters by organization.
+  listConfirmations?(
+    actorId: string,
+    limit: number,
+  ): Promise<PreparedConfirmation[]>;
   saveChange(change: McpChangeRecord): Promise<void>;
   // Every read is scoped to the caller's organization (tenant). getChange/listChanges are additionally actor-scoped
   // (a normal user sees only their own records); getAnyChange/listAllChanges are the admin cross-actor reads, gated
@@ -102,6 +111,18 @@ export interface McpGovernanceStore {
 
 const LOCK_PREFIX = "appsmith:mcp:lock:";
 const CONFIRM_PREFIX = "appsmith:mcp:confirm:";
+// One Redis set per actor with the ids of the confirmations the actor prepared. It is an index only: a listed id
+// counts only while its confirmation key still exists. The key holds a hash of the actor id, not the id itself.
+const CONFIRM_ACTOR_PREFIX = "appsmith:mcp:confirm-actor:";
+const INDEX_ADD_SCRIPT =
+  "redis.call('sadd', KEYS[1], ARGV[1]); redis.call('pexpire', KEYS[1], ARGV[2]); return 1";
+const INDEX_MEMBERS_SCRIPT = "return redis.call('smembers', KEYS[1])";
+const INDEX_REMOVE_SCRIPT = "return redis.call('srem', KEYS[1], ARGV[1])";
+
+function confirmationIndexKey(actorId: string): string {
+  return `${CONFIRM_ACTOR_PREFIX}${createHash("sha256").update(actorId, "utf8").digest("hex")}`;
+}
+
 const RELEASE_LOCK_SCRIPT =
   "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
 const CONSUME_CONFIRMATION_SCRIPT =
@@ -287,6 +308,51 @@ export class MongoRedisGovernanceStore implements McpGovernanceStore {
     if (saved !== "OK") {
       throw new Error("confirmation identifier collision");
     }
+
+    // The index is a convenience for listing. A failure here must not fail the prepare: the confirmation itself
+    // is saved and works without it.
+    try {
+      await this.redis.eval(INDEX_ADD_SCRIPT, {
+        keys: [confirmationIndexKey(confirmation.actorId)],
+        arguments: [confirmation.id, String(ttlMs)],
+      });
+    } catch {
+      // Not listed; still confirmable.
+    }
+  }
+
+  async listConfirmations(
+    actorId: string,
+    limit: number,
+  ): Promise<PreparedConfirmation[]> {
+    const indexKey = confirmationIndexKey(actorId);
+    const ids = await this.redis.eval(INDEX_MEMBERS_SCRIPT, {
+      keys: [indexKey],
+      arguments: [],
+    });
+    const found: PreparedConfirmation[] = [];
+
+    for (const id of Array.isArray(ids) ? ids : []) {
+      if (typeof id !== "string") continue;
+
+      const confirmation = await this.peekConfirmation(id);
+
+      if (confirmation === undefined) {
+        // Consumed or expired: drop it from the index.
+        await this.redis.eval(INDEX_REMOVE_SCRIPT, {
+          keys: [indexKey],
+          arguments: [id],
+        });
+        continue;
+      }
+
+      // The index key is a hash, so check the actor on the record itself.
+      if (confirmation.actorId === actorId && found.length < limit) {
+        found.push(confirmation);
+      }
+    }
+
+    return found.sort((a, b) => a.expiresAt.getTime() - b.expiresAt.getTime());
   }
 
   async consumeConfirmation(

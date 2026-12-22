@@ -68,6 +68,7 @@ const CORE_TOOL_ANNOTATIONS: Readonly<Record<string, ToolAnnotations>> = {
   read_publish_status: READ,
   read_theme: READ,
   list_changes: READ,
+  list_pending_approvals: READ,
   get_change: READ,
   list_all_changes: READ,
   get_any_change: READ,

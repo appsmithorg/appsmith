@@ -603,6 +603,12 @@ const CORE_TOOL_LIST: { name: string; gate: CoreToolGate; summary: string }[] =
     },
     { name: "list_changes", gate: "governance", summary: "audit history" },
     {
+      name: "list_pending_approvals",
+      gate: "governance",
+      summary:
+        "your prepared approvals that still wait for the user (publish, commit, delete, run), to finish one after a prompt timed out",
+    },
+    {
       name: "list_all_changes",
       gate: "governance",
       summary: "admin-only cross-actor audit history",
