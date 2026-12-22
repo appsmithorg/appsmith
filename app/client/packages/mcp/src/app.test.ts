@@ -30,6 +30,7 @@ import {
 import {
   buildRestActionDto,
   compileRestApi,
+  mcpAuthoredRestConfig,
   restApiSpecSchema,
 } from "./builder/restApi.js";
 import { fingerprintDsl } from "./builder/semantic.js";
@@ -3925,6 +3926,231 @@ describe("M4 data layer — sub-flag gates the data tools", () => {
 
   // An app with no evaluation version runs in legacy evaluation, which rewrites backslash escapes in code. The
   // stubbed write runs the same check the API client runs before each upstream request.
+  describe("run behavior and timeout on the query tools", () => {
+    function restApi(overrides: Partial<AppsmithApi> = {}) {
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplication: jest.fn(async () => ({
+          id: "app1",
+          evaluationVersion: 2,
+        })),
+        listDatasources: jest.fn(async () => [
+          { id: "ds1", name: "Api", pluginId: "656f00000000000000000011" },
+        ]),
+        listPlugins: jest.fn(async () => [
+          { id: "656f00000000000000000011", packageName: "restapi-plugin" },
+        ]),
+        listActions: jest.fn(async () => []),
+        createAction: jest.fn(async (action) => ({ id: "a1", ...action })),
+        setActionRunBehaviour: jest.fn(async () => ({})),
+        deleteAction: jest.fn(async () => ({})),
+        ...overrides,
+      };
+      const call = async (spec: Record<string, unknown>) =>
+        callTool(api, "create_rest_api", {
+          api: {
+            name: "listUsers",
+            applicationId: "app1",
+            pageId: "p1",
+            datasourceId: "ds1",
+            method: "GET",
+            path: "/users",
+            ...spec,
+          },
+        });
+
+      return { api, call };
+    }
+
+    const sentAction = (api: AppsmithApi) =>
+      (api.createAction as jest.Mock).mock.calls[0][0] as {
+        executeOnLoad?: boolean;
+        actionConfiguration: Record<string, unknown>;
+      };
+
+    it("creates a GET as manual and pins it through the run-behaviour route", async () => {
+      const { api, call } = restApi();
+      const body = await call({ runBehavior: "manual" });
+
+      expect(body.created).toBe(true);
+      expect(body.runBehavior).toBe("manual");
+      expect(sentAction(api).executeOnLoad).toBe(false);
+      expect(api.setActionRunBehaviour).toHaveBeenCalledWith("a1", "MANUAL");
+    });
+
+    it.each([
+      ["onPageLoad", "ON_PAGE_LOAD"],
+      ["automatic", "AUTOMATIC"],
+    ])("sets %s on a GET", async (runBehavior, stored) => {
+      const { api, call } = restApi();
+      const body = await call({ runBehavior });
+
+      expect(body.created).toBe(true);
+      expect(body.runBehavior).toBe(runBehavior);
+      expect(api.setActionRunBehaviour).toHaveBeenCalledWith("a1", stored);
+    });
+
+    it("create_query writes the timeout and manual into the action it creates", async () => {
+      const createAction = jest.fn(async (action: Record<string, unknown>) => ({
+        id: "a1",
+        ...action,
+      }));
+      const setActionRunBehaviour = jest.fn(async () => ({}));
+      const api: AppsmithApi = {
+        ...createApi()(),
+        listDatasources: jest.fn(async () => [
+          { id: "ds1", name: "DB", pluginId: "postgres-plugin" },
+        ]),
+        listActions: jest.fn(async () => []),
+        createAction: createAction as never,
+        setActionRunBehaviour: setActionRunBehaviour as never,
+      };
+      const body = await callTool(api, "create_query", {
+        query: { ...validQuery, runBehavior: "manual", timeoutMs: 20000 },
+      });
+      const dto = createAction.mock.calls[0][0] as {
+        executeOnLoad?: boolean;
+        actionConfiguration: Record<string, unknown>;
+      };
+
+      expect(body.created).toBe(true);
+      expect(body.timeoutMs).toBe(20000);
+      expect(dto.executeOnLoad).toBe(false);
+      expect(dto.actionConfiguration.timeoutInMillisecond).toBe(20000);
+      expect(setActionRunBehaviour).toHaveBeenCalledWith("a1", "MANUAL");
+    });
+
+    it("leaves the run behaviour alone when the spec does not set it", async () => {
+      const { api, call } = restApi();
+      const body = await call({});
+
+      expect(body.created).toBe(true);
+      expect(body).not.toHaveProperty("runBehavior");
+      expect(sentAction(api).executeOnLoad).toBe(true);
+      expect(api.setActionRunBehaviour).not.toHaveBeenCalled();
+    });
+
+    it.each(["onPageLoad", "automatic"])(
+      "refuses %s on a POST and creates nothing",
+      async (runBehavior) => {
+        const { api, call } = restApi();
+        const body = await call({ method: "POST", runBehavior });
+
+        expect(body.code).toBe("run_behavior_not_allowed");
+        expect(body.created).toBe(false);
+        expect(api.createAction).not.toHaveBeenCalled();
+        expect(api.setActionRunBehaviour).not.toHaveBeenCalled();
+      },
+    );
+
+    it("accepts manual on a POST", async () => {
+      const { api, call } = restApi();
+      const body = await call({ method: "POST", runBehavior: "manual" });
+
+      expect(body.created).toBe(true);
+      expect(api.setActionRunBehaviour).toHaveBeenCalledWith("a1", "MANUAL");
+    });
+
+    it("removes the action again when manual could not be pinned", async () => {
+      const { api, call } = restApi({
+        setActionRunBehaviour: jest.fn(async () => {
+          throw new Error("boom");
+        }),
+      });
+      const body = await call({ runBehavior: "manual" });
+
+      expect(body.created).toBe(false);
+      expect(body.code).toBe("run_behaviour_not_pinned");
+      expect(api.deleteAction).toHaveBeenCalledWith("a1");
+    });
+
+    it("keeps the action and reports when onPageLoad could not be set", async () => {
+      const { api, call } = restApi({
+        setActionRunBehaviour: jest.fn(async () => {
+          throw new Error("boom");
+        }),
+      });
+      const body = await call({ runBehavior: "onPageLoad" });
+
+      expect(body.created).toBe(true);
+      expect(body).not.toHaveProperty("runBehavior");
+      expect(body.runBehaviorError).toContain("boom");
+      expect(api.deleteAction).not.toHaveBeenCalled();
+    });
+
+    it("stores the timeout, and get_action still reports the config as written by the MCP", async () => {
+      const { api, call } = restApi();
+      const body = await call({ timeoutMs: 30000 });
+      const sent = sentAction(api);
+
+      expect(body.created).toBe(true);
+      expect(body.timeoutMs).toBe(30000);
+      expect(sent.actionConfiguration.timeoutInMillisecond).toBe(30000);
+      expect(
+        mcpAuthoredRestConfig(sent.actionConfiguration),
+      ).not.toBeUndefined();
+    });
+
+    it.each([
+      [{ timeoutMs: 60001 }, "timeoutMs"],
+      [{ timeoutMs: 5 }, "timeoutMs"],
+      [{ timeoutMs: 1500.5 }, "timeoutMs"],
+      [{ timeoutMs: "30000" }, "timeoutMs"],
+      [{ runBehavior: "onLoad" }, "runBehavior"],
+    ])("refuses %j and names the field", async (spec, field) => {
+      const { api, call } = restApi();
+      const body = await call(spec);
+
+      expect(body.valid).toBe(false);
+      expect(
+        (body.errors as { path: string }[]).map((error) => error.path),
+      ).toEqual([field]);
+      expect(api.createAction).not.toHaveBeenCalled();
+    });
+
+    it("get_action returns the run behavior and the timeout", async () => {
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getAction: jest.fn(async () => ({
+          id: "act1",
+          name: "listUsers",
+          pageId: "p1",
+          pluginType: "API",
+          runBehaviour: "ON_PAGE_LOAD",
+          actionConfiguration: { timeoutInMillisecond: 25000 },
+        })),
+      };
+      const body = await callTool(api, "get_action", {
+        applicationId: "app1",
+        actionId: "act1",
+      });
+
+      expect(body.runBehavior).toBe("onPageLoad");
+      expect(body.timeoutMs).toBe(25000);
+    });
+
+    it("get_action reads the default timeout and the older executeOnLoad flag", async () => {
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getAction: jest.fn(async () => ({
+          id: "act1",
+          name: "listUsers",
+          pageId: "p1",
+          pluginType: "API",
+          executeOnLoad: false,
+          actionConfiguration: {},
+        })),
+      };
+      const body = await callTool(api, "get_action", {
+        applicationId: "app1",
+        actionId: "act1",
+      });
+
+      expect(body.runBehavior).toBe("manual");
+      expect(body.timeoutMs).toBe(10000);
+    });
+  });
+
   describe("writes to an app that runs in legacy evaluation", () => {
     function restApi(getApplication: AppsmithApi["getApplication"]) {
       const sent = jest.fn();
@@ -8818,6 +9044,517 @@ describe("governance-wrapped layout mutations", () => {
         "actionConfiguration",
       );
       expect(createAction).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("update_action: run behavior and timeout", () => {
+    const REST_DS = [{ id: "dsrest", name: "Api", pluginId: "rest-plugin-id" }];
+    const REST_SPEC = {
+      name: "listUsers",
+      applicationId: "app1",
+      pageId: "p1",
+      datasourceId: "dsrest",
+      method: "GET",
+      path: "/v1/users",
+    };
+
+    function storedRest(
+      method: string,
+      extra: Record<string, unknown> = {},
+      timeoutMs?: number,
+    ) {
+      const dto = buildRestActionDto(
+        restApiSpecSchema.parse({ ...REST_SPEC, method }),
+        compileRestApi(restApiSpecSchema.parse({ ...REST_SPEC, method })),
+        timeoutMs,
+      );
+
+      return {
+        id: "act1",
+        name: "listUsers",
+        pageId: "p1",
+        pluginType: "API",
+        pluginId: "rest-plugin-id",
+        datasource: { id: "dsrest", pluginId: "rest-plugin-id" },
+        actionConfiguration: dto.actionConfiguration,
+        ...extra,
+      };
+    }
+
+    const SQL_DS = [{ id: "dspg", name: "PG", pluginId: "postgres-plugin" }];
+    const SQL_SPEC = {
+      name: "listUsers",
+      applicationId: "app1",
+      pageId: "p1",
+      datasourceId: "dspg",
+      operation: "SELECT",
+      table: "tickets",
+    };
+    const storedSql = (extra: Record<string, unknown> = {}) => ({
+      id: "act1",
+      name: "listUsers",
+      pageId: "p1",
+      pluginType: "DB",
+      pluginId: "postgres-plugin",
+      datasource: { id: "dspg", pluginId: "postgres-plugin" },
+      actionConfiguration: { body: "SELECT 1", timeoutInMillisecond: 25000 },
+      ...extra,
+    });
+
+    // A fake of the server. `fails.set` fails the run-behaviour route and `fails.update` fails the update route.
+    function server(
+      stored: Record<string, unknown>,
+      fails: boolean | { set?: boolean; update?: boolean } = false,
+    ) {
+      const failing = typeof fails === "boolean" ? { set: fails } : fails;
+      const order: string[] = [];
+      let current = stored;
+      const updateAction = jest.fn(
+        async (_id: string, action: Record<string, unknown>) => {
+          order.push("update");
+
+          if (failing.update) throw new Error("update boom");
+
+          const sent = action.actionConfiguration as
+            | Record<string, unknown>
+            | undefined;
+
+          current = {
+            ...current,
+            ...action,
+            actionConfiguration: {
+              ...(current.actionConfiguration as object),
+              ...(sent ?? {}),
+              // As the server does: a config sent with no timeout gets the default timeout.
+              ...(sent !== undefined && sent.timeoutInMillisecond === undefined
+                ? { timeoutInMillisecond: 10000 }
+                : {}),
+            },
+          };
+
+          return current;
+        },
+      );
+      const setActionRunBehaviour = jest.fn(
+        async (_id: string, behaviour: string) => {
+          order.push(`set:${behaviour}`);
+
+          if (failing.set) throw new Error("boom");
+
+          current = { ...current, runBehaviour: behaviour };
+
+          return current;
+        },
+      );
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getAction: jest.fn(async () => current),
+        listDatasources: jest.fn(async () => [...REST_DS, ...SQL_DS]),
+        listPlugins: jest.fn(async () => [
+          { id: "rest-plugin-id", packageName: "restapi-plugin" },
+          { id: "postgres-plugin", packageName: "postgres-plugin" },
+        ]),
+        updateAction: updateAction as never,
+        setActionRunBehaviour: setActionRunBehaviour as never,
+      };
+
+      return {
+        mcp: createMcpHttpServer(API_BASE_URL, () => api, {
+          dataEnabled: true,
+          governance: new McpGovernanceCoordinator(new MemoryGovernanceStore()),
+        }),
+        updateAction,
+        setActionRunBehaviour,
+        current: () => current,
+        order,
+        sent: () =>
+          updateAction.mock.calls[0][1] as {
+            confirmBeforeExecute?: boolean;
+            executeOnLoad?: boolean;
+            actionConfiguration?: Record<string, unknown>;
+          },
+      };
+    }
+
+    async function update(
+      mcp: ReturnType<typeof createMcpHttpServer>,
+      spec: Record<string, unknown>,
+      kind = "REST",
+    ) {
+      const read = await callTool(mcp, "get_action", {
+        applicationId: "app1",
+        actionId: "act1",
+      });
+
+      return (
+        await callTool(mcp, "update_action", {
+          spec: {
+            kind,
+            actionId: "act1",
+            applicationId: "app1",
+            revision: read.body.revision,
+            ...spec,
+          },
+        })
+      ).body;
+    }
+
+    it("sets only the run behavior, and returns the new revision", async () => {
+      const { mcp, setActionRunBehaviour, updateAction } = server(
+        storedRest("GET"),
+      );
+      const body = await update(mcp, { runBehavior: "manual" });
+
+      expect(body.updated).toBe(true);
+      expect(body.runBehavior).toBe("manual");
+      expect(setActionRunBehaviour).toHaveBeenCalledWith("act1", "MANUAL");
+      // The server also runs an action on page load when the old executeOnLoad field is true and the run behaviour
+      // was set by a user. So manual turns that field off too.
+      expect(updateAction).toHaveBeenCalledTimes(1);
+      expect(updateAction.mock.calls[0][1]).toEqual({
+        id: "act1",
+        executeOnLoad: false,
+      });
+
+      const read = await callTool(mcp, "get_action", {
+        applicationId: "app1",
+        actionId: "act1",
+      });
+
+      expect(read.body.revision).toBe(body.revision);
+      expect(read.body.runBehavior).toBe("manual");
+      expect(typeof body.changeId).toBe("string");
+    });
+
+    it("sets onPageLoad on a stored GET", async () => {
+      const { mcp, setActionRunBehaviour } = server(storedRest("GET"));
+      const body = await update(mcp, { runBehavior: "onPageLoad" });
+
+      expect(body.updated).toBe(true);
+      expect(setActionRunBehaviour).toHaveBeenCalledWith(
+        "act1",
+        "ON_PAGE_LOAD",
+      );
+    });
+
+    it.each(["onPageLoad", "automatic"])(
+      "refuses %s on a stored POST",
+      async (runBehavior) => {
+        const { mcp, setActionRunBehaviour, updateAction } = server(
+          storedRest("POST"),
+        );
+        const body = await update(mcp, { runBehavior });
+
+        expect(body.updated).toBe(false);
+        expect(body.code).toBe("run_behavior_not_allowed");
+        expect(setActionRunBehaviour).not.toHaveBeenCalled();
+        expect(updateAction).not.toHaveBeenCalled();
+      },
+    );
+
+    it("refuses onPageLoad when the same update turns a GET into a POST", async () => {
+      const { mcp, setActionRunBehaviour, updateAction } = server(
+        storedRest("GET"),
+      );
+      const body = await update(mcp, {
+        runBehavior: "onPageLoad",
+        rest: { ...REST_SPEC, method: "POST" },
+      });
+
+      expect(body.code).toBe("run_behavior_not_allowed");
+      expect(setActionRunBehaviour).not.toHaveBeenCalled();
+      expect(updateAction).not.toHaveBeenCalled();
+    });
+
+    it("does not rewrite the action when the run behavior could not be set", async () => {
+      const { mcp, updateAction } = server(storedRest("GET"), true);
+      const body = await update(mcp, {
+        runBehavior: "manual",
+        rest: { ...REST_SPEC, path: "/v2/users" },
+      });
+
+      expect(body.updated).toBe(false);
+      expect(body.code).toBe("run_behaviour_not_pinned");
+      expect(updateAction).not.toHaveBeenCalled();
+    });
+
+    it("sets only the timeout and keeps the config readable as written by the MCP", async () => {
+      const { current, mcp, updateAction } = server(storedRest("GET"));
+      const body = await update(mcp, { timeoutMs: 45000 });
+
+      expect(body.updated).toBe(true);
+      expect(body.timeoutMs).toBe(45000);
+      expect(updateAction).toHaveBeenCalledTimes(1);
+
+      const config = current().actionConfiguration as Record<string, unknown>;
+
+      expect(config.timeoutInMillisecond).toBe(45000);
+      expect(config.path).toBe("/v1/users");
+      expect(mcpAuthoredRestConfig(config)).not.toBeUndefined();
+    });
+
+    it("sets only the timeout of an action edited in the editor, without a marker", async () => {
+      const stored = storedRest("GET");
+      const { current, mcp } = server({
+        ...stored,
+        actionConfiguration: {
+          ...(stored.actionConfiguration as object),
+          path: "/edited",
+        },
+      });
+      const body = await update(mcp, { timeoutMs: 45000 });
+      const config = current().actionConfiguration as Record<string, unknown>;
+
+      expect(body.updated).toBe(true);
+      expect(config.timeoutInMillisecond).toBe(45000);
+      expect(mcpAuthoredRestConfig(config)).toBeUndefined();
+    });
+
+    it("keeps the stored timeout when an update rewrites the config", async () => {
+      const { current, mcp, sent } = server(storedRest("GET", {}, 25000));
+      const body = await update(mcp, {
+        rest: { ...REST_SPEC, path: "/v2/users" },
+      });
+      const config = current().actionConfiguration as Record<string, unknown>;
+
+      expect(sent().actionConfiguration?.timeoutInMillisecond).toBe(25000);
+
+      expect(body.updated).toBe(true);
+      expect(config.path).toBe("/v2/users");
+      expect(config.timeoutInMillisecond).toBe(25000);
+      expect(mcpAuthoredRestConfig(config)).not.toBeUndefined();
+    });
+
+    it("keeps the stored timeout when an update rewrites a SQL query", async () => {
+      const { current, mcp, sent } = server(storedSql());
+      const body = await update(mcp, { query: SQL_SPEC }, "SQL");
+
+      expect(body.updated).toBe(true);
+      expect(sent().actionConfiguration?.timeoutInMillisecond).toBe(25000);
+      expect(
+        (current().actionConfiguration as Record<string, unknown>)
+          .timeoutInMillisecond,
+      ).toBe(25000);
+    });
+
+    it("refuses onPageLoad on a SQL action with no structured query", async () => {
+      const { mcp, order } = server(storedSql());
+      const body = await update(mcp, { runBehavior: "onPageLoad" }, "SQL");
+
+      expect(body.code).toBe("run_behavior_not_allowed");
+      expect(order).toEqual([]);
+    });
+
+    it("sets onPageLoad on a SQL action whose query in the same update is a SELECT", async () => {
+      const { mcp, order } = server(storedSql());
+      const body = await update(
+        mcp,
+        { runBehavior: "onPageLoad", query: SQL_SPEC },
+        "SQL",
+      );
+
+      expect(body.updated).toBe(true);
+      expect(order).toEqual(["update", "set:ON_PAGE_LOAD"]);
+    });
+
+    it("refuses onPageLoad on a stored GET that was edited in the editor", async () => {
+      const stored = storedRest("GET");
+      const { mcp, order } = server({
+        ...stored,
+        actionConfiguration: {
+          ...(stored.actionConfiguration as object),
+          path: "/edited/{{ this.params.id }}",
+        },
+      });
+      const body = await update(mcp, { runBehavior: "onPageLoad" });
+
+      expect(body.code).toBe("run_behavior_not_allowed");
+      expect(order).toEqual([]);
+    });
+
+    it("sets onPageLoad only after the rewrite it was checked against", async () => {
+      const { mcp, order } = server(storedRest("POST"));
+      const body = await update(mcp, {
+        runBehavior: "onPageLoad",
+        rest: { ...REST_SPEC, method: "GET" },
+      });
+
+      expect(body.updated).toBe(true);
+      expect(body.runBehavior).toBe("onPageLoad");
+      expect(order).toEqual(["update", "set:ON_PAGE_LOAD"]);
+    });
+
+    it("leaves a stored POST off page load when the rewrite to a GET fails", async () => {
+      const { current, mcp, order } = server(storedRest("POST"), {
+        update: true,
+      });
+      const body = await update(mcp, {
+        runBehavior: "onPageLoad",
+        rest: { ...REST_SPEC, method: "GET" },
+      });
+
+      expect(body.updated).not.toBe(true);
+      expect(body).not.toHaveProperty("changeId");
+      expect(order).toEqual(["update"]);
+      expect(current().runBehaviour).toBeUndefined();
+    });
+
+    it("reports a run behavior that could not be set after the rewrite, and records the change", async () => {
+      const { current, mcp } = server(storedRest("GET"), { set: true });
+      const body = await update(mcp, {
+        runBehavior: "onPageLoad",
+        rest: { ...REST_SPEC, path: "/v2/users" },
+      });
+
+      expect(body.updated).toBe(true);
+      expect(typeof body.changeId).toBe("string");
+      expect(body).not.toHaveProperty("runBehavior");
+      expect(String(body.runBehaviorError)).toContain("onPageLoad");
+      expect(
+        (current().actionConfiguration as Record<string, unknown>).path,
+      ).toBe("/v2/users");
+    });
+
+    it("pins manual before it rewrites an on-page-load GET into a POST", async () => {
+      const { mcp, order, sent } = server(
+        storedRest("GET", { runBehaviour: "ON_PAGE_LOAD" }),
+      );
+      const body = await update(mcp, {
+        rest: { ...REST_SPEC, method: "POST" },
+      });
+
+      expect(body.updated).toBe(true);
+      expect(order).toEqual(["set:MANUAL", "update"]);
+      expect(sent().executeOnLoad).toBe(false);
+    });
+
+    it("does not rewrite an on-page-load GET into a POST when the manual pin fails", async () => {
+      const { mcp, order } = server(
+        storedRest("GET", { runBehaviour: "ON_PAGE_LOAD" }),
+        { set: true },
+      );
+      const body = await update(mcp, {
+        rest: { ...REST_SPEC, method: "POST" },
+      });
+
+      expect(body.updated).toBe(false);
+      expect(body.code).toBe("run_behaviour_not_pinned");
+      expect(order).toEqual(["set:MANUAL"]);
+    });
+
+    it("pins a manual POST again when it is rewritten, so a widget binding cannot put it on page load", async () => {
+      const { mcp, order } = server(
+        storedRest("POST", { runBehaviour: "MANUAL" }),
+      );
+      const body = await update(mcp, {
+        rest: { ...REST_SPEC, method: "POST", path: "/v2/users" },
+      });
+
+      expect(body.updated).toBe(true);
+      expect(order).toEqual(["set:MANUAL", "update"]);
+    });
+
+    it.each([true, false])(
+      "keeps confirmBeforeExecute %s in an update it sends",
+      async (confirmBeforeExecute) => {
+        const { mcp, sent } = server(
+          storedRest("GET", { confirmBeforeExecute }),
+        );
+        const body = await update(mcp, { name: "listPeople" });
+
+        expect(body.updated).toBe(true);
+        expect(sent().confirmBeforeExecute).toBe(confirmBeforeExecute);
+      },
+    );
+
+    it("keeps confirmBeforeExecute when only manual is set", async () => {
+      const { mcp, sent } = server(
+        storedRest("POST", { confirmBeforeExecute: true }),
+      );
+      const body = await update(mcp, { runBehavior: "manual" });
+
+      expect(body.updated).toBe(true);
+      expect(sent()).toEqual({
+        id: "act1",
+        confirmBeforeExecute: true,
+        executeOnLoad: false,
+      });
+    });
+
+    it("keeps a manual GET manual when it is rewritten", async () => {
+      const { mcp, order, sent } = server(
+        storedRest("GET", { runBehaviour: "MANUAL" }),
+      );
+      const body = await update(mcp, {
+        rest: { ...REST_SPEC, path: "/v2/users" },
+      });
+
+      expect(body.updated).toBe(true);
+      expect(order).toEqual(["update"]);
+      expect(sent().executeOnLoad).toBe(false);
+    });
+
+    it("turns executeOnLoad off when manual comes with a rewrite to a GET", async () => {
+      const { mcp, order, sent } = server(storedRest("GET"));
+      const body = await update(mcp, {
+        runBehavior: "manual",
+        rest: { ...REST_SPEC, path: "/v2/users" },
+      });
+
+      expect(body.updated).toBe(true);
+      expect(order).toEqual(["set:MANUAL", "update"]);
+      expect(sent().executeOnLoad).toBe(false);
+    });
+
+    it("tells the agent the revision moved when the update fails after the manual pin", async () => {
+      const { mcp } = server(storedRest("GET"), { update: true });
+      const body = await update(mcp, {
+        runBehavior: "manual",
+        rest: { ...REST_SPEC, path: "/v2/users" },
+      });
+
+      expect(body.updated).toBe(false);
+      expect(body.code).toBe("update_failed_after_pin");
+      expect(String(body.error)).toContain("get_action");
+    });
+
+    it("records the run settings in the audit entry", async () => {
+      const { mcp } = server(storedRest("GET", { runBehaviour: "MANUAL" }));
+      const body = await update(mcp, {
+        runBehavior: "onPageLoad",
+        timeoutMs: 30000,
+      });
+      const change = await callTool(mcp, "get_change", {
+        applicationId: "app1",
+        changeId: body.changeId,
+      });
+
+      expect(JSON.stringify(change.body)).toContain(
+        '"runBehavior":"onPageLoad"',
+      );
+      expect(JSON.stringify(change.body)).toContain('"timeoutMs":30000');
+    });
+
+    it("writes a new timeout together with a new config", async () => {
+      const { current, mcp } = server(storedRest("GET", {}, 25000));
+      const body = await update(mcp, {
+        timeoutMs: 5000,
+        rest: { ...REST_SPEC, path: "/v2/users" },
+      });
+      const config = current().actionConfiguration as Record<string, unknown>;
+
+      expect(body.updated).toBe(true);
+      expect(config.timeoutInMillisecond).toBe(5000);
+      expect(mcpAuthoredRestConfig(config)).not.toBeUndefined();
+    });
+
+    it("refuses a timeout out of range and names the field", async () => {
+      const { mcp, updateAction } = server(storedRest("GET"));
+      const body = await update(mcp, { timeoutMs: 600000 });
+
+      expect(body.valid).toBe(false);
+      expect(JSON.stringify(body.errors)).toContain("timeoutMs");
+      expect(updateAction).not.toHaveBeenCalled();
     });
   });
 

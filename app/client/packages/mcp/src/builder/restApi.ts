@@ -459,11 +459,37 @@ export function mcpAuthoredRestConfig(
     : undefined;
 }
 
+// A patch that sets the timeout of a REST config. The marker digest covers the timeout. So when the MCP wrote the
+// config and nobody edited it since, the patch also carries a new marker. Without one, get_action would stop
+// returning the config. A config with no valid marker gets the timeout only.
+export function restTimeoutPatch(
+  actionConfiguration: unknown,
+  timeoutMs: number,
+): Record<string, unknown> {
+  if (mcpAuthoredRestConfig(actionConfiguration) === undefined) {
+    return { timeoutInMillisecond: timeoutMs };
+  }
+
+  const next: Record<string, unknown> = {
+    ...(actionConfiguration as Record<string, unknown>),
+    timeoutInMillisecond: timeoutMs,
+  };
+
+  return {
+    timeoutInMillisecond: timeoutMs,
+    formData: {
+      ...((next.formData ?? {}) as Record<string, unknown>),
+      [MCP_REST_MARKER_KEY]: `v1 sha256=${restConfigDigest(next)}`,
+    },
+  };
+}
+
 // Builds the REST ActionDTO accepted by POST /api/v1/actions. The datasource remains an embedded identifier; its
 // configuration, including the base URL and authentication, stays server-side in the stored datasource.
 export function buildRestActionDto(
   spec: RestApiSpec,
   compiled: CompiledRestApi,
+  timeoutMs?: number,
 ): Record<string, unknown> {
   const actionConfiguration: Record<string, unknown> = {
     path: compiled.path,
@@ -476,6 +502,8 @@ export function buildRestActionDto(
     bodyFormData: compiled.bodyFormData,
     formData: { apiContentType: compiled.apiContentType },
     pluginSpecifiedTemplates: [{ value: true }],
+    // The marker digest below covers the timeout, so it is set before the digest is taken.
+    ...(timeoutMs === undefined ? {} : { timeoutInMillisecond: timeoutMs }),
   };
 
   actionConfiguration.formData = {
