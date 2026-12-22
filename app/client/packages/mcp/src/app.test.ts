@@ -4143,6 +4143,49 @@ describe("M4 data layer — sub-flag gates the data tools", () => {
         expect(api.createAction).not.toHaveBeenCalled();
       });
 
+      it("creates a multipart upload, pinned to manual, and refuses a manual query read in one of its fields", async () => {
+        const fields = [
+          {
+            key: "file",
+            type: "file",
+            value: { widget: "CsvPicker", property: "files" },
+          },
+        ];
+        const created = restApi();
+        const body = await created.call({
+          method: "POST",
+          body: { type: "multipart", fields },
+        });
+
+        expect(body.created).toBe(true);
+        expect(body.pinnedManual).toBe(true);
+        expect(sentAction(created.api).actionConfiguration).toMatchObject({
+          bodyFormData: [
+            { key: "file", value: "{{ CsvPicker.files }}", type: "File" },
+          ],
+          headers: [{ key: "Content-Type", value: "multipart/form-data" }],
+          formData: { apiContentType: "multipart/form-data" },
+        });
+
+        const refused = restApi(other("MANUAL"));
+        const refusal = await refused.call({
+          method: "POST",
+          body: {
+            type: "multipart",
+            fields: [
+              ...fields,
+              {
+                key: "segment",
+                value: { expr: { query: "loadSegment", field: "id" } },
+              },
+            ],
+          },
+        });
+
+        expect(refusal.code).toBe("query_read_not_allowed");
+        expect(refused.api.createAction).not.toHaveBeenCalled();
+      });
+
       it("is refused when the JS objects cannot be read", async () => {
         const { api, call } = restApi({
           listActionCollections: jest.fn(async () => ({}) as never),

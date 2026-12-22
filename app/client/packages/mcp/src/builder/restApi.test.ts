@@ -825,3 +825,148 @@ describe("guards of computed values that a refactor could drop", () => {
     ).toThrow("size limit");
   });
 });
+
+describe("a multipart body", () => {
+  const upload = (fields: unknown[]) =>
+    parse({
+      ...base,
+      method: "POST",
+      path: "/v1/contacts/imports",
+      body: { type: "multipart", fields },
+    });
+
+  it("compiles each field with the type the editor stores", () => {
+    const compiled = compileRestApi(
+      upload([
+        {
+          key: "file",
+          type: "file",
+          value: { widget: "CsvPicker", property: "files" },
+        },
+        { key: "segment", type: "text", value: { store: "segmentId" } },
+        { key: "note", value: "from the MCP" },
+        {
+          key: "tags",
+          type: "array",
+          value: { expr: { array: ["a", "b"] } },
+        },
+        {
+          key: "options",
+          type: "json",
+          value: { expr: { object: { dedupe: true } } },
+        },
+      ]),
+    );
+
+    expect(compiled.apiContentType).toBe("multipart/form-data");
+    expect(compiled.body).toBe("");
+    expect(compiled.headers).toEqual([
+      { key: "Content-Type", value: "multipart/form-data" },
+    ]);
+    expect(compiled.bodyFormData).toEqual([
+      { key: "file", value: "{{ CsvPicker.files }}", type: "File" },
+      { key: "segment", value: "{{ appsmith.store.segmentId }}", type: "Text" },
+      { key: "note", value: "from the MCP", type: "Text" },
+      { key: "tags", value: '{{ ["a", "b"] }}', type: "Array" },
+      { key: "options", value: "{{ { dedupe: true } }}", type: "JSON" },
+    ]);
+  });
+
+  it("refuses a literal as the value of a file field", () => {
+    expect(
+      restApiSpecSchema.safeParse({
+        ...base,
+        method: "POST",
+        body: {
+          type: "multipart",
+          fields: [
+            { key: "file", type: "file", value: "data:text/csv;base64,YQ==" },
+          ],
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("refuses an unknown field type and a multipart body on a GET", () => {
+    expect(
+      restApiSpecSchema.safeParse({
+        ...base,
+        method: "POST",
+        body: {
+          type: "multipart",
+          fields: [{ key: "a", type: "binary", value: "x" }],
+        },
+      }).success,
+    ).toBe(false);
+    expect(() =>
+      compileRestApi(
+        parse({
+          ...base,
+          body: { type: "multipart", fields: [{ key: "a", value: "x" }] },
+        }),
+      ),
+    ).toThrow("GET requests cannot include a body");
+  });
+
+  it("lists the queries and names its fields read", () => {
+    const spec = upload([
+      {
+        key: "segment",
+        value: { expr: { query: "GetSegment", field: "id" } },
+      },
+      {
+        key: "file",
+        type: "file",
+        value: { widget: "CsvPicker", property: "files" },
+      },
+    ]);
+
+    expect(restApiQueryReads(spec)).toEqual(["GetSegment"]);
+    expect(restApiEntityReads(spec)).toContain("CsvPicker");
+  });
+
+  it("is shown by get_action, with its field types, and hidden after an edit", () => {
+    const spec = upload([
+      {
+        key: "file",
+        type: "file",
+        value: { widget: "CsvPicker", property: "files" },
+      },
+      { key: "note", value: "hello" },
+    ]);
+    const config = buildRestActionDto(spec, compileRestApi(spec), undefined, {
+      keepRequest: true,
+    }).actionConfiguration as Record<string, unknown>;
+
+    expect(mcpAuthoredRestConfig(config)?.bodyFormData).toEqual([
+      { key: "file", value: "{{ CsvPicker.files }}", type: "File" },
+      { key: "note", value: "hello", type: "Text" },
+    ]);
+    expect(mcpRestRequest(config)?.body).toEqual(spec.body);
+    expect(
+      mcpAuthoredRestConfig({
+        ...config,
+        bodyFormData: [
+          { key: "file", value: "{{ CsvPicker.files }}", type: "Text" },
+          { key: "note", value: "hello", type: "Text" },
+        ],
+      }),
+    ).toBeUndefined();
+  });
+
+  it("keeps the digest of a form body written before field types existed", () => {
+    const spec = parse({
+      ...base,
+      method: "POST",
+      body: { type: "form", fields: [{ key: "a", value: "b" }] },
+    });
+    const compiled = compileRestApi(spec);
+
+    expect(compiled.bodyFormData).toEqual([{ key: "a", value: "b" }]);
+    expect(
+      mcpAuthoredRestConfig(
+        buildRestActionDto(spec, compiled).actionConfiguration,
+      ),
+    ).toBeDefined();
+  });
+});

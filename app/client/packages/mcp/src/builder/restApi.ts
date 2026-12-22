@@ -105,6 +105,31 @@ const keyValueRef = z
   })
   .strict();
 
+// One field of a multipart body. `type` is how the server sends the field, as in the editor:
+// - text (default): the value as plain text;
+// - file: one file or a list of files, as the `files` of a file picker gives them (name, type, data). A file
+//   comes from a widget, the store or a computed value, never from a literal;
+// - array: one part for each item of a list;
+// - json: the value as a JSON part.
+const MULTIPART_TYPES = {
+  text: "Text",
+  file: "File",
+  array: "Array",
+  json: "JSON",
+} as const;
+
+const multipartField = z
+  .object({
+    key: z.string().min(1).max(64).regex(FIELD_KEY, "must be a safe key"),
+    type: z.enum(["text", "file", "array", "json"]).default("text"),
+    value: valueRef,
+  })
+  .strict()
+  .refine(
+    (field) => field.type !== "file" || !("literal" in field.value),
+    "a file field takes { widget, property } (for example the files of a file picker), { store } or { expr }, not a literal",
+  );
+
 // A single dynamic path segment: either a safe literal segment, or a validated widget-property reference (e.g. a
 // zip code from an input). Literal segments use the same conservative charset as the static path; a widget
 // reference compiles to `{{ Widget.property }}` and is checked by SAFE_BINDING. The agent never writes raw `{{ }}`.
@@ -182,6 +207,7 @@ const header = z
         value: z.enum([
           "application/json",
           "application/x-www-form-urlencoded",
+          "multipart/form-data",
         ]),
       })
       .strict(),
@@ -200,6 +226,12 @@ const body = z
       .object({
         type: z.literal("form"),
         fields: z.array(keyValueRef).min(1).max(50),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("multipart"),
+        fields: z.array(multipartField).min(1).max(50),
       })
       .strict(),
   ])
@@ -337,14 +369,7 @@ function emitParameterValue(
 function compileBody(
   body: RestBody | undefined,
   computed: ComputedBindings,
-): {
-  body: string;
-  bodyFormData: { key: string; value: string }[];
-  apiContentType:
-    | "none"
-    | "application/json"
-    | "application/x-www-form-urlencoded";
-} {
+): Pick<CompiledRestApi, "body" | "bodyFormData" | "apiContentType"> {
   if (!body) {
     return { body: "", bodyFormData: [], apiContentType: "none" };
   }
@@ -357,6 +382,18 @@ function compileBody(
         value: emitParameterValue(value, computed),
       })),
       apiContentType: "application/x-www-form-urlencoded",
+    };
+  }
+
+  if (body.type === "multipart") {
+    return {
+      body: "",
+      bodyFormData: body.fields.map(({ key, type, value }) => ({
+        key,
+        value: emitParameterValue(value, computed),
+        type: MULTIPART_TYPES[type],
+      })),
+      apiContentType: "multipart/form-data",
     };
   }
 
@@ -425,11 +462,13 @@ export interface CompiledRestApi {
   queryParameters: { key: string; value: string }[];
   headers: { key: "Accept" | "Content-Type"; value: string }[];
   body: string;
-  bodyFormData: { key: string; value: string }[];
+  // `type` is set on the fields of a multipart body only.
+  bodyFormData: { key: string; value: string; type?: string }[];
   apiContentType:
     | "none"
     | "application/json"
-    | "application/x-www-form-urlencoded";
+    | "application/x-www-form-urlencoded"
+    | "multipart/form-data";
 }
 
 // Emits the only dynamic syntax accepted by REST actions. Values supplied by callers are either serialized literals
@@ -474,7 +513,7 @@ function requestValues(spec: RestApiSpec): (ValueRef | PathSegmentRef)[] {
     ...(spec.pathParams ?? []),
     ...(spec.queryParameters ?? []).map(({ value }) => value),
     ...(spec.body?.type === "json" ? Object.values(spec.body.values) : []),
-    ...(spec.body?.type === "form"
+    ...(spec.body?.type === "form" || spec.body?.type === "multipart"
       ? spec.body.fields.map(({ value }) => value)
       : []),
   ];
@@ -522,7 +561,7 @@ export interface McpRestConfig {
   headers: { key: string; value: string }[];
   queryParameters: { key: string; value: string }[];
   body: string;
-  bodyFormData: { key: string; value: string }[];
+  bodyFormData: { key: string; value: string; type?: string }[];
   apiContentType: string;
 }
 
@@ -548,6 +587,26 @@ function propertiesOf(value: unknown): { key: string; value: string }[] {
     }));
 }
 
+// The fields of a body. A field of a multipart body also keeps its type, which changes how the field is sent. A
+// field with no type reads as before, so the marker of a form body written earlier stays valid.
+function typedPropertiesOf(
+  value: unknown,
+): { key: string; value: string; type?: string }[] {
+  if (!Array.isArray(value)) return [];
+
+  return value
+    .filter((entry) => entry !== null && typeof entry === "object")
+    .map((entry) => {
+      const type = textOf((entry as { type?: unknown }).type);
+
+      return {
+        key: textOf((entry as { key?: unknown }).key),
+        value: textOf((entry as { value?: unknown }).value),
+        ...(type === "" ? {} : { type }),
+      };
+    });
+}
+
 // The config as stored, reduced to the fields the compiler writes. The server may add fields to each key/value row
 // or leave out empty lists, so each row keeps only key and value, and a missing list or text reads as empty.
 function restConfigOf(actionConfiguration: unknown): McpRestConfig {
@@ -560,7 +619,7 @@ function restConfigOf(actionConfiguration: unknown): McpRestConfig {
     headers: propertiesOf(config.headers),
     queryParameters: propertiesOf(config.queryParameters),
     body: textOf(config.body),
-    bodyFormData: propertiesOf(config.bodyFormData),
+    bodyFormData: typedPropertiesOf(config.bodyFormData),
     apiContentType: textOf(formData.apiContentType),
   };
 }
