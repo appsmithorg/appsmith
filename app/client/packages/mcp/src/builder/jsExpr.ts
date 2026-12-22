@@ -815,6 +815,11 @@ export const stepSchema: z.ZodType<Step> = keyedUnion<Step>(
   stepMembers,
 );
 
+// The key that names each expression kind and each step kind. An edition that allows only part of the grammar
+// lists every kind as allowed or refused, and its tests read these to find a kind it has not listed.
+export const exprKinds = (): string[] => exprMembers().map(([key]) => key);
+export const stepKinds = (): string[] => stepMembers().map(([key]) => key);
+
 // --- Validation beyond the schema: arity, scoping, `item` placement, bounds ----------------------------------------
 
 export interface ExprContext {

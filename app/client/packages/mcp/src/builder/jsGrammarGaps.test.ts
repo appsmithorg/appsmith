@@ -4,9 +4,11 @@ import {
   compileStepsBlock,
   type Expr,
   type ExprContext,
+  exprKinds,
   exprSchema,
   REPEAT_MAX,
   type Step,
+  stepKinds,
   stepSchema,
   stepsProblem,
   validateExpr,
@@ -695,5 +697,18 @@ describe("returns: { errorStatus: true }", () => {
 
     expect(parsed.success).toBe(false);
     expect(JSON.stringify(parsed.error?.issues)).toContain("onError");
+  });
+});
+
+describe("the kinds of the grammar", () => {
+  it("lists one key for each expression kind and each step kind", () => {
+    expect(exprKinds()).toEqual(
+      expect.arrayContaining(["param", "fn", "op", "call", "errorStatus"]),
+    );
+    expect(stepKinds()).toEqual(
+      expect.arrayContaining(["let", "run", "repeat", "wait", "call"]),
+    );
+    expect(new Set(exprKinds()).size).toBe(exprKinds().length);
+    expect(new Set(stepKinds()).size).toBe(stepKinds().length);
   });
 });
