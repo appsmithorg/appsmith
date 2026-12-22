@@ -4289,6 +4289,51 @@ export function buildMcpServer(
   // Shared commit path for layout mutations (edit_page / patch_widgets). When governance is active it wraps the
   // write in a distributed lock + mandatory revision check + audit record (returning a changeId) and maps
   // governance failures to stable error codes; otherwise it performs the plain, already-revision-checked write.
+  // What changed an entity since a revision the caller holds, from the caller's own audit records.
+  // - The records after the one that started from that revision are listed in `changedSince`, oldest first.
+  // - With no such record, the change was made outside the caller's MCP changes, and the note says so.
+  // - With no governance store there is no audit, so nothing is added.
+  // A failed audit read adds nothing: the refusal itself must still be returned.
+  async function changesSinceRevision(
+    entityKey: string,
+    staleRevision: string,
+  ): Promise<{
+    note: string;
+    changedSince?: { operation: string; changeId: string }[];
+  }> {
+    if (!governance) return { note: "" };
+
+    try {
+      const records = (
+        await governance.listChanges(actorId, organizationId, 100)
+      )
+        .filter((change) => change.entityKey === entityKey)
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+      const start = records.findIndex(
+        (change) => change.revisionBefore === staleRevision,
+      );
+
+      if (start === -1) {
+        return {
+          note: " None of your MCP changes started from the revision you sent, so it was changed outside them (for example in the editor), or the revision is from another read.",
+          changedSince: [],
+        };
+      }
+
+      const changedSince = records.slice(start).map((change) => ({
+        operation: change.operation,
+        changeId: change.id,
+      }));
+
+      return {
+        note: ` Your MCP changes since that revision: ${changedSince.map((change) => change.operation).join(", ")}.`,
+        changedSince,
+      };
+    } catch {
+      return { note: "" };
+    }
+  }
+
   async function commitLayout(params: {
     applicationId: string;
     pageId: string;
@@ -4371,9 +4416,20 @@ export function buildMcpServer(
         dataEnabled,
       );
 
-      return { layout, diagnostics };
+      // The revision returned is the revision of the page as the server stored it. The server can change the page
+      // when it saves, and a revision of the page as sent would then be stale at once. A server answer with no
+      // page in it falls back to the page as sent.
+      const storedDsl = (layout as { dsl?: unknown } | null)?.dsl;
+      const revisionAfter = fingerprintDsl(
+        storedDsl !== null &&
+          typeof storedDsl === "object" &&
+          !Array.isArray(storedDsl)
+          ? (storedDsl as WidgetNode)
+          : params.newDsl,
+      );
+
+      return { layout, diagnostics, revisionAfter };
     };
-    const revisionAfter = fingerprintDsl(params.newDsl);
 
     // Every layout edit lands in the app's EDIT copy only — the deployed (viewer) app keeps serving the last
     // publish until someone re-deploys. Agents reliably forget the publish-last instruction and report "done"
@@ -4399,11 +4455,16 @@ export function buildMcpServer(
       params.revision !== undefined &&
       params.revision !== params.currentRevision
     ) {
+      const since = await changesSinceRevision(
+        pageEntityKey(params.applicationId, params.pageId),
+        params.revision,
+      );
+
       return result({
-        error:
-          "page revision is stale; re-read the page before retrying this mutation",
+        error: `page revision is stale; re-read the page before retrying this mutation.${since.note}`,
         code: "revision_conflict",
         revision: params.currentRevision,
+        ...(since.changedSince ? { changedSince: since.changedSince } : {}),
       });
     }
 
@@ -4442,7 +4503,7 @@ export function buildMcpServer(
         return governanceError(error) ?? compileError(error);
       }
 
-      const { diagnostics, layout } = written;
+      const { diagnostics, layout, revisionAfter } = written;
 
       return result({
         ...params.extra,
@@ -4493,9 +4554,11 @@ export function buildMcpServer(
             );
           }
 
+          const written = await write(serverLayoutRevision(live.layout));
+
           return {
-            value: await write(serverLayoutRevision(live.layout)),
-            revisionAfter,
+            value: written,
+            revisionAfter: written.revisionAfter,
             // A layout snapshot the rollback tools can re-apply. Never returned to the agent.
             rollback: {
               kind: "layout",
@@ -4516,7 +4579,7 @@ export function buildMcpServer(
         deployNote,
         diagnostics: value.diagnostics,
         layout: value.layout,
-        revision: revisionAfter,
+        revision: value.revisionAfter,
         changeId,
       });
     } catch (error) {
@@ -6676,9 +6739,47 @@ export function buildMcpServer(
       },
     );
 
+    // The layoutId and the page revision of a page that was just created. The revision is computed from the same
+    // read the page-editing tools use, so it is the revision they expect.
+    const newPageLayout = async (
+      applicationId: string,
+      pageId: string | undefined,
+    ): Promise<Record<string, unknown>> => {
+      const unread = {
+        layoutNote:
+          "the page was created, but its layout could not be read. Get the layoutId with read_pages",
+      };
+
+      if (pageId === undefined) return unread;
+
+      try {
+        const layoutId = layoutIdOf(await api.getPage(pageId));
+
+        if (layoutId === undefined) return unread;
+
+        try {
+          const context = await api.getApplicationContext(
+            applicationId,
+            pageId,
+            layoutId,
+          );
+          const dsl = (context.layout as { dsl?: WidgetNode } | undefined)?.dsl;
+
+          return {
+            layoutId,
+            ...(dsl ? { pageRevision: fingerprintDsl(dsl) } : {}),
+          };
+        } catch {
+          return { layoutId };
+        }
+      } catch {
+        return unread;
+      }
+    };
+
     registerTool(
       "create_page",
-      "Create a new blank page in an application. The caller cannot supply DSL, actions, or bindings — only a safe page name. Pass a page-list revision from the application's pages for optimistic concurrency. Returns the safe page list, new revision, and change id.",
+      "Create a new blank page in an application. The caller cannot supply DSL, actions, or bindings — only a safe page name. Pass a page-list revision from the application's pages for optimistic concurrency. Returns pageId, the page's layoutId and pageRevision (the revision the page-editing tools take, so the first edit needs no read), the safe page list, the new page-list revision as `revision`, and a change id. If the layout cannot be read, layoutNote says so and read_pages gives the layoutId.",
       {
         spec: z.record(z.unknown()),
         branch: gitBranchParamSchema.optional(),
@@ -6710,11 +6811,17 @@ export function buildMcpServer(
               const after = await api.getApplicationPages(
                 parsed.data.applicationId,
               );
+              const pageId = (created as { id?: string } | null)?.id;
 
               return {
                 value: {
-                  pageId: (created as { id?: string } | null)?.id,
+                  pageId,
+                  // What the next edit of the new page needs, read the way read_semantic_page reads it. The page
+                  // exists by now, so a failed read is reported and does not fail the create.
+                  ...(await newPageLayout(parsed.data.applicationId, pageId)),
                   pages: projectPages(after),
+                  // The page-list revision, for the next create_page, rename_page or set_page_visibility.
+                  revision: fingerprintPages(after),
                 },
                 revisionAfter: fingerprintPages(after),
                 rollback: {

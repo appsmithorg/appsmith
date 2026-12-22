@@ -5969,6 +5969,82 @@ describe("governance-wrapped layout mutations", () => {
     expect(store.changes).toHaveLength(0);
   });
 
+  describe("the page revision an edit returns", () => {
+    // A server that keeps the page, and adds a field of its own when it saves.
+    function statefulServer(store: McpGovernanceStore) {
+      let dsl: Record<string, unknown> = ROOT_DSL as never;
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplicationContext: jest.fn(async (applicationId: string) => ({
+          pages: [],
+          page: { applicationId },
+          layout: { dsl },
+        })),
+        updateLayout: jest.fn(
+          async (_app, _page, _layout, sent: Record<string, unknown>) => {
+            dsl = { ...sent, serverAdded: true };
+
+            return { id: "l1", dsl };
+          },
+        ),
+      };
+      const server = createMcpHttpServer(API_BASE_URL, () => api, {
+        governance: new McpGovernanceCoordinator(store, {
+          now: () => new Date("2026-07-12T00:00:00.000Z"),
+        }),
+      });
+
+      return { server, currentDsl: () => dsl };
+    }
+
+    it("is the revision of the page as the server stored it", async () => {
+      const store = new MemoryGovernanceStore();
+      const { currentDsl, server } = statefulServer(store);
+      const first = await editPage(server, {
+        ...baseArgs,
+        revision: fingerprintDsl(ROOT_DSL as never),
+      });
+
+      expect(first.revision).toBe(fingerprintDsl(currentDsl() as never));
+      expect(store.changes[0].revisionAfter).toBe(first.revision);
+
+      // So the next edit can use it with no read in between.
+      const second = await editPage(server, {
+        ...baseArgs,
+        revision: first.revision,
+      });
+
+      expect(typeof second.changeId).toBe("string");
+    });
+
+    it("names the MCP changes made since a stale revision", async () => {
+      const store = new MemoryGovernanceStore();
+      const { server } = statefulServer(store);
+      const stale = fingerprintDsl(ROOT_DSL as never);
+      const first = await editPage(server, { ...baseArgs, revision: stale });
+      const refused = await editPage(server, { ...baseArgs, revision: stale });
+
+      expect(refused.code).toBe("revision_conflict");
+      expect(refused.changedSince).toEqual([
+        { operation: "edit_page", changeId: first.changeId },
+      ]);
+      expect(store.changes).toHaveLength(1);
+    });
+
+    it("says so when no MCP change explains a stale revision", async () => {
+      const store = new MemoryGovernanceStore();
+      const { server } = statefulServer(store);
+      const refused = await editPage(server, {
+        ...baseArgs,
+        revision: "0".repeat(64),
+      });
+
+      expect(refused.code).toBe("revision_conflict");
+      expect(refused.changedSince).toEqual([]);
+      expect(refused.error).toContain("outside");
+    });
+  });
+
   const THEME = {
     config: { colorMode: "LIGHT" },
     stylesheet: { BUTTON_WIDGET: {} },
@@ -6838,6 +6914,98 @@ describe("governance-wrapped layout mutations", () => {
     ]) {
       expect(names).not.toContain(tool);
     }
+  });
+
+  describe("create_page returns what the next edit needs", () => {
+    const APP = "a".repeat(24);
+    const HOME = "b".repeat(24);
+    const NEW = "c".repeat(24);
+    const LAYOUT = "d".repeat(24);
+    const dsl = {
+      widgetName: "MainContainer",
+      type: "CANVAS_WIDGET",
+      children: [],
+    };
+
+    function server(getPage: AppsmithApi["getPage"]) {
+      const pages = [{ id: HOME, name: "Home", slug: "home", isDefault: true }];
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplicationPages: jest.fn(async () => ({
+          workspaceId: "ws1",
+          pages: pages.map((page) => ({ ...page })),
+        })),
+        createPage: jest.fn(async () => {
+          pages.push({
+            id: NEW,
+            name: "Import",
+            slug: "import",
+            isDefault: false,
+          });
+
+          return { id: NEW, name: "Import" };
+        }),
+        getPage,
+        getApplicationContext: jest.fn(async () => ({
+          layout: { id: LAYOUT, dsl },
+        })) as never,
+      };
+
+      return createMcpHttpServer(API_BASE_URL, () => api, {
+        governance: new McpGovernanceCoordinator(new MemoryGovernanceStore()),
+      });
+    }
+
+    const create = async (mcp: ReturnType<typeof createMcpHttpServer>) =>
+      callTool(mcp, "create_page", {
+        spec: {
+          applicationId: APP,
+          name: "Import",
+          revision: (await callTool(mcp, "read_pages", { applicationId: APP }))
+            .body.revision,
+        },
+      });
+
+    it("returns the layoutId, the page revision and the new page-list revision", async () => {
+      const mcp = server(
+        jest.fn(async () => ({ id: NEW, layouts: [{ id: LAYOUT, dsl }] })),
+      );
+      const created = await create(mcp);
+
+      expect(created.body.created).toBe(true);
+      expect(created.body.pageId).toBe(NEW);
+      expect(created.body.layoutId).toBe(LAYOUT);
+
+      // The page revision is the one read_semantic_page gives, so an edit can follow with no read in between.
+      const read = await callTool(mcp, "read_semantic_page", {
+        applicationId: APP,
+        pageId: NEW,
+        layoutId: LAYOUT,
+      });
+
+      expect(created.body.pageRevision).toBe(read.body.revision);
+      expect(created.body.pageRevision).toMatch(/^[a-f0-9]{64}$/);
+      // The page-list revision is the one the next create_page or rename_page takes.
+      expect(created.body.revision).toBe(
+        (await callTool(mcp, "read_pages", { applicationId: APP })).body
+          .revision,
+      );
+    });
+
+    it("still reports the page as created when its layout cannot be read", async () => {
+      const mcp = server(
+        jest.fn(async () => {
+          throw new Error("boom");
+        }),
+      );
+      const created = await create(mcp);
+
+      expect(created.body.created).toBe(true);
+      expect(created.body.pageId).toBe(NEW);
+      expect(created.body.layoutId).toBeUndefined();
+      expect(created.body.pageRevision).toBeUndefined();
+      expect(created.body.layoutNote).toContain("read_pages");
+    });
   });
 
   describe("APP-16324 F4: set_page_visibility", () => {
