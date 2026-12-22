@@ -48,7 +48,9 @@ data:
   {{- end }}
   {{- end }}
 
-  {{- if $value }}
+  {{- /* Numeric zero is a valid tracing sampling probability, so keep it for that key even though it is falsy. */ -}}
+  {{- $keepZeroTracingSample := and (eq "APPSMITH_OTEL_TRACING_SAMPLING_PROBABILITY" $key) (not (kindIs "invalid" $value)) (not (kindIs "bool" $value)) (eq (printf "%v" $value) "0") }}
+  {{- if or $value $keepZeroTracingSample }}
   {{ $key }}: {{ $value | quote }}
   {{- end }}
   {{- end }}

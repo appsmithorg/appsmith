@@ -1,0 +1,46 @@
+# Tests for the OpenTelemetry tracing sampling probability in applicationConfig.
+suite: tracing sampling probability
+templates:
+  - configMap.yaml
+tests:
+  - it: preserves a numeric zero sampling probability
+    set:
+      applicationConfig:
+        APPSMITH_OTEL_TRACING_SAMPLING_PROBABILITY: 0
+    asserts:
+      - equal:
+          path: data.APPSMITH_OTEL_TRACING_SAMPLING_PROBABILITY
+          value: "0"
+
+  - it: preserves a string zero sampling probability
+    set:
+      applicationConfig:
+        APPSMITH_OTEL_TRACING_SAMPLING_PROBABILITY: "0"
+    asserts:
+      - equal:
+          path: data.APPSMITH_OTEL_TRACING_SAMPLING_PROBABILITY
+          value: "0"
+
+  - it: preserves a nonzero sampling probability
+    set:
+      applicationConfig:
+        APPSMITH_OTEL_TRACING_SAMPLING_PROBABILITY: 0.25
+    asserts:
+      - equal:
+          path: data.APPSMITH_OTEL_TRACING_SAMPLING_PROBABILITY
+          value: "0.25"
+
+  - it: still omits other false and empty applicationConfig values
+    set:
+      applicationConfig:
+        APPSMITH_ENABLE_OTEL: false
+        APPSMITH_OTEL_HTTP_ENDPOINT: ""
+        APPSMITH_OTEL_TRACING_SAMPLING_PROBABILITY: 0
+    asserts:
+      - notExists:
+          path: data.APPSMITH_ENABLE_OTEL
+      - notExists:
+          path: data.APPSMITH_OTEL_HTTP_ENDPOINT
+      - equal:
+          path: data.APPSMITH_OTEL_TRACING_SAMPLING_PROBABILITY
+          value: "0"
