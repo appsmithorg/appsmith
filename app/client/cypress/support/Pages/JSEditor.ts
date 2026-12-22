@@ -153,8 +153,8 @@ export class JSEditor {
 
     // Close the settings and check that they closed.
     this.toolbar.toggleSettings();
-    cy.get("body").should(($body) => {
-      expect($body.find(this.formatOnSaveLocator)).to.have.length(0);
+    cy.document().should((doc) => {
+      expect(doc.querySelectorAll(this.formatOnSaveLocator)).to.have.length(0);
     });
   }
 
