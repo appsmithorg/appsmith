@@ -13,6 +13,8 @@ const PIXELS_PER_UNIT: Record<string, number> = {
   mm: 96 / 25.4,
   cm: 96 / 2.54,
   in: 96,
+  pc: 16,
+  q: 96 / 101.6,
 };
 
 interface Size {
@@ -24,10 +26,10 @@ type SvgRoot = Element & ElementCSSInlineStyle;
 
 const isPositive = (value: number) => Number.isFinite(value) && value > 0;
 
-/** Reads an absolute length (px, pt, mm, cm, in or no unit) as pixels. */
+/** Reads an absolute length (px, pt, mm, cm, in, pc, Q or no unit) as pixels. */
 const parseAbsoluteLength = (value: string | null): number | null => {
   const match =
-    /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(px|pt|mm|cm|in)?\s*$/i.exec(
+    /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(px|pt|mm|cm|in|pc|q)?\s*$/i.exec(
       value ?? "",
     );
 
@@ -62,10 +64,11 @@ const readSide = (root: SvgRoot, side: "width" | "height") =>
 
 /**
  * Size of the SVG by the CSS sizing rules: an absolute width and height when
- * both are valid, else the viewBox. Without a viewBox, a missing side is 300
- * wide or 150 high.
+ * both are valid, else the viewBox. Without a viewBox, a missing side comes
+ * from `measured`, the size the browser gives the SVG, else it is 300 wide or
+ * 150 high.
  */
-export const getSvgSize = (root: SvgRoot): Size => {
+export const getSvgSize = (root: SvgRoot, measured?: Size | null): Size => {
   const width = readSide(root, "width");
   const height = readSide(root, "height");
 
@@ -73,8 +76,8 @@ export const getSvgSize = (root: SvgRoot): Size => {
 
   return (
     parseViewBox(root.getAttribute("viewBox")) ?? {
-      width: width ?? DEFAULT_SIZE.width,
-      height: height ?? DEFAULT_SIZE.height,
+      width: width ?? (measured?.width || DEFAULT_SIZE.width),
+      height: height ?? (measured?.height || DEFAULT_SIZE.height),
     }
   );
 };
@@ -131,13 +134,54 @@ const parseSvg = (text: string): SvgRoot => {
   return root;
 };
 
+const toDataUrl = (root: SvgRoot) =>
+  `data:${SVG_MIME_TYPE};charset=utf-8,${encodeURIComponent(
+    new XMLSerializer().serializeToString(root),
+  )}`;
+
+const loadImage = async (url: string): Promise<HTMLImageElement> =>
+  new Promise((resolve, reject) => {
+    // crossOrigin is never set. The source is a data: URL, so the canvas stays
+    // clean even when the SVG holds a foreignObject.
+    const image = new Image();
+
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error("The SVG could not be drawn."));
+    image.src = url;
+  });
+
+/**
+ * Lets the browser size an SVG that has no viewBox and no absolute width or
+ * height, such as one in em. The browser reads the attributes only, so a size
+ * that CSS sets in relative units stays 300 x 150. Gives null when the size is
+ * already known or the browser cannot draw the file.
+ */
+const measureOpenSize = async (root: SvgRoot): Promise<Size | null> => {
+  if (
+    parseViewBox(root.getAttribute("viewBox")) ||
+    (readSide(root, "width") !== null && readSide(root, "height") !== null)
+  ) {
+    return null;
+  }
+
+  try {
+    const image = await loadImage(toDataUrl(root));
+
+    return { width: image.naturalWidth, height: image.naturalHeight };
+  } catch {
+    return null;
+  }
+};
+
 /**
  * Gives the root numeric width and height, so that every browser has a size to
  * draw with, and a viewBox when it has none, so the content scales. The parsed
  * tree is never inserted in the page.
  */
-const prepareSvg = (root: SvgRoot): { svg: string; size: Size } => {
-  const size = getSvgSize(root);
+const prepareSvg = async (
+  root: SvgRoot,
+): Promise<{ url: string; size: Size }> => {
+  const size = getSvgSize(root, await measureOpenSize(root));
   const start = fitToLongestSide(size, SIZE_STEPS[0]);
 
   if (!parseViewBox(root.getAttribute("viewBox"))) {
@@ -150,19 +194,8 @@ const prepareSvg = (root: SvgRoot): { svg: string; size: Size } => {
   root.style.setProperty("width", `${start.width}px`, "important");
   root.style.setProperty("height", `${start.height}px`, "important");
 
-  return { svg: new XMLSerializer().serializeToString(root), size };
+  return { url: toDataUrl(root), size };
 };
-
-const loadImage = async (url: string): Promise<HTMLImageElement> =>
-  new Promise((resolve, reject) => {
-    // crossOrigin is never set. The source is a data: URL, so the canvas stays
-    // clean even when the SVG holds a foreignObject.
-    const image = new Image();
-
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error("The SVG could not be drawn."));
-    image.src = url;
-  });
 
 const drawToPng = async (
   image: HTMLImageElement,
@@ -207,8 +240,7 @@ export const convertSvgLogoToPng = async (
 ): Promise<File> => {
   if (file.type !== SVG_MIME_TYPE) return file;
 
-  const { size, svg } = prepareSvg(parseSvg(await readText(file)));
-  const url = `data:${SVG_MIME_TYPE};charset=utf-8,${encodeURIComponent(svg)}`;
+  const root = parseSvg(await readText(file));
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   try {
@@ -219,6 +251,7 @@ export const convertSvgLogoToPng = async (
       );
     });
     const convert = async () => {
+      const { size, url } = await prepareSvg(root);
       const image = await loadImage(url);
 
       return encodeWithinLimit(

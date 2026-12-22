@@ -74,6 +74,39 @@ describe(
           });
       });
 
+      // an SVG sized in em, without a viewBox: the drawing fills the PNG
+      cy.get(AdminsSettings.AdmingSettingsLogoInput).selectFile(
+        {
+          contents: Cypress.Buffer.from(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="2em" height="2em"><rect width="32" height="32" fill="#0000ff"/></svg>',
+          ),
+          fileName: "em-logo.svg",
+          mimeType: "image/svg+xml",
+        },
+        { force: true },
+      );
+      cy.get(AdminsSettings.AdmingSettingsLogoInputImage).should(($image) => {
+        const image = $image[0] as HTMLImageElement;
+
+        expect(image.src).to.match(/^data:image\/png/);
+        expect([image.naturalWidth, image.naturalHeight]).to.deep.equal([
+          1024, 1024,
+        ]);
+
+        const canvas = document.createElement("canvas");
+
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+
+        const context = canvas.getContext("2d") as CanvasRenderingContext2D;
+
+        context.drawImage(image, 0, 0);
+        expect([...context.getImageData(1000, 1000, 1, 1).data]).to.deep.equal([
+          0, 0, 255, 255,
+        ]);
+      });
+      agHelper.AssertElementAbsence(locators._toastMsg);
+
       // branding favicon png
       cy.get(AdminsSettings.AdmingSettingsFaviconInput).selectFile(
         "cypress/fixtures/branding_sample.png",

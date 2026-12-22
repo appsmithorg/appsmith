@@ -58,6 +58,8 @@ describe("getSvgSize", () => {
     ["25.4mm", 96],
     ["2.54cm", 96],
     ["1in", 96],
+    ["6pc", 96],
+    ["101.6Q", 96],
   ])("converts the absolute length %s to %s px", (value, px) => {
     const size = getSvgSize(rootOf(`width="${value}" height="${value}"`));
 
@@ -117,6 +119,34 @@ describe("getSvgSize", () => {
     expect(getSvgSize(rootOf(`viewBox="0 0 100 100" ${attributes}`))).toEqual(
       size,
     );
+  });
+
+  it.each([
+    [
+      "uses the measured size for relative units",
+      'width="2em" height="3em"',
+      { width: 32, height: 48 },
+    ],
+    [
+      "keeps an absolute side and measures the other",
+      'width="2em" height="20.5"',
+      { width: 32, height: 20.5 },
+    ],
+    [
+      "prefers the viewBox over the measured size",
+      'width="2em" height="3em" viewBox="0 0 200 50"',
+      { width: 200, height: 50 },
+    ],
+  ])("%s", (_label, attributes, size) => {
+    expect(getSvgSize(rootOf(attributes), { width: 32, height: 48 })).toEqual(
+      size,
+    );
+  });
+
+  it("uses 300 x 150 for a side measured as zero", () => {
+    expect(
+      getSvgSize(rootOf('width="2em" height="2em"'), { width: 0, height: 0 }),
+    ).toEqual({ width: 300, height: 150 });
   });
 
   it("uses width and height when the viewBox is invalid", () => {
@@ -182,6 +212,7 @@ describe("convertSvgLogoToPng", () => {
   let pngBytes: (side: number) => number | null;
   let toBlobThrows: boolean;
   let loadedSvg: string[];
+  let naturalSize: { width: number; height: number };
 
   beforeEach(() => {
     images = [];
@@ -190,6 +221,7 @@ describe("convertSvgLogoToPng", () => {
     imageBehaviour = "load";
     toBlobThrows = false;
     pngBytes = () => 100;
+    naturalSize = { width: 300, height: 150 };
     URL.createObjectURL = jest.fn(() => "blob:unused");
 
     class FakeImage {
@@ -200,6 +232,12 @@ describe("convertSvgLogoToPng", () => {
       onload: (() => void) | null = null;
       onerror: (() => void) | null = null;
       crossOrigin: string | null = null;
+      get naturalWidth() {
+        return naturalSize.width;
+      }
+      get naturalHeight() {
+        return naturalSize.height;
+      }
       constructor() {
         images.push(this);
       }
@@ -302,7 +340,20 @@ describe("convertSvgLogoToPng", () => {
     await convertSvgLogoToPng(svgFile(body), 250);
 
     expect(drawn).toEqual([{ width: 1024, height: 256 }]);
-    expect(loadedSvg[0]).toMatch(/viewBox="0 0 600 150"/);
+    expect(loadedSvg[loadedSvg.length - 1]).toMatch(/viewBox="0 0 600 150"/);
+  });
+
+  it("measures the unchanged SVG when relative units and no viewBox leave the size open", async () => {
+    naturalSize = { width: 32, height: 32 };
+    const body = `<svg xmlns="${SVG_NS}" width="2em" height="2em"><rect width="32" height="32"/></svg>`;
+
+    await convertSvgLogoToPng(svgFile(body), 250);
+
+    expect(loadedSvg).toHaveLength(2);
+    expect(loadedSvg[0]).toMatch(/width="2em"/);
+    expect(loadedSvg[0]).not.toMatch(/viewBox/);
+    expect(loadedSvg[1]).toMatch(/viewBox="0 0 32 32"/);
+    expect(drawn).toEqual([{ width: 1024, height: 1024 }]);
   });
 
   it("gives the drawn SVG numeric width, height and a viewBox", async () => {
@@ -388,24 +439,34 @@ describe("convertSvgLogoToPng", () => {
     );
   });
 
-  it("rejects after 10 seconds without a result", async () => {
-    // FileReader needs the real setImmediate, so only the timers are faked.
-    jest.useFakeTimers({
-      doNotFake: ["setImmediate", "nextTick", "queueMicrotask"],
-    });
-    imageBehaviour = "hang";
+  it.each([
+    ["draw", 'viewBox="0 0 200 50"'],
+    ["measure", 'width="2em" height="2em"'],
+  ])(
+    "rejects when the browser takes over 10 seconds to %s the SVG",
+    async (_label, attributes) => {
+      // FileReader needs the real setImmediate, so only the timers are faked.
+      jest.useFakeTimers({
+        doNotFake: ["setImmediate", "nextTick", "queueMicrotask"],
+      });
+      imageBehaviour = "hang";
 
-    const promise = convertSvgLogoToPng(svgFile(), 250);
-    const assertion = expect(promise).rejects.toThrow(
-      "The SVG took too long to draw.",
-    );
+      const promise = convertSvgLogoToPng(
+        svgFile(`<svg xmlns="${SVG_NS}" ${attributes}/>`),
+        250,
+      );
+      const assertion = expect(promise).rejects.toThrow(
+        "The SVG took too long to draw.",
+      );
 
-    // the 10 s timer starts once the file is read and the image is requested
-    while (images.length === 0) {
-      await new Promise((resolve) => nodeSetImmediate(resolve));
-    }
+      // the 10 s timer starts once the file is read and the image is requested
+      while (images.length === 0) {
+        await new Promise((resolve) => nodeSetImmediate(resolve));
+      }
 
-    await jest.advanceTimersByTimeAsync(10_000);
-    await assertion;
-  });
+      await jest.advanceTimersByTimeAsync(10_000);
+      await assertion;
+      expect(images).toHaveLength(1);
+    },
+  );
 });
