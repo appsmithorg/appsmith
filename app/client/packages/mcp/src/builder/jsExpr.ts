@@ -130,6 +130,58 @@ const bindingIdentifier = z
 // Dot-separated identifiers with prototype / method segments refused (shared with events.ts and editPatch.ts).
 const propertyPath = entityPropertyPath;
 
+type KeyedMember = readonly [key: string, schema: z.ZodTypeAny];
+
+// A union whose member is picked by a key of the value, so each value is parsed once.
+// - An object is parsed by the first member whose key the object has. An object with none of the keys is refused.
+// - Any other value is parsed by `other`, or refused when there is none.
+// The issues of the member that was picked are reported with their paths.
+function keyedUnion<T>(
+  kind: string,
+  members: () => readonly KeyedMember[],
+  other?: z.ZodTypeAny,
+): z.ZodType<T> {
+  let built: readonly KeyedMember[] | undefined;
+
+  return z.unknown().transform((value, context) => {
+    built ??= members();
+
+    let schema = other;
+
+    if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+      schema = built.find(([key]) => Object.hasOwn(value, key))?.[1];
+
+      if (schema === undefined) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `not a known ${kind}: expected an object with one of the keys ${built.map(([key]) => key).join(", ")}`,
+        });
+
+        return z.NEVER;
+      }
+    }
+
+    if (schema === undefined) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `not a known ${kind}: expected an object`,
+      });
+
+      return z.NEVER;
+    }
+
+    const parsed = schema.safeParse(value);
+
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) context.addIssue(issue);
+
+      return z.NEVER;
+    }
+
+    return parsed.data as T;
+  }) as unknown as z.ZodType<T>;
+}
+
 export const literalSchema = z.union([
   z
     .string()
@@ -523,13 +575,19 @@ const groupAggregateArg = z.union([
   z.object({ avg: z.string().max(128) }).strict(),
 ]);
 
-export const exprSchema: z.ZodType<Expr> = z.lazy(() =>
-  z.union([
-    literalSchema,
-    z.object({ param: localName }).strict(),
-    z.object({ var: localName }).strict(),
-    z.object({ item: z.literal(true) }).strict(),
+// One schema per expression kind, by the key that names the kind. A value is parsed by one schema only: the one
+// its key picks. A plain union would try every member on every node, and the members that share a key (`args` in
+// op, fn and call) would each parse the nested nodes again, so the time doubled or more with each level of nesting.
+const exprMembers = (): readonly KeyedMember[] => [
+  ["param", z.object({ param: localName }).strict()],
+  ["var", z.object({ var: localName }).strict()],
+  ["item", z.object({ item: z.literal(true) }).strict()],
+  [
+    "widget",
     z.object({ widget: bindingIdentifier, property: propertyPath }).strict(),
+  ],
+  [
+    "table",
     z
       .object({
         table: bindingIdentifier,
@@ -537,23 +595,38 @@ export const exprSchema: z.ZodType<Expr> = z.lazy(() =>
         row: z.literal("triggered").optional(),
       })
       .strict(),
+  ],
+  [
+    "query",
     z
       .object({ query: bindingIdentifier, field: propertyPath.optional() })
       .strict(),
-    z.object({ constant: memberName }).strict(),
-    z.object({ store: storeKeySchema }).strict(),
-    z.object({ user: z.enum(USER_FIELDS) }).strict(),
-    z.object({ errorStatus: z.literal(true) }).strict(),
+  ],
+  ["constant", z.object({ constant: memberName }).strict()],
+  ["store", z.object({ store: storeKeySchema }).strict()],
+  ["user", z.object({ user: z.enum(USER_FIELDS) }).strict()],
+  ["errorStatus", z.object({ errorStatus: z.literal(true) }).strict()],
+  [
+    "op",
     z
       .object({ op: z.enum(OPS), args: z.array(exprSchema).min(1).max(8) })
       .strict(),
+  ],
+  [
+    "fn",
     z
       .object({
         fn: z.enum(FN_NAMES),
         args: z.array(z.union([exprSchema, sepArg, groupAggregateArg])).max(8),
       })
       .strict(),
+  ],
+  [
+    "if",
     z.object({ if: exprSchema, then: exprSchema, else: exprSchema }).strict(),
+  ],
+  [
+    "object",
     z
       .object({
         object: z
@@ -561,20 +634,31 @@ export const exprSchema: z.ZodType<Expr> = z.lazy(() =>
           .refine((o) => Object.keys(o).length <= 40, "at most 40 keys"),
       })
       .strict(),
-    z.object({ array: z.array(exprSchema).max(50) }).strict(),
+  ],
+  ["array", z.object({ array: z.array(exprSchema).max(50) }).strict()],
+  [
+    "call",
     z
       .object({
         call: callTarget,
         args: z.array(exprSchema).max(CALL_MAX_ARGS).optional(),
       })
       .strict(),
-  ]),
+  ],
+];
+
+export const exprSchema: z.ZodType<Expr> = keyedUnion<Expr>(
+  "expression",
+  exprMembers,
+  literalSchema,
 );
 
 // --- Statements -------------------------------------------------------------------------------------------------
 
 export const STEPS_MAX = 40;
-// The most passes of one `repeat` loop. A repeat cannot sit inside another repeat, so this is the cap of a function.
+// The most passes of one `repeat` loop. A repeat cannot sit inside another repeat or a forEach, and cannot call
+// another function, so one repeat never starts a second loop. A function that holds a repeat can still be called
+// once for each item of a forEach in another function.
 export const REPEAT_MAX = 1000;
 // The longest single `wait`, in milliseconds.
 export const WAIT_MAX_MS = 10_000;
@@ -621,10 +705,11 @@ const safeMessage = z
   .max(300)
   .refine((v) => !RAW_EXPRESSION.test(v), "must not contain template syntax");
 
-export const stepSchema: z.ZodType<Step> = z.lazy(() =>
-  z.union([
-    z.object({ let: localName, value: exprSchema }).strict(),
-    z.object({ set: localName, value: exprSchema }).strict(),
+const stepMembers = (): readonly KeyedMember[] => [
+  ["let", z.object({ let: localName, value: exprSchema }).strict()],
+  ["set", z.object({ set: localName, value: exprSchema }).strict()],
+  [
+    "run",
     z
       .object({
         run: bindingIdentifier,
@@ -636,6 +721,9 @@ export const stepSchema: z.ZodType<Step> = z.lazy(() =>
         onError: z.array(stepSchema).min(1).max(STEPS_MAX).optional(),
       })
       .strict(),
+  ],
+  [
+    "if",
     z
       .object({
         if: exprSchema,
@@ -643,6 +731,9 @@ export const stepSchema: z.ZodType<Step> = z.lazy(() =>
         else: z.array(stepSchema).min(1).max(STEPS_MAX).optional(),
       })
       .strict(),
+  ],
+  [
+    "forEach",
     z
       .object({
         forEach: exprSchema,
@@ -650,6 +741,9 @@ export const stepSchema: z.ZodType<Step> = z.lazy(() =>
         do: z.array(stepSchema).min(1).max(STEPS_MAX),
       })
       .strict(),
+  ],
+  [
+    "repeat",
     z
       .object({
         repeat: z.number().int().min(1).max(REPEAT_MAX),
@@ -657,9 +751,15 @@ export const stepSchema: z.ZodType<Step> = z.lazy(() =>
         do: z.array(stepSchema).min(1).max(STEPS_MAX),
       })
       .strict(),
+  ],
+  [
+    "wait",
     z.object({ wait: z.number().int().min(1).max(WAIT_MAX_MS) }).strict(),
-    z.object({ throw: safeMessage }).strict(),
-    z.object({ return: exprSchema }).strict(),
+  ],
+  ["throw", z.object({ throw: safeMessage }).strict()],
+  ["return", z.object({ return: exprSchema }).strict()],
+  [
+    "showAlert",
     z
       .object({
         // A literal message, or an expression rendered through String(...) at run time (the corpus shows a
@@ -672,11 +772,17 @@ export const stepSchema: z.ZodType<Step> = z.lazy(() =>
         style: z.enum(["info", "success", "warning", "error"]).optional(),
       })
       .strict(),
-    z.object({ log: exprSchema }).strict(),
+  ],
+  ["log", z.object({ log: exprSchema }).strict()],
+  [
+    "storeValue",
     z.object({ storeValue: storeKeySchema, value: exprSchema }).strict(),
-    z.object({ resetWidget: bindingIdentifier }).strict(),
-    z.object({ showModal: bindingIdentifier }).strict(),
-    z.object({ closeModal: bindingIdentifier }).strict(),
+  ],
+  ["resetWidget", z.object({ resetWidget: bindingIdentifier }).strict()],
+  ["showModal", z.object({ showModal: bindingIdentifier }).strict()],
+  ["closeModal", z.object({ closeModal: bindingIdentifier }).strict()],
+  [
+    "navigate",
     z
       .object({
         navigate: pageNameSchema,
@@ -690,6 +796,9 @@ export const stepSchema: z.ZodType<Step> = z.lazy(() =>
           .optional(),
       })
       .strict(),
+  ],
+  [
+    "call",
     z
       .object({
         call: callTarget,
@@ -697,7 +806,13 @@ export const stepSchema: z.ZodType<Step> = z.lazy(() =>
         into: localName.optional(),
       })
       .strict(),
-  ]),
+  ],
+];
+
+// Parsed by the key that names the step, for the same reason as exprSchema.
+export const stepSchema: z.ZodType<Step> = keyedUnion<Step>(
+  "step",
+  stepMembers,
 );
 
 // --- Validation beyond the schema: arity, scoping, `item` placement, bounds ----------------------------------------
@@ -714,8 +829,10 @@ export interface ExprContext {
   allowItem: boolean;
   // Set inside the onError steps of a run: { errorStatus } is valid there.
   inOnError?: boolean;
-  // Set inside the steps of a repeat: another repeat is refused there.
+  // Set inside the steps of a repeat: another repeat and a call are refused there.
   inRepeat?: boolean;
+  // Set inside the steps of a forEach: a repeat is refused there.
+  inForEach?: boolean;
 }
 
 function isLiteral(expr: Expr): expr is Literal {
@@ -793,6 +910,11 @@ export function exprProblem(
     // The emitted call is awaited, and per-item callbacks are synchronous arrows.
     if (ctx.allowItem) {
       return "call is not allowed inside map / filter / some / every / find";
+    }
+
+    // A called function can hold a repeat of its own, so the passes would multiply.
+    if (ctx.inRepeat) {
+      return "call is not allowed inside a repeat. Run the queries in the repeat, and call other functions before or after it";
     }
 
     if (typeof expr.call === "string" && !ctx.functions.has(expr.call)) {
@@ -1217,7 +1339,7 @@ function stepProblem(
       prefixed(validateExpr(step.forEach, local)) ??
       stepsProblem(
         step.do,
-        { ...local, vars: inner },
+        { ...local, vars: inner, inForEach: true },
         depth + 1,
         counter,
         undefined,
@@ -1229,6 +1351,11 @@ function stepProblem(
   if ("repeat" in step) {
     if (local.inRepeat) {
       return `${at}: a repeat cannot be inside another repeat`;
+    }
+
+    // A forEach runs once for each item of a list of any length, so a repeat in it has no fixed cap.
+    if (local.inForEach) {
+      return `${at}: a repeat cannot be inside a forEach`;
     }
 
     return (

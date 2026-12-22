@@ -880,7 +880,7 @@ export function renderJsObjectsGuide(): string {
     '| run | `{ "run": "QueryName", "with": { "key": expr }, "into": "result" }` | `await QueryName.run({ key })`; `with` values become `this.params.key` inside the query; `into` declares a local holding the result. Both optional |',
     '| if | `{ "if": expr, "then": [steps], "else": [steps] }` | branch; `else` optional |',
     '| forEach | `{ "forEach": expr, "as": "item", "do": [steps] }` | loop over an array, one local per element |',
-    `| repeat | \`{ "repeat": 100, "while": expr, "do": [steps] }\` | a bounded loop: run the steps up to \`repeat\` times (1 to ${REPEAT_MAX}), and stop early when \`while\` is false at the start of a pass. \`while\` is optional. A repeat cannot be inside another repeat. Use it to load a list page by page: keep a \`more\` local, and set it from the response at the end of each pass |`,
+    `| repeat | \`{ "repeat": 100, "while": expr, "do": [steps] }\` | a bounded loop: run the steps up to \`repeat\` times (1 to ${REPEAT_MAX}), and stop early when \`while\` is false at the start of a pass. \`while\` is optional. A repeat cannot be inside another repeat or inside a forEach, and its steps cannot \`call\` another function: run the queries in the loop, and call functions before or after it. Use it to load a list page by page: keep a \`more\` local, and set it from the response at the end of each pass |`,
     `| wait | \`{ "wait": 1500 }\` | pause for that many milliseconds (1 to ${WAIT_MAX_MS}), for example between two requests to a rate-limited API |`,
     '| throw | `{ "throw": "message" }` | stop with `Error(message)`; the message is a literal |',
     '| return | `{ "return": expr }` | return a value |',

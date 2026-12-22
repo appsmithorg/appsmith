@@ -290,6 +290,67 @@ describe("a bounded loop: { repeat, while, do }", () => {
     ).toContain("inside another repeat");
   });
 
+  it("refuses a call inside a loop, as a step and as a value", () => {
+    const withFn = ctx({ functions: new Set(["other"]) });
+
+    expect(
+      stepsProblem(steps([{ repeat: 2, do: [{ call: "other" }] }]), withFn),
+    ).toContain("call is not allowed inside a repeat");
+    expect(
+      stepsProblem(
+        steps([{ repeat: 2, do: [{ log: { call: "other" } }] }]),
+        withFn,
+      ),
+    ).toContain("call is not allowed inside a repeat");
+    expect(
+      stepsProblem(
+        steps([
+          {
+            repeat: 2,
+            do: [
+              { if: true, then: [{ call: { object: "A", function: "f" } }] },
+            ],
+          },
+        ]),
+        withFn,
+      ),
+    ).toContain("call is not allowed inside a repeat");
+    // A call before or after the loop is fine.
+    expect(
+      stepsProblem(
+        steps([{ call: "other" }, { repeat: 2, do: [{ log: "x" }] }]),
+        withFn,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("refuses a loop inside a forEach, at any depth", () => {
+    expect(
+      stepsProblem(
+        steps([
+          {
+            forEach: { array: [1, 2] },
+            as: "row",
+            do: [{ if: true, then: [{ repeat: 2, do: [{ log: "x" }] }] }],
+          },
+        ]),
+        ctx(),
+      ),
+    ).toContain("a repeat cannot be inside a forEach");
+    // A forEach inside a loop stays allowed.
+    expect(
+      stepsProblem(
+        steps([
+          {
+            repeat: 2,
+            do: [{ forEach: { array: [1] }, as: "row", do: [{ log: "x" }] }],
+          },
+        ]),
+        ctx(),
+      ),
+    ).toBeUndefined();
+  });
+
   it("checks the scope of the condition and the body", () => {
     expect(
       stepsProblem(
@@ -563,5 +624,76 @@ describe("the call-depth guard and the editor's linter", () => {
     Utils.count = async () => object.send();
     await expect(object.send()).rejects.toThrow("call depth exceeded 32");
     expect(object.mcpCallDepth).toBe(0);
+  });
+});
+
+describe("parsing time does not grow with nesting", () => {
+  // Each level used to be parsed by several union members, so 14 levels took about 15 seconds.
+  it("refuses a deep chain of fn nodes at once", () => {
+    let deep: unknown = "x";
+
+    for (let i = 0; i < 40; i += 1) deep = { fn: "trim", args: [deep] };
+
+    const started = Date.now();
+    const parsed = exprSchema.safeParse(deep);
+
+    expect(Date.now() - started).toBeLessThan(1000);
+    // The value has the right shape. Its depth is refused by the check after the parse.
+    expect(parsed.success).toBe(true);
+    expect(validateExpr(parsed.data as Expr, ctx())).toContain("nests deeper");
+  });
+
+  it("parses a deep chain of steps at once", () => {
+    let deep: unknown[] = [{ log: "x" }];
+
+    for (let i = 0; i < 40; i += 1) deep = [{ if: true, then: deep }];
+
+    const started = Date.now();
+    const parsed = stepSchema.array().safeParse(deep);
+
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(parsed.success).toBe(true);
+    expect(stepsProblem(parsed.data as Step[], ctx())).toBeDefined();
+  });
+
+  it("names the keys when a value is no known expression or step", () => {
+    const expression = exprSchema.safeParse({ nope: 1 });
+    const step = stepSchema.safeParse({ nope: 1 });
+
+    expect(JSON.stringify(expression.error?.issues)).toContain(
+      "not a known expression",
+    );
+    expect(JSON.stringify(step.error?.issues)).toContain("not a known step");
+    expect(exprSchema.safeParse([1]).success).toBe(false);
+  });
+
+  it("reports a problem deep in a value with its path", () => {
+    const parsed = exprSchema.safeParse({
+      op: "add",
+      args: [
+        1,
+        { fn: "trim", args: [{ widget: "bad name", property: "text" }] },
+      ],
+    });
+
+    expect(parsed.success).toBe(false);
+    expect(parsed.error?.issues[0].path).toEqual([
+      "args",
+      1,
+      "args",
+      0,
+      "widget",
+    ]);
+  });
+});
+
+describe("returns: { errorStatus: true }", () => {
+  it("is refused outside onError, and is not written as a plain record", () => {
+    const parsed = jsObjectDefinitionSchema.safeParse({
+      functions: [{ name: "f", returns: { errorStatus: true } }],
+    });
+
+    expect(parsed.success).toBe(false);
+    expect(JSON.stringify(parsed.error?.issues)).toContain("onError");
   });
 });

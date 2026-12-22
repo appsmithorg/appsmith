@@ -10,6 +10,7 @@ import {
 import type { Expr } from "./jsExpr.js";
 import {
   expectedShapes,
+  PROTOTYPE_PROPERTY_NAMES,
   RAW_EXPRESSION,
   storedId,
   storeKeySchema,
@@ -82,7 +83,12 @@ const paramRef = z
       .string()
       .min(1)
       .max(64)
-      .regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "must be a plain identifier"),
+      .regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "must be a plain identifier")
+      // The same rule as a member name of a JS object: no name of Object.prototype.
+      .refine(
+        (name) => !PROTOTYPE_PROPERTY_NAMES.has(name) && name !== "prototype",
+        "must not be a built-in property name",
+      ),
   })
   .strict();
 
@@ -140,8 +146,15 @@ const multipartField = z
   })
   .strict()
   .refine(
-    (field) => field.type !== "file" || !("literal" in field.value),
-    "a file field takes { widget, property } (for example the files of a file picker), { store } or { expr }, not a literal",
+    (field) =>
+      field.type !== "file" ||
+      !(
+        "literal" in field.value ||
+        // A fixed value written as an expression is still fixed text.
+        ("expr" in field.value &&
+          (field.value.expr === null || typeof field.value.expr !== "object"))
+      ),
+    "a file field takes { widget, property } (for example the files of a file picker), { store } or a computed { expr }, not fixed text",
   );
 
 // A single dynamic path segment: either a safe literal segment, or a validated widget-property reference (e.g. a

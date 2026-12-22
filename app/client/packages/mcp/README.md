@@ -10,6 +10,37 @@ mutating/destructive operations go through a prepare/confirm handshake.
 
 ## Release notes
 
+### Building and checking an app with no browser (APP-16911)
+
+Gaps found while an agent built a data app through MCP alone. The vocabulary stays closed: an agent still writes
+no raw JavaScript and no `{{ }}` binding.
+
+- **New apps** use evaluation version 2, as apps made in the editor do.
+- **REST requests** (`create_rest_api`, `update_action`):
+  - a `Content-Type` header from a fixed list, and a multipart body
+    (`{ type: "multipart", fields: [{ key, type, value }] }`, with `type` text, file, array or json);
+  - computed values: `{ expr }` (the JS object expression grammar), `{ store }` and `{ param }`. `{ param }`
+    reads what a JS object function passes with `{ run, with }`;
+  - a value can be written short: plain text, a number or a boolean is `{ literal }`;
+  - `runBehavior` and `timeoutMs`;
+  - `get_action` returns `request`, the request in the form the tools take.
+- **JS objects** (`create_js_object`, `update_js_object`):
+  - steps `repeat` (a bounded loop, at most 1000 passes) and `wait` (at most 10 seconds). A `repeat` cannot sit
+    in another `repeat` or in a `forEach`, and its steps cannot `call` another function;
+  - `{ errorStatus: true }` inside `onError` gives the HTTP status of the failed query;
+  - functions `concatArrays`, `flatten`, `contains`, `isEmail`, `parseCsv`, `replaceTokens`;
+  - constants can be nested JSON;
+  - `read_js_object` takes `collectionId` or `name`, and `include` (`signatures`, `definition`, `source`);
+  - `update_js_object` takes `functionEdits: { set, remove }` to change single functions.
+- **Pages**: `create_page` returns `layoutId` and `pageRevision`. A page edit returns the revision of the page as
+  the server stored it. A `revision_conflict` lists `changedSince`, the caller's own MCP changes since the
+  revision that was sent.
+- **Checking**: `get_page_errors` checks one page with no browser (see its description for what it finds and
+  what it cannot). `create_js_object`, `update_js_object` and `update_action` add `pageErrors` to their answer.
+- **Approvals**: a prepared confirmation lives 15 minutes (`APPSMITH_MCP_CONFIRMATION_TTL_MS`), and
+  `list_pending_approvals` lists the ones that still wait.
+- **Validation errors** name the closest valid option ("did you mean") and the reason each allowed shape failed.
+
 ### Authoring gaps closed from the Banner-editor exercise (APP-16052)
 
 Findings from building an internal admin app through MCP, all fixed without widening the closed vocabulary

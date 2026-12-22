@@ -258,6 +258,54 @@ describe("APP-16375: the MCP-authored marker on a REST API", () => {
   });
 });
 
+describe("a { param } name and a file field", () => {
+  const withQuery = (value: unknown) =>
+    restApiSpecSchema.safeParse({
+      applicationId: "a".repeat(24),
+      pageId: "b".repeat(24),
+      datasourceId: "c".repeat(24),
+      name: "ListContacts",
+      method: "GET",
+      path: "/v1/contacts",
+      queryParameters: [{ key: "after", value }],
+    });
+
+  it.each(["__proto__", "constructor", "toString", "prototype"])(
+    "refuses the built-in name %s as a param",
+    (param) => {
+      expect(withQuery({ param }).success).toBe(false);
+    },
+  );
+
+  it("accepts a plain param name", () => {
+    expect(withQuery({ param: "after" }).success).toBe(true);
+  });
+
+  it("refuses fixed text for a file field, also when written as an expression", () => {
+    const withFile = (value: unknown) =>
+      restApiSpecSchema.safeParse({
+        applicationId: "a".repeat(24),
+        pageId: "b".repeat(24),
+        datasourceId: "c".repeat(24),
+        name: "Upload",
+        method: "POST",
+        path: "/v1/files",
+        body: {
+          type: "multipart",
+          fields: [{ key: "file", type: "file", value }],
+        },
+      });
+
+    expect(withFile({ literal: "abc" }).success).toBe(false);
+    expect(withFile({ expr: "data:text/plain;base64,QQ==" }).success).toBe(
+      false,
+    );
+    expect(withFile({ widget: "FilePicker1", property: "files" }).success).toBe(
+      true,
+    );
+  });
+});
+
 describe("restApiSpecSchema — rejects injection and unbounded input", () => {
   const bad: [string, Record<string, unknown>][] = [
     ["absolute URL", { path: "https://attacker.example/users" }],
@@ -744,6 +792,31 @@ describe("the request get_action returns for a REST API the MCP wrote", () => {
         },
       }),
     ).toBeUndefined();
+  });
+
+  it("returns nothing, at once, for a stored request with a deep chain of fn nodes", () => {
+    let deep: unknown = "x";
+
+    for (let i = 0; i < 40; i += 1) deep = { fn: "trim", args: [deep] };
+
+    const config = stored();
+    const mcpRequest = Buffer.from(
+      JSON.stringify({
+        method: "GET",
+        path: "/v1/users",
+        queryParameters: [{ key: "q", value: { expr: deep } }],
+      }),
+      "utf8",
+    ).toString("base64url");
+    const started = Date.now();
+
+    expect(
+      mcpRestRequest({
+        ...config,
+        formData: { ...config.formData, mcpRequest },
+      }),
+    ).toBeUndefined();
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 
   it.each(["not base64 json", "e30", ""])(

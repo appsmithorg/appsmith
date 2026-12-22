@@ -266,6 +266,16 @@ function isLegacyReturns(
 
   if (keys.some((key) => exprKeys.includes(key))) return false;
 
+  // `{ errorStatus: true }` is the error-status leaf. It is valid only inside onError, so here it is refused by
+  // the expression check. Any other record with that key is still a literal record, as before.
+  if (
+    keys.length === 1 &&
+    keys[0] === "errorStatus" &&
+    (returns as Record<string, unknown>).errorStatus === true
+  ) {
+    return false;
+  }
+
   // The `{ user }` leaf (APP-16381) is recognised only in its exact shape, so an older literal record that merely
   // has a `user` key still compiles as before and keeps its marker.
   if (

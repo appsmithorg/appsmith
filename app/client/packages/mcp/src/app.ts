@@ -10987,10 +10987,12 @@ export function buildMcpServer(
         const definition = collectionJsDefinition(current);
 
         if (definition === undefined) {
-          return isCompilerAuthoredCollection(current)
+          // The stored definitions could not be read just now: the object may well be one the MCP wrote.
+          return isCompilerAuthoredCollection(current) ||
+            jsDefinitionsUnavailable.has(current as object)
             ? refuse(
                 "definition_unavailable",
-                "this JS object has no stored definition to edit one function of. Send the whole functions list",
+                "the stored definition of this JS object could not be read, so one function cannot be edited. Read it again later with read_js_object, or send the whole functions list",
               )
             : {
                 refusal: result({
