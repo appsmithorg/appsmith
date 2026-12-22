@@ -153,7 +153,9 @@ export class JSEditor {
 
     // Close the settings and check that they closed.
     this.toolbar.toggleSettings();
-    cy.get(this.formatOnSaveLocator).should("not.exist");
+    cy.get("body").should(($body) => {
+      expect($body.find(this.formatOnSaveLocator)).to.have.length(0);
+    });
   }
 
   // Turns "Format on save" off without the UI. The setting lives in the
