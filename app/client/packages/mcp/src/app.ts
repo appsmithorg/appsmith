@@ -80,6 +80,15 @@ import {
 } from "./builder/capabilities.js";
 import { applyEdit, compileApp } from "./builder/compile.js";
 import {
+  assertSafeForLegacyEvaluation,
+  isCurrentEvaluation,
+  LEGACY_EVALUATION_CODE,
+  legacyEvaluationMessage,
+  noteEvaluation,
+  noteEvaluationFromRead,
+  withEvaluationScope,
+} from "./legacyEvaluation.js";
+import {
   applyEvent,
   eventActionKinds,
   eventTriggerKey,
@@ -727,6 +736,9 @@ export function createAppsmithApi(
     init?: RequestInit,
     opts?: { timeoutMs?: number; extractErrorCode?: boolean },
   ): Promise<T> {
+    // Throws before anything is sent when the write could change meaning in an app that runs in legacy evaluation.
+    assertSafeForLegacyEvaluation(path, init);
+
     const isMultipart = init?.body instanceof FormData;
     // Bound every upstream call so a hung Appsmith response cannot pin an MCP worker indefinitely. Preserve a
     // caller-supplied signal when present; otherwise abort on our own timeout (default 30s; the git commit call
@@ -785,7 +797,13 @@ export function createAppsmithApi(
         throw new Error(`Appsmith API request failed (${response.status})`);
       }
 
-      return ((await response.json()) as ApiResponse<T>).data;
+      const { data } = (await response.json()) as ApiResponse<T>;
+
+      if (init?.method === undefined || init.method === "GET") {
+        noteEvaluationFromRead(path, data);
+      }
+
+      return data;
     } finally {
       clearTimeout(timeout);
     }
@@ -1753,6 +1771,26 @@ interface ImportedPage {
   id: string;
   slug?: string;
   isDefault?: boolean;
+}
+
+// The import of a new application is not checked for legacy evaluation, because the artifact sets the current
+// version. This reads the application back and says so when the server did not keep the version.
+function warnIfLegacyEvaluation(
+  pagesResponse: unknown,
+  warnings: string[],
+): void {
+  const application = (pagesResponse as { application?: unknown } | null)
+    ?.application;
+
+  if (
+    typeof application === "object" &&
+    application !== null &&
+    !isCurrentEvaluation(application)
+  ) {
+    warnings.push(
+      "created, but the application has no current evaluation version, so it runs in legacy evaluation. Text in it that holds a double quote or a backslash may run as code. Do not share the application. Tell the Appsmith administrator. Later writes with a backslash escape will be refused.",
+    );
+  }
 }
 
 function projectImportedApplication(imported: unknown): {
@@ -3269,10 +3307,30 @@ export function buildMcpServer(
       );
     }
 
+    const callback = args[args.length - 1] as (
+      ...callbackArgs: unknown[]
+    ) => unknown;
+    // Each call gets its own record of the evaluation mode it read. A tool may catch the error of a refused write
+    // and answer with its own text, so the answer is replaced here.
+    const guardedCallback = async (...callbackArgs: unknown[]) =>
+      withEvaluationScope(
+        () => callback(...callbackArgs),
+        (refusedAt, toolResult) =>
+          result({
+            error: legacyEvaluationMessage(refusedAt),
+            code: LEGACY_EVALUATION_CODE,
+            path: refusedAt,
+            // What the tool answered, when it answered. An earlier write of the same call may have succeeded, and
+            // its ids are needed to continue.
+            ...(toolResult === undefined
+              ? {}
+              : { toolResult: toolResultData(toolResult) }),
+          }),
+      );
     const withAnnotations = [
       ...args.slice(0, -1),
       annotations,
-      args[args.length - 1],
+      guardedCallback,
     ];
 
     return (server.tool as (...rest: unknown[]) => RegisteredTool).apply(
@@ -3280,6 +3338,20 @@ export function buildMcpServer(
       withAnnotations,
     );
   };
+
+  // The data of a tool result, for the answer to a refused write.
+  function toolResultData(toolResult: unknown): unknown {
+    const text = (toolResult as { content?: { text?: unknown }[] } | null)
+      ?.content?.[0]?.text;
+
+    if (typeof text !== "string") return undefined;
+
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
+  }
 
   // Session-scoped cache for the branch gate's git-state reads (see GitGateCache for the binding caching rules).
   const gitGateCache = new GitGateCache();
@@ -3292,7 +3364,14 @@ export function buildMcpServer(
   ): Promise<{ state: GitState } | { error: ToolResult }> {
     const cached = gitGateCache.get(applicationId);
 
-    if (cached !== undefined) return { state: cached };
+    if (cached !== undefined) {
+      // A gate answer from the cache makes no upstream read, so the evaluation mode is recorded from the cache.
+      const current = gitGateCache.currentEvaluationOf(applicationId);
+
+      if (current !== undefined) noteEvaluation(current);
+
+      return { state: cached };
+    }
 
     try {
       const application = await api.getApplication(applicationId);
@@ -3308,7 +3387,12 @@ export function buildMcpServer(
 
       const state = gitStateOf(application);
 
-      gitGateCache.set(applicationId, state);
+      // The API client records the mode from its own read. This also records it when the gate answers from an
+      // application the client did not fetch itself.
+      const current = isCurrentEvaluation(application);
+
+      gitGateCache.set(applicationId, state, current);
+      noteEvaluation(current);
 
       return { state };
     } catch {
@@ -4250,9 +4334,13 @@ export function buildMcpServer(
     },
     async ({ applicationId, compareRemote }) => {
       let meta: GitMetadataProjection;
+      let currentEvaluation: boolean;
 
       try {
-        meta = gitMetadataOf(await api.getApplication(applicationId));
+        const application = await api.getApplication(applicationId);
+
+        meta = gitMetadataOf(application);
+        currentEvaluation = isCurrentEvaluation(application);
       } catch {
         return result({
           error: "could not read the application's git state; retry",
@@ -4262,7 +4350,7 @@ export function buildMcpServer(
 
       // A successful metadata read is exactly what the branch gate needs — seed its cache so the follow-up
       // mutation does not repeat the read (the cache applies its own binding rules; errors above are never cached).
-      gitGateCache.set(applicationId, meta);
+      gitGateCache.set(applicationId, meta, currentEvaluation);
 
       if (!meta.connected) {
         return result({
@@ -4474,6 +4562,7 @@ export function buildMcpServer(
           const pagesResponse = await api.getApplicationPages(applicationId);
           const currentRevision = fingerprintPages(pagesResponse);
 
+          warnIfLegacyEvaluation(pagesResponse, warnings);
           urls = applicationUrlsFromPages(requestOrigin, pagesResponse);
           layoutId = await defaultPageLayoutId(api, pagesResponse);
 
@@ -4532,6 +4621,7 @@ export function buildMcpServer(
         try {
           const pagesResponse = await api.getApplicationPages(applicationId);
 
+          warnIfLegacyEvaluation(pagesResponse, warnings);
           urls = applicationUrlsFromPages(requestOrigin, pagesResponse);
           layoutId = await defaultPageLayoutId(api, pagesResponse);
         } catch {

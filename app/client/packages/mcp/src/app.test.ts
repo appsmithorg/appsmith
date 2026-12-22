@@ -19,6 +19,7 @@ import {
   writeActionNames,
   type AppsmithApi,
 } from "./app.js";
+import { assertSafeForLegacyEvaluation } from "./legacyEvaluation.js";
 import { INSTRUCTION_DOCS } from "./builder/instructions.js";
 import { compileJsObject } from "./builder/jsObject.js";
 import {
@@ -72,12 +73,16 @@ describe("Appsmith API client", () => {
     await api.importApplicationArtifact("workspace-1", {
       application: { name: "New application" },
     });
-    await api.importPartialApplicationArtifact(
-      "workspace-1",
-      "application-1",
-      "page-1",
-      { widgets: {} },
-    );
+    // A file upload into an existing application cannot be checked for legacy evaluation, so it is refused
+    // before anything is sent.
+    await expect(
+      api.importPartialApplicationArtifact(
+        "workspace-1",
+        "application-1",
+        "page-1",
+        { widgets: {} },
+      ),
+    ).rejects.toMatchObject({ code: "legacy_evaluation" });
 
     expect(fetchFn.mock.calls.map(([url]) => String(url))).toEqual([
       `${API_BASE_URL}/api/v1/workspaces/home`,
@@ -86,7 +91,6 @@ describe("Appsmith API client", () => {
       `${API_BASE_URL}/api/v1/pages/page-1`,
       `${API_BASE_URL}/api/v1/layouts/layout-1/pages/page-1`,
       `${API_BASE_URL}/api/v1/applications/import/workspace-1`,
-      `${API_BASE_URL}/api/v1/applications/import/partial/workspace-1/application-1?pageId=page-1`,
     ]);
     expect(
       fetchFn.mock.calls.every(
@@ -112,7 +116,7 @@ describe("Appsmith API client", () => {
       ),
     ).toBe(true);
 
-    for (const callIndex of [5, 6]) {
+    for (const callIndex of [5]) {
       const init = fetchFn.mock.calls[callIndex][1];
       const formData = init?.body as FormData;
       const file = formData.get("file") as File;
@@ -126,15 +130,9 @@ describe("Appsmith API client", () => {
     const fullArtifact = (fetchFn.mock.calls[5][1]?.body as FormData).get(
       "file",
     ) as File;
-    const partialArtifact = (fetchFn.mock.calls[6][1]?.body as FormData).get(
-      "file",
-    ) as File;
 
     await expect(fullArtifact.text()).resolves.toBe(
       JSON.stringify({ application: { name: "New application" } }),
-    );
-    await expect(partialArtifact.text()).resolves.toBe(
-      JSON.stringify({ widgets: {} }),
     );
   });
 
@@ -3923,6 +3921,210 @@ describe("M4 data layer — sub-flag gates the data tools", () => {
 
     expect(body.created).toBe(false);
     expect(createAction).not.toHaveBeenCalled();
+  });
+
+  // An app with no evaluation version runs in legacy evaluation, which rewrites backslash escapes in code. The
+  // stubbed write runs the same check the API client runs before each upstream request.
+  describe("writes to an app that runs in legacy evaluation", () => {
+    function restApi(getApplication: AppsmithApi["getApplication"]) {
+      const sent = jest.fn();
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplication,
+        listDatasources: jest.fn(async () => [
+          { id: "ds1", name: "Api", pluginId: "656f00000000000000000011" },
+        ]),
+        listPlugins: jest.fn(async () => [
+          { id: "656f00000000000000000011", packageName: "restapi-plugin" },
+        ]),
+        listActions: jest.fn(async () => []),
+        createAction: jest.fn(async (action) => {
+          assertSafeForLegacyEvaluation("/api/v1/actions", {
+            method: "POST",
+            body: JSON.stringify(action),
+          });
+          sent(action);
+
+          return { id: "a1", ...action };
+        }),
+      };
+      const call = async (text: string) =>
+        callTool(api, "create_rest_api", {
+          api: {
+            name: "createUser",
+            applicationId: "app1",
+            pageId: "p1",
+            datasourceId: "ds1",
+            method: "POST",
+            path: "/users",
+            body: { type: "json", values: { name: { literal: text } } },
+          },
+        });
+
+      return { call, sent };
+    }
+
+    it("refuses text with a double quote, names the place, and does not repeat the text", async () => {
+      const { call, sent } = restApi(jest.fn(async () => ({ id: "app1" })));
+      const body = await call('say "secret-text"');
+
+      expect(body.code).toBe("legacy_evaluation");
+      expect(body.path).toBe("actionConfiguration.body");
+      // The tool caught the refusal and returned its own result. The answer carries that result too, and the
+      // check on the whole answer covers it.
+      expect(body.toolResult).toMatchObject({ valid: false });
+      expect(JSON.stringify(body)).not.toContain("secret-text");
+      expect(sent).not.toHaveBeenCalled();
+    });
+
+    // Two tool calls on one session. The second call's branch gate answers from its cache, so the evaluation
+    // mode must come from the cache too.
+    async function inOneSession(
+      api: AppsmithApi,
+      calls: [string, unknown][],
+    ): Promise<Record<string, unknown>[]> {
+      const server = createMcpHttpServer(API_BASE_URL, () => api, {
+        dataEnabled: true,
+      });
+      const post = () =>
+        supertest(server)
+          .post("/mcp")
+          .set("Accept", "application/json, text/event-stream")
+          .set("Authorization", "Bearer mcp_user-token");
+      const initialized = await post().send(initializeRequest);
+      const sessionId = initialized.headers["mcp-session-id"] as string;
+
+      await post()
+        .set("mcp-session-id", sessionId)
+        .send({ jsonrpc: "2.0", method: "notifications/initialized" });
+
+      const answers: Record<string, unknown>[] = [];
+
+      for (const [index, [name, args]] of calls.entries()) {
+        const call = await post()
+          .set("mcp-session-id", sessionId)
+          .send({
+            jsonrpc: "2.0",
+            id: 20 + index,
+            method: "tools/call",
+            params: { name, arguments: args },
+          });
+
+        answers.push(JSON.parse(parseJsonRpc(call).result.content[0].text));
+      }
+
+      return answers;
+    }
+
+    function restApiSession(application: Record<string, unknown>) {
+      const sent = jest.fn();
+      const getApplication = jest.fn(async () => application);
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplication,
+        listDatasources: jest.fn(async () => [
+          { id: "ds1", name: "Api", pluginId: "656f00000000000000000011" },
+        ]),
+        listPlugins: jest.fn(async () => [
+          { id: "656f00000000000000000011", packageName: "restapi-plugin" },
+        ]),
+        listActions: jest.fn(async () => []),
+        createAction: jest.fn(async (action) => {
+          assertSafeForLegacyEvaluation("/api/v1/actions", {
+            method: "POST",
+            body: JSON.stringify(action),
+          });
+          sent(action);
+
+          return { id: "a1", ...action };
+        }),
+      };
+      const create = (name: string): [string, unknown] => [
+        "create_rest_api",
+        {
+          api: {
+            name,
+            applicationId: "app1",
+            pageId: "p1",
+            datasourceId: "ds1",
+            method: "POST",
+            path: "/users",
+            body: { type: "json", values: { name: { literal: 'say "hi"' } } },
+          },
+        },
+      ];
+
+      return { api, create, getApplication, sent };
+    }
+
+    it("still refuses on the second call of a session, when the gate answers from its cache", async () => {
+      const { api, create, getApplication, sent } = restApiSession({
+        id: "app1",
+      });
+      const [first, second] = await inOneSession(api, [
+        create("createUser"),
+        create("createOther"),
+      ]);
+
+      expect(first.code).toBe("legacy_evaluation");
+      expect(second.code).toBe("legacy_evaluation");
+      expect(getApplication).toHaveBeenCalledTimes(1);
+      expect(sent).not.toHaveBeenCalled();
+    });
+
+    it("still writes on the second call of a session to an app on the current version", async () => {
+      const { api, create, getApplication, sent } = restApiSession({
+        id: "app1",
+        evaluationVersion: 2,
+      });
+      const [first, second] = await inOneSession(api, [
+        create("createUser"),
+        create("createOther"),
+      ]);
+
+      expect(first.code).toBeUndefined();
+      expect(second.code).toBeUndefined();
+      expect(getApplication).toHaveBeenCalledTimes(1);
+      expect(sent).toHaveBeenCalledTimes(2);
+    });
+
+    // read_git_status fills the gate's cache. The agent is told to call it first on a git-connected app.
+    it.each([
+      [{ id: "app1", evaluationVersion: 2 }, undefined, 1],
+      [{ id: "app1" }, "legacy_evaluation", 0],
+    ])(
+      "uses the evaluation mode read_git_status saw (%j)",
+      async (application, code, writes) => {
+        const { api, create, getApplication, sent } =
+          restApiSession(application);
+        const [, created] = await inOneSession(api, [
+          ["read_git_status", { applicationId: "app1" }],
+          create("createUser"),
+        ]);
+
+        expect(created.code).toBe(code);
+        expect(getApplication).toHaveBeenCalledTimes(1);
+        expect(sent).toHaveBeenCalledTimes(writes);
+      },
+    );
+
+    it("writes text with no escape", async () => {
+      const { call, sent } = restApi(jest.fn(async () => ({ id: "app1" })));
+      const body = await call("Ada");
+
+      expect(body.code).toBeUndefined();
+      expect(sent).toHaveBeenCalledTimes(1);
+    });
+
+    it("writes text with a double quote to an app on the current evaluation version", async () => {
+      const { call, sent } = restApi(
+        jest.fn(async () => ({ id: "app1", evaluationVersion: 2 })),
+      );
+      const body = await call('say "hi"');
+
+      expect(body.code).toBeUndefined();
+      expect(sent).toHaveBeenCalledTimes(1);
+    });
   });
 
   // The "already exists" result of every create tool returns the action's safe metadata only. The stored action
@@ -15254,7 +15456,7 @@ describe("M5 — build_application URLs + auto-publish", () => {
   // M9-F2: build_application now sources page slugs for the URLs from the pages DTO (getApplicationPages), not the
   // import response — the live import response's pages carry no slugs. This is the realistic 200 pages-DTO shape.
   const PAGES_DTO = {
-    application: { id: "app123", slug: "demo-app" },
+    application: { id: "app123", slug: "demo-app", evaluationVersion: 2 },
     pages: [
       { id: "page2", slug: "other", isDefault: false },
       { id: "page1", slug: "home", isDefault: true },
@@ -15336,6 +15538,36 @@ describe("M5 — build_application URLs + auto-publish", () => {
 
     return JSON.parse(parseJsonRpc(call).result.content[0].text);
   }
+
+  // The import of a new app is not checked for legacy evaluation, because the artifact sets the version. So the
+  // build reads the app back and warns when the server did not keep it.
+  it.each([
+    ["with governance", true],
+    ["without governance", false],
+  ])(
+    "warns when the new app has no current evaluation version (%s)",
+    async (_name, governed) => {
+      const api = makeApi({
+        getApplicationPages: jest.fn(async () => ({
+          ...PAGES_DTO,
+          application: { id: "app123", slug: "demo-app" },
+        })),
+      });
+      const server = createMcpHttpServer(
+        API_BASE_URL,
+        () => api,
+        governed
+          ? { governance: new McpGovernanceCoordinator(new MemoryStore()) }
+          : {},
+      );
+      const body = await buildApplication(server, await initSession(server));
+
+      expect(body.applicationId).toBe("app123");
+      expect(body.warnings).toEqual([
+        expect.stringContaining("no current evaluation version"),
+      ]);
+    },
+  );
 
   it("returns root-relative URLs for the default page and publishes the new app", async () => {
     const api = makeApi();
@@ -15628,7 +15860,7 @@ describe("M5 — build_application URLs + auto-publish", () => {
     // carry the app slug + page slugs (the realistic pages DTO), not a bare page list.
     const api = makeApi({
       getApplicationPages: jest.fn(async () => ({
-        application: { id: "app123", slug: "demo-app" },
+        application: { id: "app123", slug: "demo-app", evaluationVersion: 2 },
         pages: [{ id: "page1", name: "Home", slug: "home", isDefault: true }],
       })),
     });
