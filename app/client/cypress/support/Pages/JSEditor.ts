@@ -36,6 +36,9 @@ export class JSEditor {
   public settingsTriggerLocator = "[data-testid='t--js-settings-trigger']";
   public contextMenuTriggerLocator = "[data-testid='t--more-action-trigger']";
   public runFunctionSelectLocator = "[data-testid='t--js-function-run']";
+  public formatCodeLocator = "[data-testid='t--js-format-code']";
+  public formatOnSaveLocator = "[data-testid='t--js-format-on-save']";
+  public jsObjectCodeMirrorLocator = ".js-editor .CodeMirror";
   public listOfJsDismissibleTabs =
     "[data-testid='t--tabs-container'] .editor-tab";
 
@@ -104,7 +107,57 @@ export class JSEditor {
   private selectAllJSObjectContentShortcut = `${
     this.isMac ? "{cmd}{a}" : "{ctrl}{a}"
   }`;
+  private saveJSObjectShortcut = `${this.isMac ? "{cmd+s}" : "{ctrl+s}"}`;
   //#endregion
+
+  // Presses the save shortcut in the JS object editor.
+  // - With "Format on save" off (the default), this only indents the code.
+  //   It does not move code to other lines.
+  // - With "Format on save" on, this formats the code with Prettier.
+  public PressSaveShortcut() {
+    return cy
+      .get(this.locator._codeMirrorTextArea)
+      .first()
+      .focus()
+      .type(this.saveJSObjectShortcut, { force: true });
+  }
+
+  // Formats the JS object with the "Format code" button of the toolbar.
+  public FormatCodeFromToolbar() {
+    return cy.get(this.formatCodeLocator).click();
+  }
+
+  // Asserts the full code of the JS object that is open.
+  public AssertJSObjectCode(expectedCode: string) {
+    return cy.get(this.jsObjectCodeMirrorLocator).should(($editor: any) => {
+      expect($editor[0].CodeMirror.getValue()).to.eq(expectedCode);
+    });
+  }
+
+  // Turns "Format on save" on or off in the settings of the JS object editor.
+  public SetFormatOnSave(enable: boolean) {
+    this.toolbar.toggleSettings();
+    cy.get(this.formatOnSaveLocator).then(($switch) => {
+      if ($switch.is(":checked") !== enable) {
+        cy.wrap($switch).click({ force: true });
+      }
+    });
+    cy.get(this.formatOnSaveLocator).should(
+      enable ? "be.checked" : "not.be.checked",
+    );
+
+    // Close the settings and check that they closed.
+    this.toolbar.toggleSettings();
+    cy.get(this.formatOnSaveLocator).should("not.exist");
+  }
+
+  // Turns "Format on save" off without the UI. The setting lives in the
+  // browser, so it would stay on for later tests if a test failed half way.
+  public ResetFormatOnSave() {
+    cy.window().then((win) => {
+      win.localStorage.removeItem("JS_EDITOR_FORMAT_ON_SAVE");
+    });
+  }
 
   // Pastes or types content into field
   private HandleJsContentFilling(toPaste: boolean, JSCode: string, el: any) {
@@ -173,7 +226,9 @@ export class JSEditor {
 
     this.agHelper.AssertAutoSave();
     if (prettify) {
-      this.agHelper.ActionContextMenuWithInPane({ action: "Prettify code" });
+      // Only indent. "Format code" would move code to other lines, and many
+      // specs depend on the lines of the code they paste.
+      this.PressSaveShortcut();
       this.agHelper.AssertAutoSave();
     }
 
@@ -206,8 +261,7 @@ export class JSEditor {
         this.agHelper.Paste(el, newContent);
       });
     this.agHelper.Sleep(2000); //Settling time for edited js code
-    toPrettify &&
-      this.agHelper.ActionContextMenuWithInPane({ action: "Prettify code" });
+    toPrettify && this.PressSaveShortcut();
     toVerifyAutoSave && this.agHelper.AssertAutoSave();
   }
 
