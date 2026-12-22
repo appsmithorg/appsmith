@@ -10,10 +10,14 @@ import { convertSvgLogoToPng, SVG_MIME_TYPE } from "utils/convertSvgLogoToPng";
 /**
  * Converts a picked SVG logo to PNG and hands the result to `onConverted`.
  * A file that is not an SVG is handed over at once. The last pick wins: the
- * result of an older pick is dropped. Nothing is called after unmount.
+ * result of an older pick is dropped. Nothing is called after unmount. When
+ * `cancelPending` becomes true, the pick that is still converting is dropped.
  * A failed conversion shows one toast and calls `onFailed`.
  */
-export const useLogoPngConversion = (maxSizeKB: number) => {
+export const useLogoPngConversion = (
+  maxSizeKB: number,
+  cancelPending = false,
+) => {
   const latestPick = useRef(0);
 
   useEffect(function cancelPendingPickOnUnmount() {
@@ -21,6 +25,13 @@ export const useLogoPngConversion = (maxSizeKB: number) => {
       latestPick.current += 1;
     };
   }, []);
+
+  useEffect(
+    function cancelPendingPickOnRequest() {
+      if (cancelPending) latestPick.current += 1;
+    },
+    [cancelPending],
+  );
 
   return useCallback(
     (file: File, onConverted: (file: File) => void, onFailed?: () => void) => {

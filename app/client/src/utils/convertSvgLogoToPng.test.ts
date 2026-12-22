@@ -399,6 +399,74 @@ describe("convertSvgLogoToPng", () => {
     expect(URL.createObjectURL).not.toHaveBeenCalled();
   });
 
+  describe("text encoding", () => {
+    const svgText = (declaration: string) =>
+      `${declaration}<svg xmlns="${SVG_NS}" viewBox="0 0 200 50"><text>Café</text></svg>`;
+    const fileOf = (bytes: Uint8Array) =>
+      new File([bytes], "logo.svg", { type: "image/svg+xml" });
+
+    it.each([
+      [
+        "a declared single-byte encoding",
+        Buffer.from(
+          svgText('<?xml version="1.0" encoding="ISO-8859-1"?>'),
+          "latin1",
+        ),
+      ],
+      [
+        "a declaration with single quotes and spaces",
+        Buffer.from(
+          svgText("<?xml version='1.0' encoding = 'windows-1252' ?>"),
+          "latin1",
+        ),
+      ],
+      [
+        "UTF-8 without a declared encoding",
+        Buffer.from(svgText('<?xml version="1.0"?>'), "utf8"),
+      ],
+      [
+        "UTF-8 bytes that declare a single-byte encoding",
+        Buffer.from(
+          svgText('<?xml version="1.0" encoding="ISO-8859-1"?>'),
+          "utf8",
+        ),
+      ],
+      [
+        "UTF-8 bytes that declare UCS-2",
+        Buffer.from(svgText('<?xml version="1.0" encoding="UCS-2"?>'), "utf8"),
+      ],
+      [
+        "UTF-8 bytes that declare UTF-16",
+        Buffer.from(svgText('<?xml version="1.0" encoding="UTF-16"?>'), "utf8"),
+      ],
+      [
+        "UTF-16 with a byte order mark",
+        Buffer.from(
+          `\uFEFF${svgText('<?xml version="1.0" encoding="UTF-16"?>')}`,
+          "utf16le",
+        ),
+      ],
+    ])("keeps accented text with %s", async (_label, bytes) => {
+      await convertSvgLogoToPng(fileOf(bytes), 250);
+
+      expect(loadedSvg[0]).toContain("Café");
+    });
+
+    it.each(["UTF-16", "UCS-2", "unicode"])(
+      "still converts single-byte text that declares %s",
+      async (encoding) => {
+        const bytes = Buffer.from(
+          svgText(`<?xml version="1.0" encoding="${encoding}"?>`),
+          "latin1",
+        );
+
+        await convertSvgLogoToPng(fileOf(bytes), 250);
+
+        expect(loadedSvg[0]).toContain("Caf\uFFFD");
+      },
+    );
+  });
+
   it.each([
     ["markup that is not XML", "<svg"],
     ["a root that is not svg", '<html xmlns="http://www.w3.org/1999/xhtml"/>'],

@@ -41,7 +41,11 @@ export const ImageInput = (props: ImageInputProps) => {
   const isUploadingNavigationLogo = useSelector(getIsUploadingNavigationLogo);
   const isDeletingNavigationLogo = useSelector(getIsDeletingNavigationLogo);
   const [isLogoLoaded, setIsLogoLoaded] = useState(false);
-  const convertToPng = useLogoPngConversion(MAX_CONVERTED_PNG_KB);
+  // a delete drops a logo that is still converting, so it is not uploaded after
+  const convertToPng = useLogoPngConversion(
+    MAX_CONVERTED_PNG_KB,
+    isDeletingNavigationLogo,
+  );
 
   // trigger file input on click of upload logo button
   const onFileInputClick = () => {

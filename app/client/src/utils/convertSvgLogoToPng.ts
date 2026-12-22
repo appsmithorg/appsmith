@@ -109,14 +109,37 @@ export const encodeWithinLimit = async (
   throw new Error("The PNG is larger than the limit.");
 };
 
-const readText = async (file: Blob): Promise<string> =>
+const readText = async (file: Blob, encoding?: string): Promise<string> =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
 
     reader.onload = () => resolve(String(reader.result));
     reader.onerror = () => reject(new Error("The file could not be read."));
-    reader.readAsText(file);
+    reader.readAsText(file, encoding);
   });
+
+/** Labels that `FileReader` reads as UTF-16. */
+const UTF_16_LABEL = /^(utf-?16|ucs-2|iso-10646-ucs-2|(cs)?unicode)/i;
+
+/**
+ * Reads the SVG as UTF-8, or as the encoding of its byte order mark. When that
+ * leaves characters that cannot be read, uses the encoding in the XML
+ * declaration. A declared UTF-16 is ignored: a declaration that is readable
+ * without a byte order mark is not in UTF-16.
+ */
+const readSvgText = async (file: Blob): Promise<string> => {
+  const text = await readText(file);
+
+  if (!text.includes("\uFFFD")) return text;
+
+  const encoding = /^<\?xml[^>]*\sencoding\s*=\s*["']([\w.:-]+)["']/.exec(
+    text,
+  )?.[1];
+
+  return encoding && !UTF_16_LABEL.test(encoding)
+    ? readText(file, encoding)
+    : text;
+};
 
 const parseSvg = (text: string): SvgRoot => {
   const doc = new DOMParser().parseFromString(text, SVG_MIME_TYPE);
@@ -240,7 +263,7 @@ export const convertSvgLogoToPng = async (
 ): Promise<File> => {
   if (file.type !== SVG_MIME_TYPE) return file;
 
-  const root = parseSvg(await readText(file));
+  const root = parseSvg(await readSvgText(file));
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   try {

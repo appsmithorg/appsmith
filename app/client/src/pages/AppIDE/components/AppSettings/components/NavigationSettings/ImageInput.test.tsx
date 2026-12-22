@@ -1,8 +1,10 @@
 import React from "react";
 import "@testing-library/jest-dom";
 import { render } from "test/testUtils";
-import { fireEvent, waitFor } from "@testing-library/react";
+import { act, fireEvent, waitFor } from "@testing-library/react";
 import { toast } from "@appsmith/ads";
+import { useDispatch } from "react-redux";
+import { ReduxActionTypes } from "ee/constants/ReduxActionConstants";
 import { convertSvgLogoToPng } from "utils/convertSvgLogoToPng";
 import ImageInput from "./ImageInput";
 import { logoImageValidation } from "./utils";
@@ -71,6 +73,39 @@ describe("ImageInput", () => {
     expect(assigned).toContain("");
     expect(convert).toHaveBeenCalledWith(svg, 1024);
     expect(onChange.mock.calls[0][0]).toBe(png);
+  });
+
+  it("does not upload a converted logo when the logo is deleted during the conversion", async () => {
+    let finish!: (file: File) => void;
+
+    convert.mockReturnValue(
+      new Promise<File>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const onChange = jest.fn();
+    const DeleteButton = () => {
+      const dispatch = useDispatch();
+      const startDelete = () =>
+        dispatch({ type: ReduxActionTypes.DELETE_NAVIGATION_LOGO_INIT });
+
+      return <button onClick={startDelete}>Delete</button>;
+    };
+    const { container, getByText } = render(
+      <>
+        <ImageInput onChange={onChange} validate={logoImageValidation} />
+        <DeleteButton />
+      </>,
+      // its own store: the delete never ends here
+      { initialState: {} },
+    );
+
+    fireEvent.change(fileInput(container), { target: { files: [svg] } });
+    await waitFor(() => expect(convert).toHaveBeenCalledTimes(1));
+    fireEvent.click(getByText("Delete"));
+    await act(async () => finish(png));
+
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it("shows a toast, keeps the earlier logo visible and clears the input when the conversion fails", async () => {

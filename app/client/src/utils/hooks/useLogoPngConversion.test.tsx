@@ -119,6 +119,44 @@ describe("useLogoPngConversion", () => {
     expect(onSecond).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    [
+      "result",
+      (pending: ReturnType<typeof deferred>) => pending.resolve(png("a.png")),
+    ],
+    [
+      "failure",
+      (pending: ReturnType<typeof deferred>) =>
+        pending.reject(new Error("late")),
+    ],
+  ])(
+    "drops the %s of a pick made before a cancel, and accepts a later pick",
+    async (_label, settle) => {
+      const pending = deferred();
+
+      convert.mockReturnValueOnce(pending.promise);
+      const { rerender, result } = renderHook(
+        ({ cancel }) => useLogoPngConversion(250, cancel),
+        { initialProps: { cancel: false } },
+      );
+      const onConverted = jest.fn();
+      const onFailed = jest.fn();
+      const onLater = jest.fn();
+
+      result.current(svg("a.svg"), onConverted, onFailed);
+      rerender({ cancel: true });
+      rerender({ cancel: false });
+      await act(async () => settle(pending));
+
+      expect(onConverted).not.toHaveBeenCalled();
+      expect(onFailed).not.toHaveBeenCalled();
+      expect(toastShow).not.toHaveBeenCalled();
+
+      result.current(png("b.png"), onLater);
+      expect(onLater).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("does nothing when unmounted during the conversion", async () => {
     const pending = deferred();
 
