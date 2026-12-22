@@ -2804,6 +2804,16 @@ const CONFIRM_TOOL_OF_OPERATION: Record<string, string> = {
   run_action: "confirm_run_action",
 };
 
+// The confirm tool of a prepared operation. A core operation is named in the map. An operation an edition
+// registers through registerGovernedOperation is stored under the name of its confirm tool.
+export function confirmToolOf(operation: string): string | null {
+  if (Object.hasOwn(CONFIRM_TOOL_OF_OPERATION, operation)) {
+    return CONFIRM_TOOL_OF_OPERATION[operation];
+  }
+
+  return /^confirm_[a-z0-9_]{1,80}$/.test(operation) ? operation : null;
+}
+
 // The parts of a JS object that read_js_object returns on request.
 const JS_OBJECT_PARTS = ["signatures", "definition", "source"] as const;
 
@@ -6197,8 +6207,7 @@ export function buildMcpServer(
           pendingApprovals: pending.map((confirmation) => ({
             confirmationId: confirmation.id,
             operation: confirmation.operation,
-            confirmTool:
-              CONFIRM_TOOL_OF_OPERATION[confirmation.operation] ?? null,
+            confirmTool: confirmToolOf(confirmation.operation),
             entity: confirmation.entityKey,
             revision: confirmation.revision,
             expiresAt: confirmation.expiresAt,

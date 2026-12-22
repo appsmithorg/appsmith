@@ -797,7 +797,8 @@ describe("the request get_action returns for a REST API the MCP wrote", () => {
   it("returns nothing, at once, for a stored request with a deep chain of fn nodes", () => {
     let deep: unknown = "x";
 
-    for (let i = 0; i < 40; i += 1) deep = { fn: "trim", args: [deep] };
+    // 18 levels: fast when each value is parsed once, and several seconds, not hours, if that is lost.
+    for (let i = 0; i < 18; i += 1) deep = { fn: "trim", args: [deep] };
 
     const config = stored();
     const mcpRequest = Buffer.from(

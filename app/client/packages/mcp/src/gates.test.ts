@@ -335,6 +335,12 @@ describe("confirmationTtlFromEnv", () => {
     expect(confirmationTtlFromEnv("1800000")).toBe(1_800_000);
   });
 
+  it("has a floor of 1 minute and a ceiling of 60 minutes", () => {
+    expect(CONFIRMATION_TTL_FLOOR_MS).toBe(60_000);
+    expect(confirmationTtlFromEnv("1000", jest.fn())).toBe(60_000);
+    expect(confirmationTtlFromEnv("999999999", jest.fn())).toBe(3_600_000);
+  });
+
   it("warns and uses the nearest bound outside them", () => {
     const warn = jest.fn();
 

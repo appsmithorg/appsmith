@@ -10,6 +10,7 @@ import {
   MCP_BUILD_INFO,
   READ_PAGES_LAYOUT_CONCURRENCY,
   REQUEST_TIMEOUT_MS,
+  confirmToolOf,
   createAppsmithApi,
   createMcpHttpServer,
   hostHeaderName,
@@ -2327,6 +2328,17 @@ describe("M4 data layer — sub-flag gates the data tools", () => {
     );
 
     expect(missing.error).toMatch(/widget "Nope" was not found/);
+  });
+
+  it("names the confirm tool of a core operation and of an operation an edition registers", () => {
+    expect(confirmToolOf("publish")).toBe("confirm_publish");
+    expect(confirmToolOf("remove_widgets")).toBe("confirm_remove_widgets");
+    // An edition's governed operation is stored under the name of its confirm tool.
+    expect(confirmToolOf("confirm_remove_section")).toBe(
+      "confirm_remove_section",
+    );
+    expect(confirmToolOf("constructor")).toBeNull();
+    expect(confirmToolOf("something else")).toBeNull();
   });
 
   it("names the nearest accepted widget type in a validation error of a tool", async () => {

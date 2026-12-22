@@ -636,7 +636,8 @@ describe("parsing time does not grow with nesting", () => {
   it("refuses a deep chain of fn nodes at once", () => {
     let deep: unknown = "x";
 
-    for (let i = 0; i < 40; i += 1) deep = { fn: "trim", args: [deep] };
+    // 18 levels: fast when each value is parsed once, and several seconds, not hours, if that is lost.
+    for (let i = 0; i < 18; i += 1) deep = { fn: "trim", args: [deep] };
 
     const started = Date.now();
     const parsed = exprSchema.safeParse(deep);
@@ -650,7 +651,8 @@ describe("parsing time does not grow with nesting", () => {
   it("parses a deep chain of steps at once", () => {
     let deep: unknown[] = [{ log: "x" }];
 
-    for (let i = 0; i < 40; i += 1) deep = [{ if: true, then: deep }];
+    // 18 levels: fast when each value is parsed once, and several seconds, not hours, if that is lost.
+    for (let i = 0; i < 18; i += 1) deep = [{ if: true, then: deep }];
 
     const started = Date.now();
     const parsed = stepSchema.array().safeParse(deep);
