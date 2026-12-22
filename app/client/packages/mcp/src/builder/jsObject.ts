@@ -988,10 +988,13 @@ export function buildCreateJsObjectRequest(
   };
 }
 
+// `manual` names the functions to write as manual. Without it, a function that keeps its name keeps its stored run
+// behaviour.
 export function buildUpdateJsObjectRequest(
   spec: UpdateJsObjectSpec,
   current: ExistingJsObject = {},
   options: JsCompileOptions = {},
+  manual: ReadonlySet<string> = new Set(),
 ): ActionCollectionMutationRequest {
   const actionCollection: ActionCollectionDto & { id: string } = {
     id: spec.collectionId,
@@ -1051,7 +1054,11 @@ export function buildUpdateJsObjectRequest(
       if (kept === undefined) {
         actions.added.push(dto);
       } else {
-        actions.updated.push({ ...dto, ...kept });
+        actions.updated.push({
+          ...dto,
+          ...kept,
+          ...(manual.has(fn.name) ? { runBehaviour: "MANUAL" } : {}),
+        });
       }
     }
 

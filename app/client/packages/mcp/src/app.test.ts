@@ -12356,6 +12356,359 @@ describe("governance-wrapped layout mutations", () => {
     ]);
   });
 
+  describe("run behavior of a JS object function", () => {
+    const APP = "a".repeat(24);
+    const PAGE = "b".repeat(24);
+
+    function createServer(overrides: Partial<AppsmithApi> = {}) {
+      const createActionCollection = jest.fn<
+        Promise<unknown>,
+        [Record<string, unknown>]
+      >(async () => ({
+        id: "coll1",
+        name: "Helpers",
+        actions: [
+          { id: "f1", name: "loadUsers" },
+          { id: "f2", name: "other" },
+        ],
+      }));
+      const setActionRunBehaviour = jest.fn(async () => ({}));
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplicationPages: jest.fn(async () => ({
+          workspaceId: "w".repeat(24),
+          pages: [{ id: PAGE, name: "Home" }],
+        })),
+        listPlugins: jest.fn(async () => [
+          { id: "p".repeat(24), type: "JS", packageName: "js-plugin" },
+        ]),
+        listActionCollections: jest.fn(async () => []),
+        createActionCollection,
+        setActionRunBehaviour: setActionRunBehaviour as never,
+        ...overrides,
+      };
+      const server = createMcpHttpServer(API_BASE_URL, () => api, {
+        jsEnabled: true,
+        governance: new McpGovernanceCoordinator(new MemoryGovernanceStore()),
+      });
+      const create = async (functions: unknown[]) => {
+        const read = await callTool(server, "read_js_object", {
+          applicationId: APP,
+        });
+
+        return (
+          await callTool(server, "create_js_object", {
+            spec: {
+              applicationId: APP,
+              pageId: PAGE,
+              name: "Helpers",
+              revision: read.body.revision,
+              functions,
+            },
+          })
+        ).body;
+      };
+
+      return { create, createActionCollection, setActionRunBehaviour };
+    }
+
+    it("create_js_object pins a function to manual and keeps the setting out of the definition", async () => {
+      const { create, createActionCollection, setActionRunBehaviour } =
+        createServer();
+      const body = await create([
+        {
+          name: "loadUsers",
+          run: [{ query: "getUsers" }],
+          runBehavior: "manual",
+        },
+        { name: "other", returns: 1 },
+      ]);
+
+      expect(body.created).toBe(true);
+      expect(setActionRunBehaviour.mock.calls).toEqual([["f1", "MANUAL"]]);
+      expect(body).not.toHaveProperty("runBehaviorErrors");
+      // The marker in the body holds the definition. It must not change with the run behavior.
+      expect(
+        JSON.stringify(createActionCollection.mock.calls[0][0]),
+      ).not.toContain("runBehavior");
+    });
+
+    it("create_js_object reports a pin that failed and keeps the object", async () => {
+      const { create } = createServer({
+        setActionRunBehaviour: jest.fn(async () => {
+          throw new Error("boom");
+        }) as never,
+      });
+      const body = await create([
+        { name: "loadUsers", returns: 1, runBehavior: "manual" },
+      ]);
+
+      expect(body.created).toBe(true);
+      expect(body.code).toBe("run_behaviour_not_pinned");
+      expect(body.runBehaviorErrors).toEqual([
+        expect.objectContaining({ function: "loadUsers" }),
+      ]);
+    });
+
+    it.each(["prepare_replace_js_object", "confirm_replace_js_object"])(
+      "%s does not take a run behavior",
+      async (tool) => {
+        const api: AppsmithApi = {
+          ...createApi()(),
+          listActionCollections: jest.fn(async () => []),
+        };
+        const server = createMcpHttpServer(API_BASE_URL, () => api, {
+          jsEnabled: true,
+          governance: new McpGovernanceCoordinator(new MemoryGovernanceStore()),
+        });
+        const answer = await callTool(server, tool, {
+          ...(tool === "confirm_replace_js_object"
+            ? { confirmationId: "c".repeat(24) }
+            : {}),
+          spec: {
+            applicationId: APP,
+            collectionId: "coll1",
+            revision: "r".repeat(64),
+            functions: [{ name: "a", returns: 1, runBehavior: "manual" }],
+          },
+        });
+
+        expect(answer.text).toContain("run_behavior_not_in_replace");
+        expect(api.listActionCollections).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["onPageLoad", "automatic"])(
+      "create_js_object refuses %s and creates nothing",
+      async (runBehavior) => {
+        const { create, createActionCollection } = createServer();
+        const body = await create([
+          { name: "loadUsers", returns: 1, runBehavior },
+        ]);
+
+        expect(body.created).toBe(false);
+        expect(body.code).toBe("run_behavior_not_allowed");
+        expect(createActionCollection).not.toHaveBeenCalled();
+      },
+    );
+
+    it("create_js_object refuses an unknown run behavior and names the field", async () => {
+      const { create, createActionCollection } = createServer();
+      const body = await create([
+        { name: "loadUsers", returns: 1, runBehavior: "MANUAL" },
+      ]);
+
+      expect(body.valid).toBe(false);
+      expect(JSON.stringify(body.errors)).toContain("runBehavior");
+      expect(createActionCollection).not.toHaveBeenCalled();
+    });
+
+    // `pinFails`: true fails every pin, and an id fails the pin of that function only.
+    function updateServer(pinFails: boolean | string = false) {
+      const before = {
+        id: "coll1",
+        name: "BannerAdmin",
+        pageId: PAGE,
+        body: "export default { refresh: async () => { await GetBanners.run(); } };",
+        actions: [
+          { id: "act-refresh", name: "refresh", runBehaviour: "ON_PAGE_LOAD" },
+          { id: "act-keep", name: "keep", runBehaviour: "ON_PAGE_LOAD" },
+        ],
+      };
+      const after = {
+        ...before,
+        actions: [
+          { id: "act-refresh", name: "refresh", runBehaviour: "MANUAL" },
+          { id: "act-keep", name: "keep", runBehaviour: "ON_PAGE_LOAD" },
+          { id: "act-save", name: "save", runBehaviour: "MANUAL" },
+        ],
+      };
+      const calls: string[] = [];
+      const listActionCollections = jest
+        .fn<Promise<unknown>, [string]>()
+        .mockResolvedValueOnce([before]) // read_js_object
+        .mockResolvedValueOnce([before]) // update: locate current
+        .mockResolvedValueOnce([before]) // update: re-read under the lock
+        .mockResolvedValue([after]); // update: re-read after the writes
+      const updateActionCollection = jest.fn<
+        Promise<unknown>,
+        [string, Record<string, unknown>]
+      >(async () => {
+        calls.push("patch");
+
+        return {};
+      });
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplicationPages: jest.fn(async () => ({
+          workspaceId: "w".repeat(24),
+        })),
+        listActionCollections,
+        updateActionCollectionBody: jest.fn(async () => {
+          calls.push("body");
+
+          return {};
+        }) as never,
+        updateActionCollection: updateActionCollection as never,
+        setActionRunBehaviour: jest.fn(async (id: string, value: string) => {
+          calls.push(`set:${id}:${value}`);
+
+          if (pinFails === true || pinFails === id) throw new Error("boom");
+
+          return {};
+        }) as never,
+      };
+      const server = createMcpHttpServer(API_BASE_URL, () => api, {
+        jsEnabled: true,
+        governance: new McpGovernanceCoordinator(new MemoryGovernanceStore()),
+      });
+      const update = async (functions: unknown[]) => {
+        const read = await callTool(server, "read_js_object", {
+          applicationId: APP,
+        });
+
+        return (
+          await callTool(server, "update_js_object", {
+            spec: {
+              applicationId: APP,
+              collectionId: "coll1",
+              revision: read.body.jsObjects[0].revision,
+              functions,
+            },
+          })
+        ).body;
+      };
+
+      return { calls, update, updateActionCollection };
+    }
+
+    const patchedActions = (updateActionCollection: jest.Mock) =>
+      (
+        updateActionCollection.mock.calls[0][1] as {
+          actions: {
+            updated: { name: string; runBehaviour: string }[];
+          };
+        }
+      ).actions.updated;
+
+    it("update_js_object pins manual before it writes the code, and a new function after", async () => {
+      const { calls, update, updateActionCollection } = updateServer();
+      const body = await update([
+        {
+          name: "refresh",
+          run: [{ query: "GetBanners" }],
+          runBehavior: "manual",
+        },
+        { name: "keep", returns: 1 },
+        { name: "save", run: [{ query: "SaveBanner" }], runBehavior: "manual" },
+      ]);
+
+      expect(body.updated).toBe(true);
+      expect(calls).toEqual([
+        "set:act-refresh:MANUAL",
+        "body",
+        "patch",
+        "set:act-save:MANUAL",
+      ]);
+      // The function list must carry manual too. The stored value would put the function back on page load.
+      expect(patchedActions(updateActionCollection)).toEqual([
+        expect.objectContaining({ name: "refresh", runBehaviour: "MANUAL" }),
+        // A function with no runBehavior keeps the setting it has.
+        expect.objectContaining({ name: "keep", runBehaviour: "ON_PAGE_LOAD" }),
+      ]);
+    });
+
+    it("update_js_object writes nothing when the manual pin fails", async () => {
+      const { calls, update } = updateServer(true);
+      const body = await update([
+        { name: "refresh", returns: 1, runBehavior: "manual" },
+        { name: "keep", returns: 1, runBehavior: "manual" },
+      ]);
+
+      expect(body.updated).not.toBe(true);
+      expect(body.code).toBe("run_behaviour_not_pinned");
+      // It stops at the first pin that fails.
+      expect(calls).toEqual(["set:act-refresh:MANUAL"]);
+    });
+
+    it("update_js_object names the functions it pinned before a later pin failed", async () => {
+      const { calls, update } = updateServer("act-keep");
+      const body = await update([
+        { name: "refresh", returns: 1, runBehavior: "manual" },
+        { name: "keep", returns: 1, runBehavior: "manual" },
+      ]);
+
+      expect(body.code).toBe("run_behaviour_not_pinned");
+      expect(String(body.error)).toContain(
+        "Already pinned to manual, and left so: refresh.",
+      );
+      expect(calls).toEqual(["set:act-refresh:MANUAL", "set:act-keep:MANUAL"]);
+    });
+
+    it("update_js_object reports a new function that could not be pinned after the writes", async () => {
+      const { calls, update } = updateServer("act-save");
+      const body = await update([
+        { name: "refresh", returns: 1 },
+        { name: "keep", returns: 1 },
+        { name: "save", returns: 1, runBehavior: "manual" },
+      ]);
+
+      expect(body.updated).toBe(true);
+      expect(body.code).toBe("run_behaviour_not_pinned");
+      expect(body.runBehaviorErrors).toEqual([
+        expect.objectContaining({ function: "save" }),
+      ]);
+      expect(calls).toEqual(["body", "patch", "set:act-save:MANUAL"]);
+    });
+
+    it("update_js_object refuses onPageLoad and writes nothing", async () => {
+      const { calls, update } = updateServer();
+      const body = await update([
+        { name: "refresh", returns: 1, runBehavior: "onPageLoad" },
+        { name: "keep", returns: 1 },
+      ]);
+
+      expect(body.updated).toBe(false);
+      expect(body.code).toBe("run_behavior_not_allowed");
+      expect(calls).toEqual([]);
+    });
+  });
+
+  it("read_js_object returns when each function runs", async () => {
+    const api: AppsmithApi = {
+      ...createApi()(),
+      listActionCollections: jest.fn(async () => [
+        {
+          id: "c1",
+          name: "Utils",
+          pageId: "p1",
+          body: "export default { a () {}, b () {}, c () {}, d () {}, e () {} }",
+          actions: [
+            { name: "a", runBehaviour: "MANUAL" },
+            { name: "b", runBehaviour: "ON_PAGE_LOAD" },
+            { name: "c", runBehaviour: "AUTOMATIC" },
+            { name: "d", runBehaviour: "ON_PAGE_UNLOAD" },
+            { name: "e" },
+          ],
+        },
+      ]),
+    };
+    const server = createMcpHttpServer(API_BASE_URL, () => api, {
+      jsEnabled: true,
+    });
+    const read = await callTool(server, "read_js_object", {
+      applicationId: "a".repeat(24),
+    });
+
+    expect(read.body.jsObjects[0].signatures).toEqual([
+      { name: "a", params: [], runBehavior: "manual" },
+      { name: "b", params: [], runBehavior: "onPageLoad" },
+      { name: "c", params: [], runBehavior: "automatic" },
+      { name: "d", params: [] },
+      { name: "e", params: [] },
+    ]);
+  });
+
   it("read_js_object returns each function's parameter names and async flag, never default values (APP-16381)", async () => {
     const api: AppsmithApi = {
       ...createApi()(),

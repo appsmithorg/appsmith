@@ -10,6 +10,7 @@ import {
   restoredTimeoutMs,
   runBehaviorFromServer,
   runSettingsOf,
+  takeFunctionRunBehaviors,
   takeRunSettings,
   withTimeout,
 } from "./runSettings.js";
@@ -177,5 +178,73 @@ describe("restTimeoutPatch", () => {
 
     expect(config.timeoutInMillisecond).toBe(30000);
     expect(mcpAuthoredRestConfig(config)).not.toBeUndefined();
+  });
+});
+
+describe("takeFunctionRunBehaviors", () => {
+  it("takes manual out of each function and names the functions", () => {
+    expect(
+      takeFunctionRunBehaviors({
+        name: "Helpers",
+        functions: [
+          { name: "a", returns: 1, runBehavior: "manual" },
+          { name: "b", returns: 2 },
+        ],
+      }),
+    ).toEqual({
+      ok: true,
+      spec: {
+        name: "Helpers",
+        functions: [
+          { name: "a", returns: 1 },
+          { name: "b", returns: 2 },
+        ],
+      },
+      manual: new Set(["a"]),
+    });
+  });
+
+  it.each([null, "text", { name: "x" }, { functions: "none" }])(
+    "passes %j on, for the tool's own schema to refuse",
+    (raw) => {
+      expect(takeFunctionRunBehaviors(raw)).toEqual({
+        ok: true,
+        spec: raw,
+        manual: new Set(),
+      });
+    },
+  );
+
+  it("leaves a function that is not an object in place", () => {
+    const taken = takeFunctionRunBehaviors({ functions: ["text", null, []] });
+
+    expect(taken).toEqual({
+      ok: true,
+      spec: { functions: ["text", null, []] },
+      manual: new Set(),
+    });
+  });
+
+  it.each(["onPageLoad", "automatic"])("refuses %s", (runBehavior) => {
+    const taken = takeFunctionRunBehaviors({
+      functions: [{ name: "load", runBehavior }],
+    });
+
+    expect(taken.ok).toBe(false);
+    expect("refused" in taken ? taken.refused : "").toContain(
+      `"${runBehavior}" is not allowed for the function "load"`,
+    );
+  });
+
+  it("names the field of a value that is not a run behavior", () => {
+    const taken = takeFunctionRunBehaviors({
+      functions: [{ name: "a" }, { name: "b", runBehavior: 1 }],
+    });
+
+    expect("issues" in taken ? taken.issues[0].path : []).toEqual([
+      "functions",
+      1,
+      "runBehavior",
+    ]);
   });
 });

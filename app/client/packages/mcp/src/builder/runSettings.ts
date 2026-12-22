@@ -144,6 +144,77 @@ export function mayRunWithoutUser(dto: Record<string, unknown>): boolean {
 
 export const RUN_BEHAVIOR_NOT_ALLOWED = "run_behavior_not_allowed";
 
+// Takes `runBehavior` out of each function of a raw JS object spec, before the tool's own schema reads the spec.
+// The setting is not part of the object's definition: the definition is stored by the hash of the code, and the
+// code does not change with the setting.
+//
+// Only "manual" is accepted. A function that runs on page load can run queries with no user action, and nothing
+// here checks which queries it can reach. So "onPageLoad" and "automatic" are refused, and a user sets them in the
+// editor.
+//
+// Returns:
+// - `manual`: the names of the functions to pin to manual;
+// - `issues` when a value is not a run behavior;
+// - `refused` when a function asks for "onPageLoad" or "automatic".
+export function takeFunctionRunBehaviors(
+  raw: unknown,
+):
+  | { ok: true; spec: unknown; manual: Set<string> }
+  | { ok: false; issues: z.ZodIssue[] }
+  | { ok: false; refused: string } {
+  const manual = new Set<string>();
+  const functions = (raw as { functions?: unknown } | null)?.functions;
+
+  if (raw === null || typeof raw !== "object" || !Array.isArray(functions)) {
+    return { ok: true, spec: raw, manual };
+  }
+
+  const cleaned: unknown[] = [];
+
+  for (const [index, entry] of functions.entries()) {
+    if (
+      entry === null ||
+      typeof entry !== "object" ||
+      Array.isArray(entry) ||
+      !("runBehavior" in entry)
+    ) {
+      cleaned.push(entry);
+      continue;
+    }
+
+    const { runBehavior, ...rest } = entry as Record<string, unknown>;
+    const parsed = runBehaviorSchema.safeParse(runBehavior);
+
+    if (!parsed.success) {
+      return {
+        ok: false,
+        issues: parsed.error.issues.map((issue) => ({
+          ...issue,
+          path: ["functions", index, "runBehavior", ...issue.path],
+        })),
+      };
+    }
+
+    const name = typeof rest.name === "string" ? rest.name : `#${index}`;
+
+    if (parsed.data !== "manual") {
+      return {
+        ok: false,
+        refused: `runBehavior "${parsed.data}" is not allowed for the function "${name}": a function that runs with no user action can run any query. Only "manual" can be set here. A user can set "${parsed.data}" in the editor's function settings`,
+      };
+    }
+
+    manual.add(name);
+    cleaned.push(rest);
+  }
+
+  return {
+    ok: true,
+    spec: { ...(raw as Record<string, unknown>), functions: cleaned },
+    manual,
+  };
+}
+
 export function runBehaviorNotAllowedMessage(runBehavior: RunBehavior): string {
   return `runBehavior "${runBehavior}" is not allowed for this action. Only a read can run with no user action: a REST GET, a SQL SELECT, a Mongo find with no param values, a Redis read command, a Sheets read or a GraphQL query. An action that writes, sends email or reads param values stays "manual". Run it from a widget event or a JS object function`;
 }

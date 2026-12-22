@@ -886,6 +886,15 @@ export function renderJsObjectsGuide(): string {
     "  editor-authored, so recreate it rather than update it), or `none` (never written by the compiler).",
     "- `update_js_object` replaces the whole function set: start from the returned `definition`, change what you",
     "  need, and send every function back. Editor-authored JavaScript is never returned and never overwritten.",
+    "- When a function runs: `read_js_object` returns each function's `runBehavior` (`manual`, `onPageLoad` or",
+    "  `automatic`) in `signatures`. It is not part of the `definition`.",
+    '  - To keep a function from running on page load, add `"runBehavior": "manual"` to that function in',
+    "    `create_js_object` or `update_js_object`. It also stops the server from putting the function on page load",
+    "    when a widget reads its data.",
+    "  - `onPageLoad` and `automatic` are refused (`run_behavior_not_allowed`). A user sets them in the editor.",
+    "  - A function with no `runBehavior` keeps its setting when it keeps its name. A new function is manual.",
+    "  - The replace tools (`prepare_replace_js_object`, `confirm_replace_js_object`) do not take `runBehavior`.",
+    "    Replace the object first, then set `manual` with `update_js_object`.",
     "",
   );
 
