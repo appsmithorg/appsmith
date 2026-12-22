@@ -196,7 +196,7 @@ describe("APP-16375: the MCP-authored marker on a REST API", () => {
     expect(mcpAuthoredRestConfig(storedConfig())).toEqual({
       httpMethod: "POST",
       path: "/v1/users",
-      headers: [],
+      headers: [{ key: "Content-Type", value: "application/json" }],
       queryParameters: [{ key: "page", value: "2" }],
       body: '{"name":"Ada"}',
       bodyFormData: [],
@@ -354,5 +354,80 @@ describe("restApiSpecSchema — rejects injection and unbounded input", () => {
       "GET requests cannot include a body",
     );
     expect(() => compileRestApi(oversized)).toThrow("exceeds the size limit");
+  });
+});
+
+// The REST plugin takes the type of the request from the Content-Type header, not from the body type. Without the
+// header a JSON body goes out with no type, and an API that needs the type cannot read it.
+describe("the Content-Type header of a request with a body", () => {
+  function headersOf(spec: unknown) {
+    return compileRestApi(parse(spec)).headers;
+  }
+
+  const json = { type: "json", values: { name: { literal: "Ada" } } };
+  const form = {
+    type: "form",
+    fields: [{ key: "name", value: { literal: "Ada" } }],
+  };
+
+  it("adds application/json for a JSON body", () => {
+    expect(headersOf({ ...base, method: "POST", body: json })).toEqual([
+      { key: "Content-Type", value: "application/json" },
+    ]);
+  });
+
+  it("adds application/x-www-form-urlencoded for a form body", () => {
+    expect(headersOf({ ...base, method: "POST", body: form })).toEqual([
+      { key: "Content-Type", value: "application/x-www-form-urlencoded" },
+    ]);
+  });
+
+  it("keeps the other headers and adds the type after them", () => {
+    expect(
+      headersOf({
+        ...base,
+        method: "POST",
+        headers: [{ key: "Accept", value: "application/json" }],
+        body: json,
+      }),
+    ).toEqual([
+      { key: "Accept", value: "application/json" },
+      { key: "Content-Type", value: "application/json" },
+    ]);
+  });
+
+  it("keeps a Content-Type header that the caller supplies", () => {
+    expect(
+      headersOf({
+        ...base,
+        method: "POST",
+        headers: [
+          { key: "Content-Type", value: "application/x-www-form-urlencoded" },
+        ],
+        body: json,
+      }),
+    ).toEqual([
+      { key: "Content-Type", value: "application/x-www-form-urlencoded" },
+    ]);
+  });
+
+  it("adds no header to a request with no body", () => {
+    expect(headersOf(base)).toEqual([]);
+    expect(headersOf({ ...base, method: "DELETE" })).toEqual([]);
+  });
+
+  it("writes the header to the stored action, and get_action reads it back", () => {
+    const spec = parse({ ...base, method: "POST", body: json });
+    const { actionConfiguration } = buildRestActionDto(
+      spec,
+      compileRestApi(spec),
+    ) as { actionConfiguration: Record<string, unknown> };
+
+    expect(actionConfiguration.headers).toEqual([
+      { key: "Content-Type", value: "application/json" },
+    ]);
+    expect(
+      mcpAuthoredRestConfig(structuredClone(actionConfiguration))?.headers,
+    ).toEqual([{ key: "Content-Type", value: "application/json" }]);
   });
 });

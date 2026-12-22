@@ -290,6 +290,25 @@ function assertBodySafe(body: string): void {
   }
 }
 
+// Adds the Content-Type header that matches the body, unless the caller supplied one.
+//
+// The REST plugin takes the type of the request from this header, not from `apiContentType`. Without the header:
+// - a JSON body goes out with no type, and an API that needs the type cannot read the body.
+// - a form body is not sent as form fields.
+function withContentType(
+  headers: CompiledRestApi["headers"],
+  apiContentType: CompiledRestApi["apiContentType"],
+): CompiledRestApi["headers"] {
+  if (
+    apiContentType === "none" ||
+    headers.some(({ key }) => key === "Content-Type")
+  ) {
+    return headers;
+  }
+
+  return [...headers, { key: "Content-Type", value: apiContentType }];
+}
+
 export interface CompiledRestApi {
   path: string;
   queryParameters: { key: string; value: string }[];
@@ -320,7 +339,7 @@ export function compileRestApi(spec: RestApiSpec): CompiledRestApi {
       key,
       value: emitParameterValue(value),
     })),
-    headers: spec.headers ?? [],
+    headers: withContentType(spec.headers ?? [], compiledBody.apiContentType),
     ...compiledBody,
   };
 }

@@ -7660,7 +7660,7 @@ export function buildMcpServer(
 
     registerTool(
       "create_rest_api",
-      "Create a REST API action from a structured specification using an existing REST datasource. The datasource retains its server-side base URL and credentials. Supports safe path segments, dynamic path segments from widgets (pathParams, e.g. path '/us' + a zip from an input -> /us/{value}), query parameters, fixed headers, literals, and validated widget-property bindings. Idempotent by page + name.",
+      "Create a REST API action from a structured specification using an existing REST datasource. The datasource retains its server-side base URL and credentials. Supports safe path segments, dynamic path segments from widgets (pathParams, e.g. path '/us' + a zip from an input -> /us/{value}), query parameters, fixed headers, literals, and validated widget-property bindings. A JSON or form body adds the matching Content-Type header. A Content-Type header in the spec is kept as it is, so leave it out unless the API needs another type. Idempotent by page + name.",
       {
         api: z.record(z.unknown()),
         branch: gitBranchParamSchema.optional(),
