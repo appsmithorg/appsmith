@@ -34,6 +34,7 @@ import {
   buildRestActionDto,
   compileRestApi,
   mcpAuthoredRestConfig,
+  mcpRestRequest,
   restApiSpecSchema,
 } from "./builder/restApi.js";
 import { fingerprintDsl } from "./builder/semantic.js";
@@ -2328,6 +2329,17 @@ describe("M4 data layer — sub-flag gates the data tools", () => {
     expect(missing.error).toMatch(/widget "Nope" was not found/);
   });
 
+  it("names the nearest accepted widget type in a validation error of a tool", async () => {
+    const body = await callTool(createApi()(), "validate_app_spec", {
+      app: {
+        name: "Demo",
+        pages: [{ name: "Home", widgets: [{ type: "tabel", name: "T" }] }],
+      },
+    });
+
+    expect(JSON.stringify(body)).toContain('Did you mean \\"table\\"');
+  });
+
   it("create_query creates a parameterized query when the datasource is accessible", async () => {
     const createAction = jest.fn<
       Promise<{ id: string }>,
@@ -4187,6 +4199,38 @@ describe("M4 data layer — sub-flag gates the data tools", () => {
 
         expect(refusal.code).toBe("query_read_not_allowed");
         expect(refused.api.createAction).not.toHaveBeenCalled();
+      });
+
+      it("stores the request with the action, so get_action can return it", async () => {
+        const { api, call } = restApi();
+        const body = await call({
+          method: "POST",
+          queryParameters: [{ key: "page", value: { store: "page" } }],
+          body: { type: "json", values: { name: { literal: "A" } } },
+        });
+
+        expect(body.created).toBe(true);
+        expect(
+          mcpRestRequest(sentAction(api).actionConfiguration),
+        ).toMatchObject({
+          method: "POST",
+          path: "/users",
+          queryParameters: [{ key: "page", value: { store: "page" } }],
+        });
+      });
+
+      it("is refused when the queries cannot be read", async () => {
+        const { api, call } = restApi({
+          listActions: jest.fn(async () => ({}) as never),
+        });
+        const body = await call({
+          queryParameters: [
+            { key: "q", value: { widget: "SearchInput", property: "text" } },
+          ],
+        });
+
+        expect(body.code).toBe("query_read_not_allowed");
+        expect(api.createAction).not.toHaveBeenCalled();
       });
 
       it("is refused when the JS objects cannot be read", async () => {

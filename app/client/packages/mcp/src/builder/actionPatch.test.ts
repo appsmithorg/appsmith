@@ -7,7 +7,7 @@ import {
   updateActionSpecSchema,
 } from "./actionPatch.js";
 import { markMcpAuthoredBody } from "./query.js";
-import { mcpAuthoredRestConfig } from "./restApi.js";
+import { mcpAuthoredRestConfig, mcpRestRequest } from "./restApi.js";
 
 const revision = "a".repeat(64);
 const reference = {
@@ -135,6 +135,18 @@ describe("action lifecycle builders", () => {
         (dto.action as { actionConfiguration: unknown }).actionConfiguration,
       ),
     ).toMatchObject({ httpMethod: "GET", path: "/v1/users" });
+  });
+
+  it("stores the request of a REST update, so get_action can return it", () => {
+    const dto = buildUpdateActionDto(
+      parseUpdate({ ...reference, kind: "REST", rest }),
+    );
+
+    expect(
+      mcpRestRequest(
+        (dto.action as { actionConfiguration: unknown }).actionConfiguration,
+      ),
+    ).toMatchObject({ method: "GET", path: "/v1/users" });
   });
 
   it("stores an Oracle SQL update in formData", () => {
