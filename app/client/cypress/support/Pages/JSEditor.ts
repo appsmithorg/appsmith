@@ -155,6 +155,10 @@ export class JSEditor {
     this.toolbar.toggleSettings();
     cy.document().should((doc) => {
       expect(doc.querySelectorAll(this.formatOnSaveLocator)).to.have.length(0);
+      // The toolbar is still there, so only the settings closed.
+      expect(doc.querySelectorAll(this.settingsTriggerLocator)).to.have.length(
+        1,
+      );
     });
   }
 
