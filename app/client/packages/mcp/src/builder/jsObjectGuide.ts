@@ -86,6 +86,8 @@ const FN_DESCRIPTIONS: Record<Fn, string> = {
     "whole calendar days from the first date to the second (negative when the second is earlier)",
   isoDate:
     "a date as local `YYYY-MM-DD` text, for display or a date column; null for a missing or invalid date",
+  toJson:
+    'a value as JSON text (`{"a":1}`), for a request value that an API reads as JSON; a missing value gives `"null"`',
   formatDate:
     'a date as display text from a literal pattern, in UTC unless a literal IANA time zone is given third (`"America/New_York"`). Tokens: `yyyy` `yy` (year), `MMMM` `MMM` `MM` `M` (month: November, Nov, 11, 11), `dd` `d` (day), `EEEE` `EEE` (weekday: Monday, Mon), `HH` `H` (24-hour), `hh` `h` (12-hour), `mm` (minutes), `ss` (seconds), `a` (AM or PM), `z` (zone name such as UTC or EST). Spaces and `, . : / ( ) -` print as they are; quote other text, as in `"MMM d, yyyy \'at\' h:mm a"`. `YYYY-MM-DD` text prints as that calendar day in any zone. Null for a missing or invalid date. Each call costs about 40 microseconds, so for a large table prefer the table column\'s own date format over formatDate inside map',
 };
@@ -136,7 +138,15 @@ export const FN_GROUPS: { title: string; names: Fn[] }[] = [
   },
   {
     title: "Conversions and checks",
-    names: ["number", "string", "boolean", "isEmpty", "coalesce", "get"],
+    names: [
+      "number",
+      "string",
+      "boolean",
+      "isEmpty",
+      "coalesce",
+      "get",
+      "toJson",
+    ],
   },
   { title: "Numbers", names: ["round", "abs", "min", "max"] },
   {

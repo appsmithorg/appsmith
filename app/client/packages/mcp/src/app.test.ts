@@ -3978,6 +3978,88 @@ describe("M4 data layer — sub-flag gates the data tools", () => {
       expect(api.setActionRunBehaviour).toHaveBeenCalledWith("a1", "MANUAL");
     });
 
+    it("pins a write to manual when the spec gives no run behavior", async () => {
+      const { api, call } = restApi();
+      const body = await call({ method: "POST" });
+
+      expect(body.created).toBe(true);
+      expect(body.pinnedManual).toBe(true);
+      expect(api.setActionRunBehaviour).toHaveBeenCalledWith("a1", "MANUAL");
+    });
+
+    it("leaves a read as the server created it when the spec gives no run behavior", async () => {
+      const { api, call } = restApi();
+      const body = await call({});
+
+      expect(body.created).toBe(true);
+      expect(body.pinnedManual).toBeUndefined();
+      expect(api.setActionRunBehaviour).not.toHaveBeenCalled();
+    });
+
+    it("removes a write again when it cannot be pinned to manual", async () => {
+      const { api, call } = restApi({
+        setActionRunBehaviour: jest.fn(async () => {
+          throw new Error("boom");
+        }),
+      });
+      const body = await call({ method: "POST" });
+
+      expect(body.created).toBe(false);
+      expect(body.code).toBe("run_behaviour_not_pinned");
+      expect(api.deleteAction).toHaveBeenCalledWith("a1");
+    });
+
+    describe("a computed value that reads query data", () => {
+      const reading = (query: string) => ({
+        queryParameters: [
+          { key: "segment", value: { expr: { query, field: "id" } } },
+        ],
+      });
+      const other = (runBehaviour: string) => ({
+        listActions: jest.fn(async () => [
+          { id: "a0", name: "loadSegment", pageId: "p1", runBehaviour },
+        ]),
+      });
+
+      it.each(["ON_PAGE_LOAD", "AUTOMATIC"])(
+        "is accepted when the query already runs with no user action (%s)",
+        async (runBehaviour) => {
+          const { api, call } = restApi(other(runBehaviour));
+          const body = await call(reading("loadSegment"));
+
+          expect(body.created).toBe(true);
+          expect(sentAction(api).actionConfiguration.queryParameters).toEqual([
+            { key: "segment", value: "{{ loadSegment.data?.id }}" },
+          ]);
+        },
+      );
+
+      it("is refused when the query is manual, because the read could put it on page load", async () => {
+        const { api, call } = restApi(other("MANUAL"));
+        const body = await call(reading("loadSegment"));
+
+        expect(body.code).toBe("query_read_not_allowed");
+        expect(String(body.error)).toContain("loadSegment");
+        expect(api.createAction).not.toHaveBeenCalled();
+      });
+
+      it("is refused when the query is not on the page", async () => {
+        const { api, call } = restApi(other("ON_PAGE_LOAD"));
+        const body = await call(reading("missing"));
+
+        expect(body.code).toBe("query_not_found");
+        expect(api.createAction).not.toHaveBeenCalled();
+      });
+
+      it("is refused when the action reads its own data", async () => {
+        const { api, call } = restApi(other("ON_PAGE_LOAD"));
+        const body = await call(reading("listUsers"));
+
+        expect(body.code).toBe("query_read_not_allowed");
+        expect(api.createAction).not.toHaveBeenCalled();
+      });
+    });
+
     it.each([
       ["onPageLoad", "ON_PAGE_LOAD"],
       ["automatic", "AUTOMATIC"],
@@ -9198,6 +9280,21 @@ describe("governance-wrapped layout mutations", () => {
         })
       ).body;
     }
+
+    it("refuses a rewrite whose computed value reads a query that is not on the page", async () => {
+      const { mcp, updateAction } = server(storedRest("GET"));
+      const body = await update(mcp, {
+        rest: {
+          ...REST_SPEC,
+          queryParameters: [
+            { key: "s", value: { expr: { query: "missing", field: "id" } } },
+          ],
+        },
+      });
+
+      expect(body.code).toBe("query_not_found");
+      expect(updateAction).not.toHaveBeenCalled();
+    });
 
     it("sets only the run behavior, and returns the new revision", async () => {
       const { mcp, setActionRunBehaviour, updateAction } = server(

@@ -719,7 +719,8 @@ const CORE_TOOL_LIST: { name: string; gate: CoreToolGate; summary: string }[] =
     {
       name: "create_rest_api",
       gate: "data",
-      summary: "structured REST action",
+      summary:
+        "structured REST action; a request value is a literal, a widget property, a store key or a computed { expr } (nested objects and arrays, toJson)",
     },
     {
       name: "get_action",

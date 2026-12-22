@@ -228,8 +228,10 @@ import {
   mcpAuthoredRestConfig,
   restTimeoutPatch,
   compileRestApi,
+  restApiQueryReads,
   restApiSpecSchema,
 } from "./builder/restApi.js";
+import type { RestApiSpec } from "./builder/restApi.js";
 import {
   canonicalStableSerialize,
   fingerprintDsl,
@@ -2174,7 +2176,7 @@ async function fetchGitState(
 
 // Added to the description of each query tool and of update_action.
 const runSettingsHint =
-  " Run settings, both optional, in the spec: runBehavior 'manual' | 'onPageLoad' | 'automatic' says when the action runs, and timeoutMs (100 to 60000, server default 10000) says how long it may run. Without runBehavior, a read runs on page load and anything else is manual. 'onPageLoad' and 'automatic' are only allowed for a read (REST GET, SQL SELECT, Mongo find with no param values, Redis read command, Sheets read, GraphQL query); a write, an email or a query that reads param values is refused with code run_behavior_not_allowed and stays manual. 'automatic' runs the action again when a value it reads changes, and needs reactive actions on the instance. Use 'manual' for a query that a JS object function runs page by page.";
+  " Run settings, both optional, in the spec: runBehavior 'manual' | 'onPageLoad' | 'automatic' says when the action runs, and timeoutMs (100 to 60000, server default 10000) says how long it may run. Without runBehavior, a read runs on page load, and anything else is pinned to manual (the answer has pinnedManual: true), so it never runs on page load because a widget reads its data. 'onPageLoad' and 'automatic' are only allowed for a read (REST GET, SQL SELECT, Mongo find with no param values, Redis read command, Sheets read, GraphQL query); a write, an email or a query that reads param values is refused with code run_behavior_not_allowed and stays manual. 'automatic' runs the action again when a value it reads changes, and needs reactive actions on the instance. Use 'manual' for a query that a JS object function runs page by page.";
 
 // Pins the named functions of a JS object to Manual run behaviour, by the function ids in `collection`. Returns:
 // - `failures`: one entry for each function that could not be pinned. Such a function keeps the run behaviour it
@@ -2294,6 +2296,9 @@ async function pinManualRunBehaviour(
 // - "onPageLoad" and "automatic" run the action with no user action. They are allowed only for an action that its
 //   builder marked as a read (`executeOnLoad: true`). Any other action is refused before the create.
 // - "manual" fails closed: if the pin fails, the action is removed again.
+// - An action that is not a read is pinned to manual too, when the spec gives no run behaviour. The server creates
+//   it as manual, but it would switch an action that no user pinned onto page load as soon as a widget, or an
+//   action that runs on page load, reads its data. The answer then has `pinnedManual: true`.
 // - If "onPageLoad" or "automatic" cannot be set, the action stays as the server created it, and the answer says so.
 //
 // `report` holds the keys to add to the tool answer.
@@ -2329,13 +2334,23 @@ async function createActionWithRunSettings(
   const report: Record<string, unknown> =
     timeoutMs === undefined ? {} : { timeoutMs };
 
-  if (runBehavior === undefined) return { ok: true, created, report };
+  const pinsWrite = runBehavior === undefined && !mayRunWithoutUser(dto);
 
-  if (runBehavior === "manual") {
+  if (runBehavior === undefined && !pinsWrite) {
+    return { ok: true, created, report };
+  }
+
+  if (runBehavior === "manual" || pinsWrite) {
     const pinned = await pinManualRunBehaviour(api, created);
 
     if (pinned.ok) {
-      return { ok: true, created, report: { ...report, runBehavior } };
+      return {
+        ok: true,
+        created,
+        report: pinsWrite
+          ? { ...report, pinnedManual: true }
+          : { ...report, runBehavior },
+      };
     }
 
     return {
@@ -2352,6 +2367,9 @@ async function createActionWithRunSettings(
   }
 
   const actionId = (created as { id?: unknown } | null)?.id;
+
+  // Only "onPageLoad" and "automatic" reach this point.
+  if (runBehavior === undefined) return { ok: true, created, report };
 
   try {
     if (typeof actionId !== "string") {
@@ -3061,6 +3079,51 @@ function fingerprintJsList(collections: unknown): string {
 
 // Idempotency lookup: an existing action on the same page with the same name (the server rejects duplicates, so we
 // return the existing one instead of erroring on a retry).
+// Checks the queries whose data the computed values of a REST request read. Returns a refusal, or undefined.
+//
+// The server runs a query on page load when something that runs on page load reads its data, unless a user set
+// the query's run behaviour. So a read of a manual query could make that query run with no user action, and
+// nothing here knows that the query is a read. A read is accepted only when the query already runs on page load
+// or automatically. An agent gets a query there with update_action, which only accepts a read.
+function restQueryReadProblem(
+  actions: unknown,
+  spec: RestApiSpec,
+): { error: string; code: string } | undefined {
+  for (const name of restApiQueryReads(spec)) {
+    if (name === spec.name) {
+      return {
+        error: `"${name}" cannot read its own data in a request value`,
+        code: "query_read_not_allowed",
+      };
+    }
+
+    const found = findExistingAction(actions, name, spec.pageId);
+    const onPage =
+      found !== undefined &&
+      ((found as { pageId?: unknown }).pageId ??
+        (found as { unpublishedAction?: { pageId?: unknown } })
+          .unpublishedAction?.pageId) === spec.pageId;
+
+    if (!onPage) {
+      return {
+        error: `query "${name}" was not found on this page`,
+        code: "query_not_found",
+      };
+    }
+
+    const { runBehavior } = runSettingsOf(found);
+
+    if (runBehavior !== "onPageLoad" && runBehavior !== "automatic") {
+      return {
+        error: `a request value cannot read the data of "${name}", because "${name}" does not run on page load or automatically, and the read could make it run with no user action. Set its runBehavior to 'onPageLoad' with update_action first (only a read can get it). Or let a JS object function store the data, and read it with { store }`,
+        code: "query_read_not_allowed",
+      };
+    }
+  }
+
+  return undefined;
+}
+
 function findExistingAction(
   list: unknown,
   name: string,
@@ -7946,7 +8009,7 @@ export function buildMcpServer(
 
     registerTool(
       "create_rest_api",
-      "Create a REST API action from a structured specification using an existing REST datasource. The datasource retains its server-side base URL and credentials. Supports safe path segments, dynamic path segments from widgets (pathParams, e.g. path '/us' + a zip from an input -> /us/{value}), query parameters, fixed headers, literals, and validated widget-property bindings. A JSON or form body adds the matching Content-Type header. A Content-Type header in the spec is kept as it is, so leave it out unless the API needs another type. Idempotent by page + name." +
+      "Create a REST API action from a structured specification using an existing REST datasource. The datasource retains its server-side base URL and credentials. Supports safe path segments, dynamic path segments from widgets (pathParams, e.g. path '/us' + a zip from an input -> /us/{value}), query parameters, fixed headers, literals, and validated widget-property bindings. A JSON or form body adds the matching Content-Type header. A Content-Type header in the spec is kept as it is, so leave it out unless the API needs another type. Idempotent by page + name. A value (in body values, form fields, queryParameters and pathParams) is one of: { literal }, { widget, property }, { store: 'key' } (a key of the Appsmith store), or { expr: <tree> }, a computed value in the expression grammar of the JS object guide (get_guide 'js-objects'). An expr builds a nested object or array ({ object: { to: { array: [{ widget, property }] } } }) and reads widgets, the store, the signed-in user and query data; fn toJson turns a value into JSON text for a parameter. An expr has no call, param, var or constant, and no text with { or }. An expr may read { query } only when that query is on the same page and already runs on page load or automatically (code query_read_not_allowed otherwise); for a manual query, let a JS object function store the data and read { store }." +
         runSettingsHint,
       {
         api: z.record(z.unknown()),
@@ -8003,11 +8066,8 @@ export function buildMcpServer(
           });
         }
 
-        const existing = findExistingAction(
-          await api.listActions(spec.applicationId),
-          spec.name,
-          spec.pageId,
-        );
+        const actions = await api.listActions(spec.applicationId);
+        const existing = findExistingAction(actions, spec.name, spec.pageId);
 
         if (existing !== undefined) {
           return result({
@@ -8016,6 +8076,10 @@ export function buildMcpServer(
             action: projectAction(existing),
           });
         }
+
+        const readProblem = restQueryReadProblem(actions, spec);
+
+        if (readProblem) return result({ created: false, ...readProblem });
 
         try {
           const compiled = compileRestApi(spec);
@@ -9121,6 +9185,26 @@ export function buildMcpServer(
                   "an update must keep the action on a datasource of the same plugin, such as PostgreSQL to PostgreSQL. To use a datasource of another plugin, create a new query with create_query or create_rest_api",
               });
             }
+          }
+
+          // A computed value of a REST request may read query data. See restQueryReadProblem.
+          if (
+            parsed.data.kind === "REST" &&
+            parsed.data.rest !== undefined &&
+            restApiQueryReads(parsed.data.rest).length > 0
+          ) {
+            const readProblem =
+              scope.container === undefined
+                ? restQueryReadProblem(
+                    await api.listActions(scope.id),
+                    parsed.data.rest,
+                  )
+                : {
+                    error: `a request value cannot read query data in a ${scope.noun}`,
+                    code: "query_read_not_allowed",
+                  };
+
+            if (readProblem) return result(readProblem);
           }
 
           // Run settings (runBehavior and timeoutMs).

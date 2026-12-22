@@ -2,6 +2,7 @@ import {
   buildRestActionDto,
   compileRestApi,
   mcpAuthoredRestConfig,
+  restApiQueryReads,
   restApiSpecSchema,
 } from "./restApi.js";
 
@@ -429,5 +430,184 @@ describe("the Content-Type header of a request with a body", () => {
     expect(
       mcpAuthoredRestConfig(structuredClone(actionConfiguration))?.headers,
     ).toEqual([{ key: "Content-Type", value: "application/json" }]);
+  });
+});
+
+describe("computed request values: { expr } and { store }", () => {
+  const recipients = {
+    expr: {
+      object: {
+        to: { array: [{ widget: "EmailInput", property: "text" }] },
+        tags: { store: "tags" },
+        count: {
+          fn: "length",
+          args: [{ widget: "Recipients", property: "selectedRows" }],
+        },
+      },
+    },
+  };
+
+  // The text between `{{ ` and ` }}` of a compiled value.
+  function codeOf(value: string): string {
+    expect(value.startsWith("{{ ")).toBe(true);
+    expect(value.endsWith(" }}")).toBe(true);
+
+    return value.slice(3, -3);
+  }
+
+  it("compiles a nested object with bindings into one JSON body value", () => {
+    const compiled = compileRestApi(
+      parse({
+        ...base,
+        method: "POST",
+        body: {
+          type: "json",
+          values: { subject: { literal: "Hi" }, payload: recipients },
+        },
+      }),
+    );
+
+    expect(compiled.body.startsWith('{"subject":"Hi","payload":{{ ')).toBe(
+      true,
+    );
+    expect(compiled.body.endsWith(" }}}")).toBe(true);
+
+    const code = compiled.body.slice(
+      '{"subject":"Hi","payload":{{ '.length,
+      -4,
+    );
+    const evaluate = new Function(
+      "EmailInput",
+      "Recipients",
+      "appsmith",
+      `return ${code};`,
+    );
+
+    expect(
+      evaluate(
+        { text: "a@example.com" },
+        { selectedRows: [1, 2, 3] },
+        { store: { tags: ["x"] } },
+      ),
+    ).toEqual({ to: ["a@example.com"], tags: ["x"], count: 3 });
+  });
+
+  it("compiles an expr in a query parameter, a form field and a path segment", () => {
+    const lower = {
+      expr: {
+        fn: "lower",
+        args: [{ widget: "EmailInput", property: "text" }],
+      },
+    };
+    const compiled = compileRestApi(
+      parse({
+        ...base,
+        method: "POST",
+        pathParams: [{ literal: "segments" }, lower],
+        queryParameters: [{ key: "email", value: lower }],
+        body: { type: "form", fields: [{ key: "email", value: lower }] },
+      }),
+    );
+    const evaluate = (code: string) =>
+      new Function("EmailInput", `return ${code};`)({ text: "A@B.Com" });
+
+    expect(compiled.path.startsWith("/v1/users/segments/{{ ")).toBe(true);
+    expect(
+      evaluate(codeOf(compiled.path.slice("/v1/users/segments/".length))),
+    ).toBe("a@b.com");
+    expect(evaluate(codeOf(compiled.queryParameters[0].value))).toBe("a@b.com");
+    expect(evaluate(codeOf(compiled.bodyFormData[0].value))).toBe("a@b.com");
+  });
+
+  it("reads a store key with { store }", () => {
+    const compiled = compileRestApi(
+      parse({
+        ...base,
+        pathParams: [{ store: "segmentId" }],
+        queryParameters: [{ key: "cursor", value: { store: "cursor" } }],
+      }),
+    );
+
+    expect(compiled.path).toBe("/v1/users/{{ appsmith.store.segmentId }}");
+    expect(compiled.queryParameters).toEqual([
+      { key: "cursor", value: "{{ appsmith.store.cursor }}" },
+    ]);
+  });
+
+  it("sends an object as JSON text with toJson", () => {
+    const compiled = compileRestApi(
+      parse({
+        ...base,
+        queryParameters: [
+          {
+            key: "filter",
+            value: {
+              expr: {
+                fn: "toJson",
+                args: [
+                  {
+                    object: {
+                      email: { widget: "EmailInput", property: "text" },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        ],
+      }),
+    );
+
+    expect(
+      new Function(
+        "EmailInput",
+        `return ${codeOf(compiled.queryParameters[0].value)};`,
+      )({ text: "a@b.com" }),
+    ).toBe('{"email":"a@b.com"}');
+  });
+
+  it.each([
+    ["a function call", { call: { object: "Helpers", function: "make" } }],
+    ["a parameter", { param: "x" }],
+    ["a brace in text", { fn: "concat", args: ["{", "x"] }],
+    ["an unknown function", { fn: "eval", args: ["1"] }],
+    ["raw code", "{{ evil() }}"],
+  ])("refuses %s in an expr", (_name, expr) => {
+    expect(
+      restApiSpecSchema.safeParse({
+        ...base,
+        queryParameters: [{ key: "q", value: { expr } }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("still refuses a body with a raw binding next to an expr", () => {
+    expect(
+      restApiSpecSchema.safeParse({
+        ...base,
+        method: "POST",
+        body: {
+          type: "json",
+          values: { a: recipients, b: { literal: "{{ evil() }}" } },
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("lists the queries an expr reads", () => {
+    const spec = parse({
+      ...base,
+      method: "POST",
+      pathParams: [{ expr: { query: "GetSegment", field: "id" } }],
+      queryParameters: [
+        { key: "a", value: { expr: { query: "GetUsers", field: "total" } } },
+      ],
+      body: {
+        type: "json",
+        values: { b: { expr: { array: [{ query: "GetUsers" }] } } },
+      },
+    });
+
+    expect(restApiQueryReads(spec).sort()).toEqual(["GetSegment", "GetUsers"]);
   });
 });

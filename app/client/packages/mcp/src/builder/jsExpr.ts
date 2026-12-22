@@ -259,6 +259,8 @@ const FNS = Object.freeze({
   // A date as display text from a literal pattern, in UTC or a literal IANA time zone. Workflows run on the server,
   // where there is no viewer time zone, so UTC is the default.
   formatDate: [2, 3],
+  // A value as JSON text, for a request value that an API reads as JSON.
+  toJson: [1, 1],
 } as const);
 
 export type Fn = keyof typeof FNS;
@@ -1706,6 +1708,9 @@ export function compileExpr(expr: Expr): string {
         return `((a, b) => { if (a === null || b === null) { return null; } a.setHours(0, 0, 0, 0); b.setHours(0, 0, 0, 0); return Math.round((b.getTime() - a.getTime()) / 86400000); })(${LOCAL_DATE_OF}(${a[0]}), ${LOCAL_DATE_OF}(${a[1]}))`;
       case "isoDate":
         return `((d) => d === null ? null : String(d.getFullYear()).padStart(4, "0") + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"))(${LOCAL_DATE_OF}(${a[0]}))`;
+      case "toJson":
+        // JSON.stringify gives undefined for a missing value. The text "null" keeps the result a string.
+        return `((v) => v === undefined ? "null" : JSON.stringify(v))(${a[0]})`;
       case "formatDate":
         return compileFormatDate(
           a[0],

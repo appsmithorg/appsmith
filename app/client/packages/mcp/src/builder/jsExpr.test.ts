@@ -765,6 +765,14 @@ describe("jsExpr — every fn and op compiles to valid JS that computes the expe
       [["2028-01-01", "2029-01-01"], 366],
       [["2026-10-31", false], null],
     ],
+    toJson: [
+      [
+        [{ object: { a: 1, b: { array: ["x", null] } } }],
+        '{"a":1,"b":["x",null]}',
+      ],
+      [["text"], '"text"'],
+      [[null], "null"],
+    ],
     isoDate: [
       [["2026-10-31"], "2026-10-31"],
       [[{ fn: "addYears", args: ["2026-10-31", 1] }], "2027-10-31"],

@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { RAW_EXPRESSION, storedId } from "./schema.js";
+import {
+  bindingExprProblem,
+  bindingExprQueries,
+  bindingExprSchema,
+  compileBindingExpr,
+} from "./bindingExpr.js";
+import type { Expr } from "./jsExpr.js";
+import { RAW_EXPRESSION, storedId, storeKeySchema } from "./schema.js";
 import { canonicalStableSerialize } from "./semantic.js";
 
 const MAX_BODY_BYTES = 8 * 1024;
@@ -34,6 +41,24 @@ const literalScalar = z.union([
   z.null(),
 ]);
 
+// A computed value: a tree of the closed expression grammar (jsExpr.ts), with the rules of a widget binding
+// (bindingExpr.ts). It may build a nested object or array, and read widgets, the store, the signed-in user and
+// query data. The agent writes no code: compileExpr owns every character of the binding.
+const exprRef = bindingExprSchema.superRefine((value, ctx) => {
+  const problem = bindingExprProblem(value.expr);
+
+  if (problem) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: problem,
+      path: ["expr"],
+    });
+  }
+});
+
+// A key of the Appsmith store. Short form of `{ expr: { store: key } }`.
+const storeRef = z.object({ store: storeKeySchema }).strict();
+
 const valueRef = z.union([
   z.object({ literal: literalScalar }).strict(),
   z
@@ -46,6 +71,8 @@ const valueRef = z.union([
         .regex(PROPERTY_PATH, "must be a dotted identifier path"),
     })
     .strict(),
+  storeRef,
+  exprRef,
 ]);
 
 const keyValueRef = z
@@ -58,6 +85,7 @@ const keyValueRef = z
 // A single dynamic path segment: either a safe literal segment, or a validated widget-property reference (e.g. a
 // zip code from an input). Literal segments use the same conservative charset as the static path; a widget
 // reference compiles to `{{ Widget.property }}` and is checked by SAFE_BINDING. The agent never writes raw `{{ }}`.
+// A segment may also be a store key or a computed value, as in valueRef.
 const pathSegmentRef = z.union([
   z
     .object({
@@ -78,6 +106,8 @@ const pathSegmentRef = z.union([
         .regex(PROPERTY_PATH, "must be a dotted identifier path"),
     })
     .strict(),
+  storeRef,
+  exprRef,
 ]);
 
 const safePath = z
@@ -187,10 +217,37 @@ type ValueRef = z.infer<typeof valueRef>;
 type PathSegmentRef = z.infer<typeof pathSegmentRef>;
 type RestBody = z.infer<typeof body>;
 
-function emitValue(value: ValueRef): string {
+// The tree of a store key or a computed value, or undefined for a literal or a widget reference.
+function exprOf(value: ValueRef | PathSegmentRef): Expr | undefined {
+  if ("expr" in value) return value.expr;
+
+  if ("store" in value) return { store: value.store };
+
+  return undefined;
+}
+
+// The bindings compileExpr wrote for one request. assertBodySafe checks every other binding against SAFE_BINDING.
+// It skips these: their code holds braces and quotes, and bindingExprProblem already checked the tree.
+type ComputedBindings = Set<string>;
+
+function emitComputed(expr: Expr, computed: ComputedBindings): string {
+  const binding = compileBindingExpr(expr);
+
+  computed.add(binding);
+
+  return binding;
+}
+
+function emitValue(value: ValueRef, computed: ComputedBindings): string {
   if ("literal" in value) {
     return JSON.stringify(value.literal);
   }
+
+  const expr = exprOf(value);
+
+  if (expr !== undefined) return emitComputed(expr, computed);
+
+  if (!("widget" in value)) throw new Error("unknown request value");
 
   const binding = `{{ ${value.widget}.${value.property} }}`;
 
@@ -202,10 +259,19 @@ function emitValue(value: ValueRef): string {
 }
 
 // A single path segment: a literal (already a safe segment) or a widget reference compiled to a checked binding.
-function emitPathSegment(segment: PathSegmentRef): string {
+function emitPathSegment(
+  segment: PathSegmentRef,
+  computed: ComputedBindings,
+): string {
   if ("literal" in segment) {
     return segment.literal;
   }
+
+  const expr = exprOf(segment);
+
+  if (expr !== undefined) return emitComputed(expr, computed);
+
+  if (!("widget" in segment)) throw new Error("unknown path segment");
 
   const binding = `{{ ${segment.widget}.${segment.property} }}`;
 
@@ -217,24 +283,30 @@ function emitPathSegment(segment: PathSegmentRef): string {
 }
 
 // Appends any dynamic segments after the static path: "/us" + [zip] -> "/us/{{ ZipInput.text }}".
-function compilePath(spec: RestApiSpec): string {
+function compilePath(spec: RestApiSpec, computed: ComputedBindings): string {
   const base = spec.path.endsWith("/") ? spec.path.slice(0, -1) : spec.path;
   const suffix = (spec.pathParams ?? [])
-    .map((segment) => `/${emitPathSegment(segment)}`)
+    .map((segment) => `/${emitPathSegment(segment, computed)}`)
     .join("");
 
   return `${base}${suffix}`;
 }
 
-function emitParameterValue(value: ValueRef): string {
+function emitParameterValue(
+  value: ValueRef,
+  computed: ComputedBindings,
+): string {
   return "literal" in value
     ? value.literal === null
       ? "null"
       : String(value.literal)
-    : emitValue(value);
+    : emitValue(value, computed);
 }
 
-function compileBody(body: RestBody | undefined): {
+function compileBody(
+  body: RestBody | undefined,
+  computed: ComputedBindings,
+): {
   body: string;
   bodyFormData: { key: string; value: string }[];
   apiContentType:
@@ -251,14 +323,14 @@ function compileBody(body: RestBody | undefined): {
       body: "",
       bodyFormData: body.fields.map(({ key, value }) => ({
         key,
-        value: emitParameterValue(value),
+        value: emitParameterValue(value, computed),
       })),
       apiContentType: "application/x-www-form-urlencoded",
     };
   }
 
   const entries = Object.entries(body.values).map(
-    ([key, value]) => `${JSON.stringify(key)}:${emitValue(value)}`,
+    ([key, value]) => `${JSON.stringify(key)}:${emitValue(value, computed)}`,
   );
 
   return {
@@ -268,9 +340,17 @@ function compileBody(body: RestBody | undefined): {
   };
 }
 
-function assertBodySafe(body: string): void {
-  if (Buffer.byteLength(body, "utf8") > MAX_BODY_BYTES) {
+function assertBodySafe(text: string, computed: ComputedBindings): void {
+  if (Buffer.byteLength(text, "utf8") > MAX_BODY_BYTES) {
     throw new Error("compiled REST body exceeds the size limit");
+  }
+
+  // Take out the bindings compileExpr wrote, then check what is left as before. A literal cannot hold `{{`, so
+  // no caller text can match one of these bindings.
+  let body = text;
+
+  for (const binding of computed) {
+    body = body.split(binding).join("null");
   }
 
   if (/\$\{|`/.test(body)) {
@@ -328,20 +408,46 @@ export function compileRestApi(spec: RestApiSpec): CompiledRestApi {
     throw new Error("GET requests cannot include a body");
   }
 
-  const compiledBody = compileBody(spec.body);
+  const computed: ComputedBindings = new Set();
+  const compiledBody = compileBody(spec.body, computed);
 
-  assertBodySafe(compiledBody.body);
-  compiledBody.bodyFormData.forEach((field) => assertBodySafe(field.value));
+  assertBodySafe(compiledBody.body, computed);
+  compiledBody.bodyFormData.forEach((field) =>
+    assertBodySafe(field.value, computed),
+  );
 
   return {
-    path: compilePath(spec),
+    path: compilePath(spec, computed),
     queryParameters: (spec.queryParameters ?? []).map(({ key, value }) => ({
       key,
-      value: emitParameterValue(value),
+      value: emitParameterValue(value, computed),
     })),
     headers: withContentType(spec.headers ?? [], compiledBody.apiContentType),
     ...compiledBody,
   };
+}
+
+// The queries whose data the computed values of a request read. The tool checks each name against the page.
+export function restApiQueryReads(spec: RestApiSpec): string[] {
+  const values: (ValueRef | PathSegmentRef)[] = [
+    ...(spec.pathParams ?? []),
+    ...(spec.queryParameters ?? []).map(({ value }) => value),
+    ...(spec.body?.type === "json" ? Object.values(spec.body.values) : []),
+    ...(spec.body?.type === "form"
+      ? spec.body.fields.map(({ value }) => value)
+      : []),
+  ];
+  const names = new Set<string>();
+
+  for (const value of values) {
+    const expr = exprOf(value);
+
+    if (expr !== undefined) {
+      for (const name of bindingExprQueries(expr)) names.add(name);
+    }
+  }
+
+  return [...names];
 }
 
 // The config get_action shows for a REST API the MCP wrote. Headers are only Accept and Content-Type (see
