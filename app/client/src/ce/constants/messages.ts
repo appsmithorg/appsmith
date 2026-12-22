@@ -2871,6 +2871,18 @@ export const JS_EDITOR_SETTINGS = {
   ON_LOAD_TITLE: () => "Choose functions run behavior",
 };
 
+export const JS_EDITOR_FORMAT = {
+  FORMAT_CODE: () => "Format code",
+  FORMAT_SELECTION: () => "Format selection",
+  SETTINGS_TITLE: () => "Code formatting",
+  FORMAT_ON_SAVE: () => "Format on save",
+  FORMAT_ON_SAVE_DESCRIPTION: (shortcut: string) =>
+    `Format the code when you press ${shortcut}. Applies to all JS objects, in this browser only.`,
+  SYNTAX_ERROR: (line: number) =>
+    `Could not format the code. There is a syntax error near line ${line}.`,
+  FAILED: () => "Could not format the code.",
+};
+
 export const CUSTOM_WIDGET_BUILDER_TAB_TITLE = {
   AI: () => "AI",
   HTML: () => "HTML",
