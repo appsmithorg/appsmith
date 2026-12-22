@@ -24,6 +24,9 @@ class GitRouteOperationPermissionTest {
                 GitRouteOperation.TOGGLE_AUTO_DEPLOYMENT,
                 GitRouteOperation.GENERATE_GIT_TOKEN);
 
+        // When
+        // The permission helper is queried for each operation above.
+
         // Then
         assertThat(whitelisted).allSatisfy(operation -> {
             assertThat(operation.requiresGitOperation()).isFalse();
@@ -33,10 +36,17 @@ class GitRouteOperationPermissionTest {
 
     @Test
     void should_storeTheNamedPermission_when_operationDeclaresOne() {
+        // Given
+        GitRouteOperation disconnect = GitRouteOperation.DISCONNECT;
+        GitRouteOperation setDefaultBranch = GitRouteOperation.SET_DEFAULT_BRANCH;
+
+        // When
+        GitRouteOperation.Permission disconnectPermission = disconnect.getPermission();
+        GitRouteOperation.Permission setDefaultBranchPermission = setDefaultBranch.getPermission();
+
         // Then
-        assertThat(GitRouteOperation.DISCONNECT.getPermission()).isEqualTo(GitRouteOperation.Permission.GIT_CONNECT);
-        assertThat(GitRouteOperation.SET_DEFAULT_BRANCH.getPermission())
-                .isEqualTo(GitRouteOperation.Permission.DEFAULT_BRANCH);
+        assertThat(disconnectPermission).isEqualTo(GitRouteOperation.Permission.GIT_CONNECT);
+        assertThat(setDefaultBranchPermission).isEqualTo(GitRouteOperation.Permission.DEFAULT_BRANCH);
     }
 
     @Test
@@ -56,8 +66,11 @@ class GitRouteOperationPermissionTest {
                 GitRouteOperation.TOGGLE_AUTO_DEPLOYMENT,
                 GitRouteOperation.GENERATE_GIT_TOKEN);
 
+        // When
+        Set<GitRouteOperation> routedOperations = EnumSet.complementOf(EnumSet.copyOf(namedOrSkipped));
+
         // Then
-        assertThat(EnumSet.complementOf(EnumSet.copyOf(namedOrSkipped))).allSatisfy(operation -> {
+        assertThat(routedOperations).allSatisfy(operation -> {
             assertThat(operation.requiresGitOperation()).isTrue();
             assertThat(operation.getPermission()).isEqualTo(GitRouteOperation.Permission.EDIT);
         });
