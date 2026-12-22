@@ -235,12 +235,25 @@ export class McpGovernanceCoordinator {
 
     const now = this.now().getTime();
 
-    return (await this.store.listConfirmations(actorId, limit)).filter(
-      (confirmation) =>
-        confirmation.actorId === actorId &&
-        confirmation.organizationId === organizationId &&
-        confirmation.expiresAt.getTime() > now,
-    );
+    // Filter first, then cut to the limit. The other way round, confirmations of the same actor id in another
+    // organization could fill the limit and hide this organization's own.
+    return (await this.store.listConfirmations(actorId, limit))
+      .filter(
+        (confirmation) =>
+          confirmation.actorId === actorId &&
+          confirmation.organizationId === organizationId &&
+          confirmation.expiresAt.getTime() > now,
+      )
+      .slice(0, limit);
+  }
+
+  // Takes the actor's own confirmation out of the list of pending approvals. The token stays valid for a caller
+  // that holds its id. Used when the user declines the prompt.
+  async unlistDestructiveConfirmation(
+    confirmationId: string,
+    actorId: string,
+  ): Promise<void> {
+    await this.store.unlistConfirmation?.(actorId, confirmationId);
   }
 
   // NON-consuming ownership check [SECURITY F1]: true iff the confirmation exists (not expired/consumed) AND was

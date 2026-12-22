@@ -820,6 +820,31 @@ export const stepSchema: z.ZodType<Step> = keyedUnion<Step>(
 export const exprKinds = (): string[] => exprMembers().map(([key]) => key);
 export const stepKinds = (): string[] => stepMembers().map(([key]) => key);
 
+// The keys each kind accepts, by kind. A value is parsed by the first kind whose key it has, so no kind may accept
+// a key that names another kind. A test reads this to check that rule.
+const keysByKind = (
+  members: readonly KeyedMember[],
+): Record<string, string[]> =>
+  Object.fromEntries(
+    members.map(([key, schema]) => {
+      let inner = schema as z.ZodTypeAny & {
+        _def: { schema?: z.ZodTypeAny };
+        shape?: Record<string, unknown>;
+      };
+
+      while (inner.shape === undefined && inner._def.schema !== undefined) {
+        inner = inner._def.schema as typeof inner;
+      }
+
+      return [key, Object.keys(inner.shape ?? {})];
+    }),
+  );
+
+export const exprKindKeys = (): Record<string, string[]> =>
+  keysByKind(exprMembers());
+export const stepKindKeys = (): Record<string, string[]> =>
+  keysByKind(stepMembers());
+
 // --- Validation beyond the schema: arity, scoping, `item` placement, bounds ----------------------------------------
 
 export interface ExprContext {
@@ -1364,9 +1389,10 @@ function stepProblem(
     }
 
     return (
+      // `while` runs at the start of every pass, so the rules of the loop body apply to it: no call.
       (step.while === undefined
         ? undefined
-        : prefixed(validateExpr(step.while, local))) ??
+        : prefixed(validateExpr(step.while, { ...local, inRepeat: true }))) ??
       stepsProblem(
         step.do,
         { ...local, inRepeat: true },

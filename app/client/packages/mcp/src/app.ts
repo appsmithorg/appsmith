@@ -4250,6 +4250,15 @@ export function buildMcpServer(
       };
     }
 
+    // An explicit "no" takes the confirmation out of list_pending_approvals. Left listed, another session of the
+    // same user could find it and confirm it with no prompt. The token itself stays valid for a caller that
+    // already holds its id, as before.
+    if (answer.reason === "declined" && governance !== undefined) {
+      await governance
+        .unlistDestructiveConfirmation(spec.confirmationId, actorId)
+        .catch(() => undefined);
+    }
+
     return {
       approved: false,
       result: result({

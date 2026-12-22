@@ -4,10 +4,12 @@ import {
   compileStepsBlock,
   type Expr,
   type ExprContext,
+  exprKindKeys,
   exprKinds,
   exprSchema,
   REPEAT_MAX,
   type Step,
+  stepKindKeys,
   stepKinds,
   stepSchema,
   stepsProblem,
@@ -710,5 +712,30 @@ describe("the kinds of the grammar", () => {
     );
     expect(new Set(exprKinds()).size).toBe(exprKinds().length);
     expect(new Set(stepKinds()).size).toBe(stepKinds().length);
+  });
+
+  it("no kind accepts a key that names another kind", () => {
+    for (const keysOf of [exprKindKeys(), stepKindKeys()]) {
+      const kinds = new Set(Object.keys(keysOf));
+
+      for (const [kind, keys] of Object.entries(keysOf)) {
+        // Every kind's shape was found, and it holds its own key.
+        expect(keys).toContain(kind);
+        expect(keys.filter((key) => key !== kind && kinds.has(key))).toEqual(
+          [],
+        );
+      }
+    }
+  });
+});
+
+describe("the while of a repeat", () => {
+  it("refuses a call, in the same way as the steps of the repeat", () => {
+    expect(
+      stepsProblem(
+        steps([{ repeat: 5, while: { call: "other" }, do: [{ wait: 100 }] }]),
+        ctx({ functions: new Set(["other"]) }),
+      ),
+    ).toMatch(/call is not allowed inside a repeat/);
   });
 });

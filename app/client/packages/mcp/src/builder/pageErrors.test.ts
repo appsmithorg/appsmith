@@ -66,7 +66,8 @@ describe("collectPageErrors", () => {
       {
         source: "pageLoad",
         severity: "error",
-        message: "Cyclic dependency: A -> B -> A",
+        message:
+          "server-reported (untrusted text): Cyclic dependency: A -> B -> A",
       },
     ]);
   });
@@ -93,7 +94,8 @@ describe("collectPageErrors", () => {
         severity: "error",
         entity: "GetUsers",
         rule: "invalid-query",
-        message: "Missing datasource configuration",
+        message:
+          "server-reported (untrusted text): Missing datasource configuration",
       },
     ]);
   });
@@ -117,7 +119,7 @@ describe("collectPageErrors", () => {
         severity: "error",
         entity: "Utils",
         rule: "js-object-error",
-        message: "Unexpected token",
+        message: "server-reported (untrusted text): Unexpected token",
       },
     ]);
   });
@@ -202,6 +204,70 @@ describe("collectPageErrors", () => {
 
     expect(errors).toHaveLength(200);
     expect(errors[0].message).toHaveLength(300);
-    expect(errors[0].message.startsWith("bad x")).toBe(true);
+    expect(
+      errors[0].message.startsWith("server-reported (untrusted text): bad x"),
+    ).toBe(true);
+  });
+
+  it("does not read a JS object name in text outside a binding", () => {
+    const errors = collectPageErrors({
+      pageId: "p1",
+      lintIssues: [],
+      layout: {
+        dsl: {
+          widgetName: "Note",
+          text: "Call Utils.gone to save. {{Utils.load.data}} {{ Utils.lost() }}",
+          hint: "{{ unclosed Utils.never",
+        },
+      },
+      actions: [],
+      collections: [],
+      jsMembers: new Map([["Utils", new Set(["load"])]]),
+    });
+
+    expect(errors.map((error) => error.message)).toEqual([
+      "a widget reads Utils.lost, but the JS object has no member of that name",
+    ]);
+  });
+
+  it("skips a JS object name that is not a plain identifier, in no time", () => {
+    const started = Date.now();
+    const errors = collectPageErrors({
+      pageId: "p1",
+      lintIssues: [],
+      layout: {
+        dsl: {
+          widgetName: "T",
+          text: `{{ ${"a".repeat(60)}c (.x Utils.gone }}`,
+        },
+      },
+      actions: [],
+      collections: [],
+      jsMembers: new Map([
+        ["(a+)+b", new Set<string>()],
+        ["(", new Set<string>()],
+        [".*", new Set<string>()],
+        ["Utils", new Set(["load"])],
+      ]),
+    });
+
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(errors.map((error) => error.message)).toEqual([
+      "a widget reads Utils.gone, but the JS object has no member of that name",
+    ]);
+  });
+
+  it("cuts a message that holds a very long member name", () => {
+    const errors = collectPageErrors({
+      pageId: "p1",
+      lintIssues: [],
+      layout: { dsl: { text: `{{ Utils.${"x".repeat(5000)} }}` } },
+      actions: [],
+      collections: [],
+      jsMembers: new Map([["Utils", new Set(["load"])]]),
+    });
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0].message.length).toBeLessThanOrEqual(300);
   });
 });

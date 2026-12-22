@@ -6997,12 +6997,12 @@ describe("governance-wrapped layout mutations", () => {
           ],
         ),
       ).toEqual([
-        ["pageLoad", "Cyclic dependency"],
+        ["pageLoad", "server-reported (untrusted text): Cyclic dependency"],
         [
           "widget",
           "a widget reads Mailer.send, but the JS object has no member of that name",
         ],
-        ["query", "No datasource"],
+        ["query", "server-reported (untrusted text): No datasource"],
       ]);
     });
 

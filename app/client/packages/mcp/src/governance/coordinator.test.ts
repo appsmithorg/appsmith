@@ -429,4 +429,48 @@ describe("the life of a prepared confirmation", () => {
       ),
     ).toBeUndefined();
   });
+
+  it("filters pending confirmations by organization before it applies the limit", async () => {
+    const at = (minutes: number) => new Date(Date.now() + minutes * 60_000);
+    const entry = (id: string, organizationId: string, minutes: number) => ({
+      id,
+      actorId: "user@appsmith.com",
+      organizationId,
+      entityKey: "page:a:p",
+      operation: "delete_page",
+      revision: "r",
+      digest: "d",
+      expiresAt: at(minutes),
+    });
+    const listed = [
+      entry("b1", "org-b", 1),
+      entry("b2", "org-b", 2),
+      entry("b3", "org-b", 3),
+      entry("a1", "org-a", 4),
+      entry("old", "org-a", -1),
+    ];
+    const store = Object.assign(new MemoryGovernanceStore(), {
+      listConfirmations: async () => listed,
+    });
+    const coordinator = new McpGovernanceCoordinator(store);
+
+    expect(
+      (
+        await coordinator.listPendingConfirmations(
+          "user@appsmith.com",
+          "org-a",
+          2,
+        )
+      )?.map((confirmation) => confirmation.id),
+    ).toEqual(["a1"]);
+    expect(
+      (
+        await coordinator.listPendingConfirmations(
+          "user@appsmith.com",
+          "org-b",
+          2,
+        )
+      )?.map((confirmation) => confirmation.id),
+    ).toEqual(["b1", "b2"]);
+  });
 });

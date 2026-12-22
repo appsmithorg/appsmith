@@ -76,6 +76,8 @@ export interface McpGovernanceStore {
     actorId: string,
     limit: number,
   ): Promise<PreparedConfirmation[]>;
+  // Takes one confirmation out of the actor's list. The confirmation itself is not changed. Optional, as the list.
+  unlistConfirmation?(actorId: string, id: string): Promise<void>;
   saveChange(change: McpChangeRecord): Promise<void>;
   // Every read is scoped to the caller's organization (tenant). getChange/listChanges are additionally actor-scoped
   // (a normal user sees only their own records); getAnyChange/listAllChanges are the admin cross-actor reads, gated
@@ -114,8 +116,11 @@ const CONFIRM_PREFIX = "appsmith:mcp:confirm:";
 // One Redis set per actor with the ids of the confirmations the actor prepared. It is an index only: a listed id
 // counts only while its confirmation key still exists. The key holds a hash of the actor id, not the id itself.
 const CONFIRM_ACTOR_PREFIX = "appsmith:mcp:confirm-actor:";
+// The index is a convenience, so it is bounded: at the cap it starts again from the new id. An id that leaves the
+// index this way stays confirmable, and is only not listed.
+const INDEX_MAX_IDS = 500;
 const INDEX_ADD_SCRIPT =
-  "redis.call('sadd', KEYS[1], ARGV[1]); redis.call('pexpire', KEYS[1], ARGV[2]); return 1";
+  "if redis.call('scard', KEYS[1]) >= tonumber(ARGV[3]) then redis.call('del', KEYS[1]) end; redis.call('sadd', KEYS[1], ARGV[1]); redis.call('pexpire', KEYS[1], ARGV[2]); return 1";
 const INDEX_MEMBERS_SCRIPT = "return redis.call('smembers', KEYS[1])";
 const INDEX_REMOVE_SCRIPT = "return redis.call('srem', KEYS[1], ARGV[1])";
 
@@ -314,7 +319,7 @@ export class MongoRedisGovernanceStore implements McpGovernanceStore {
     try {
       await this.redis.eval(INDEX_ADD_SCRIPT, {
         keys: [confirmationIndexKey(confirmation.actorId)],
-        arguments: [confirmation.id, String(ttlMs)],
+        arguments: [confirmation.id, String(ttlMs), String(INDEX_MAX_IDS)],
       });
     } catch {
       // Not listed; still confirmable.
@@ -338,21 +343,29 @@ export class MongoRedisGovernanceStore implements McpGovernanceStore {
       const confirmation = await this.peekConfirmation(id);
 
       if (confirmation === undefined) {
-        // Consumed or expired: drop it from the index.
-        await this.redis.eval(INDEX_REMOVE_SCRIPT, {
-          keys: [indexKey],
-          arguments: [id],
-        });
+        // Consumed or expired: drop it from the index. A failed removal only leaves a stale id for the next list.
+        await this.redis
+          .eval(INDEX_REMOVE_SCRIPT, { keys: [indexKey], arguments: [id] })
+          .catch(() => undefined);
         continue;
       }
 
       // The index key is a hash, so check the actor on the record itself.
-      if (confirmation.actorId === actorId && found.length < limit) {
-        found.push(confirmation);
-      }
+      if (confirmation.actorId === actorId) found.push(confirmation);
     }
 
-    return found.sort((a, b) => a.expiresAt.getTime() - b.expiresAt.getTime());
+    // The caller filters further (by organization), so the limit applies to the sorted list, not to the scan.
+    // The index holds at most INDEX_MAX_IDS ids, which bounds the scan.
+    return found
+      .sort((a, b) => a.expiresAt.getTime() - b.expiresAt.getTime())
+      .slice(0, Math.max(limit, INDEX_MAX_IDS));
+  }
+
+  async unlistConfirmation(actorId: string, id: string): Promise<void> {
+    await this.redis.eval(INDEX_REMOVE_SCRIPT, {
+      keys: [confirmationIndexKey(actorId)],
+      arguments: [id],
+    });
   }
 
   async consumeConfirmation(

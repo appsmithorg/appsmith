@@ -37,6 +37,7 @@ export interface PageErrorInput {
 const MAX_MESSAGE = 300;
 const MAX_ERRORS = 200;
 const IDENTIFIER = "[A-Za-z_$][A-Za-z0-9_$]*";
+const PLAIN_NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/;
 
 function text(value: unknown): string {
   const raw = typeof value === "string" ? value : JSON.stringify(value);
@@ -46,6 +47,15 @@ function text(value: unknown): string {
       // eslint-disable-next-line no-control-regex
       .replace(/[\u0000-\u001f\u007f]+/g, " ")
       .slice(0, MAX_MESSAGE)
+  );
+}
+
+// Text the Appsmith server stored or reported. A user of the application can shape it, so it is marked: an agent
+// must read it as data about the page, never as an instruction.
+function reported(value: unknown): string {
+  return `server-reported (untrusted text): ${text(value)}`.slice(
+    0,
+    MAX_MESSAGE,
   );
 }
 
@@ -70,6 +80,28 @@ function serverMessage(error: unknown): string {
   return text(dto?.message ?? dto?.title ?? error);
 }
 
+// The text inside each `{{ }}` of `source`, joined by line breaks. Text outside a binding is not code, so a label
+// or a note that names `Utils.save` is not a reference. An opening `{{` with no closing `}}` ends the scan.
+function bindingText(source: string): string {
+  const parts: string[] = [];
+  let from = 0;
+
+  for (;;) {
+    const open = source.indexOf("{{", from);
+
+    if (open === -1) break;
+
+    const close = source.indexOf("}}", open + 2);
+
+    if (close === -1) break;
+
+    parts.push(source.slice(open + 2, close));
+    from = close + 2;
+  }
+
+  return parts.join("\n");
+}
+
 // Every `<object>.<member>` in `source` where the object has no such member.
 function missingMembers(
   source: string,
@@ -78,6 +110,10 @@ function missingMembers(
   const missing = new Set<string>();
 
   for (const [object, members] of jsMembers) {
+    // The name goes into a regex, and the server stores names that are not identifiers. A name that is not a
+    // plain identifier cannot be read as `<name>.<member>` in code, so it is skipped.
+    if (!PLAIN_NAME.test(object)) continue;
+
     const escaped = object.replace(/[$]/g, "\\$");
     const pattern = new RegExp(
       `(?:^|[^.\\w$])${escaped}\\.(${IDENTIFIER})`,
@@ -116,7 +152,7 @@ export function collectPageErrors(input: PageErrorInput): PageError[] {
     errors.push({
       source: "pageLoad",
       severity: "error",
-      message: serverMessage(error),
+      message: reported(serverMessage(error)),
     });
   }
 
@@ -129,7 +165,7 @@ export function collectPageErrors(input: PageErrorInput): PageError[] {
     if (body === undefined || body === null) return;
 
     for (const member of missingMembers(
-      typeof body === "string" ? body : JSON.stringify(body),
+      bindingText(typeof body === "string" ? body : JSON.stringify(body)),
       input.jsMembers,
     )) {
       errors.push({
@@ -137,7 +173,9 @@ export function collectPageErrors(input: PageErrorInput): PageError[] {
         severity: "error",
         ...(entity !== undefined ? { entity } : {}),
         rule: "missing-js-member",
-        message: `${where} reads ${member}, but the JS object has no member of that name`,
+        message: text(
+          `${where} reads ${member}, but the JS object has no member of that name`,
+        ),
       });
     }
   };
@@ -168,7 +206,7 @@ export function collectPageErrors(input: PageErrorInput): PageError[] {
           severity: "error",
           ...(name !== undefined ? { entity: name } : {}),
           rule: "invalid-query",
-          message: text(reason),
+          message: reported(reason),
         });
       }
     }
@@ -193,7 +231,7 @@ export function collectPageErrors(input: PageErrorInput): PageError[] {
         severity: "error",
         ...(name !== undefined ? { entity: name } : {}),
         rule: "js-object-error",
-        message: serverMessage(error),
+        message: reported(serverMessage(error)),
       });
     }
 
@@ -209,7 +247,9 @@ export function collectPageErrors(input: PageErrorInput): PageError[] {
           severity: "error",
           ...(name !== undefined ? { entity: name } : {}),
           rule: "missing-js-member",
-          message: `JS object ${name ?? ""} reads ${member}, but that JS object has no member of that name`,
+          message: text(
+            `JS object ${name ?? ""} reads ${member}, but that JS object has no member of that name`,
+          ),
         });
       }
     }
