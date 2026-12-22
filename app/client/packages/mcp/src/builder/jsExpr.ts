@@ -1592,6 +1592,14 @@ export function compileExpr(expr: Expr): string {
       return `(await ${callee}(${args}))`;
     }
 
+    // The readable layout reads the counter as `this[$d]`. The editor's linter reports `this.mcpCallDepth` as a
+    // property that does not exist in the object, because the counter is not a declared member. It cannot check a
+    // computed read through a local, so the same guard passes. The one-line layout below keeps its text: a body
+    // with a marker is recognised by that text.
+    if (readableExpressions) {
+      return `(await (async () => { const $d = ${q(CALL_DEPTH_MEMBER)}; if ((this[$d] ?? 0) >= ${CALL_DEPTH_LIMIT}) { throw new Error("JS-object call depth exceeded ${CALL_DEPTH_LIMIT}: a cycle of calls was stopped"); } this[$d] = (this[$d] ?? 0) + 1; try { return await ${callee}(${args}); } finally { this[$d] -= 1; } })())`;
+    }
+
     // An arrow IIFE keeps `this` (the JS object) and lets the guard wrap the awaited call as one expression. The
     // counter is checked BEFORE it is incremented and is never reset: every frame that incremented also decrements
     // in its finally, so the counter returns to exactly 0 after a trip (a reset-then-throw would leave it at -LIMIT

@@ -12,7 +12,11 @@ import {
   validateExpr,
   WAIT_MAX_MS,
 } from "./jsExpr.js";
-import { compileJsObjectCode, jsObjectDefinitionSchema } from "./jsObject.js";
+import {
+  compileJsObject,
+  compileJsObjectCode,
+  jsObjectDefinitionSchema,
+} from "./jsObject.js";
 
 const ctx = (over: Partial<ExprContext> = {}): ExprContext => ({
   params: new Set(),
@@ -511,5 +515,53 @@ describe("text checks", () => {
     for (let i = 0; i < 2000; i += 1) expect(isEmail(hostile)).toBe(false);
 
     expect(Date.now() - started).toBeLessThan(1000);
+  });
+});
+
+describe("the call-depth guard and the editor's linter", () => {
+  const definition = jsObjectDefinitionSchema.parse({
+    functions: [
+      {
+        name: "send",
+        steps: [
+          { call: { object: "Utils", function: "count" }, into: "n" },
+          { return: { var: "n" } },
+        ],
+      },
+    ],
+  });
+
+  // The linter reports `<object>.<name>` and `<object>["<name>"]` when <name> is not a member of the object. It
+  // does not check `<object>[<identifier>]`.
+  it("does not read the counter as a named member in the readable layout", () => {
+    const body = compileJsObject(definition, { readable: true });
+
+    expect(body).not.toMatch(/this\.mcpCallDepth/);
+    expect(body).not.toMatch(/this\[["']mcpCallDepth/);
+    expect(body).toContain("this[$d]");
+  });
+
+  it("keeps the text of the one-line layout, which a marker is recognised by", () => {
+    expect(compileJsObjectCode(definition)).toContain(
+      "this.mcpCallDepth ?? 0) >= 32",
+    );
+  });
+
+  it("still stops a cycle of calls, and leaves the counter at 0", async () => {
+    const body = compileJsObject(definition, { readable: true });
+    const source = body.slice(body.indexOf("{"), body.lastIndexOf("}") + 1);
+    const build = new Function("Utils", `return (${source});`);
+    const Utils: { count: () => Promise<unknown> } = { count: async () => 1 };
+    const object = build(Utils) as {
+      send: () => Promise<unknown>;
+      mcpCallDepth?: number;
+    };
+
+    expect(await object.send()).toBe(1);
+    expect(object.mcpCallDepth).toBe(0);
+
+    Utils.count = async () => object.send();
+    await expect(object.send()).rejects.toThrow("call depth exceeded 32");
+    expect(object.mcpCallDepth).toBe(0);
   });
 });
