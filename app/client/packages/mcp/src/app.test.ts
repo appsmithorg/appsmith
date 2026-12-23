@@ -9776,6 +9776,13 @@ describe("governance-wrapped layout mutations", () => {
               ...(sent !== undefined && sent.timeoutInMillisecond === undefined
                 ? { timeoutInMillisecond: 10000 }
                 : {}),
+              // And a config sent with no URL encoding or no pagination type gets the default of each.
+              ...(sent !== undefined && sent.encodeParamsToggle === undefined
+                ? { encodeParamsToggle: true }
+                : {}),
+              ...(sent !== undefined && sent.paginationType === undefined
+                ? { paginationType: "NONE" }
+                : {}),
             },
           };
 
@@ -10048,6 +10055,89 @@ describe("governance-wrapped layout mutations", () => {
       expect(body.updated).toBe(true);
       expect(config.timeoutInMillisecond).toBe(45000);
       expect(mcpAuthoredRestConfig(config)).toBeUndefined();
+    });
+
+    it("keeps the stored URL encoding and pagination when it sets only the timeout", async () => {
+      const stored = storedRest("GET");
+      const { current, mcp } = server({
+        ...stored,
+        actionConfiguration: {
+          ...(stored.actionConfiguration as object),
+          encodeParamsToggle: false,
+          paginationType: "PAGE_NO",
+        },
+      });
+      const body = await update(mcp, { timeoutMs: 45000 });
+
+      expect(body.updated).toBe(true);
+      // The fake server writes its default over a value the update leaves out, as the real one does.
+      expect(current().actionConfiguration).toMatchObject({
+        timeoutInMillisecond: 45000,
+        encodeParamsToggle: false,
+        paginationType: "PAGE_NO",
+      });
+    });
+
+    it("keeps the marker valid when it sets only the timeout of a config with stored pagination", async () => {
+      const spec = restApiSpecSchema.parse(REST_SPEC);
+      const dto = buildRestActionDto(spec, compileRestApi(spec));
+      // A config the MCP wrote, with the pagination type stored as the server stores it.
+      const config = {
+        ...(dto.actionConfiguration as Record<string, unknown>),
+        paginationType: "NONE",
+      };
+      const { current, mcp, updateAction } = server({
+        ...storedRest("GET"),
+        actionConfiguration: config,
+      });
+
+      expect(mcpAuthoredRestConfig(config)).not.toBeUndefined();
+
+      const body = await update(mcp, { timeoutMs: 45000 });
+
+      expect(body.updated).toBe(true);
+      expect(updateAction.mock.calls[0][1].actionConfiguration).toMatchObject({
+        encodeParamsToggle: true,
+        paginationType: "NONE",
+      });
+      expect(
+        mcpAuthoredRestConfig(current().actionConfiguration),
+      ).not.toBeUndefined();
+    });
+
+    it("does not send the stored URL encoding and pagination back when it rewrites the config", async () => {
+      const stored = storedRest("GET");
+      const { current, mcp, updateAction } = server({
+        ...stored,
+        actionConfiguration: {
+          ...(stored.actionConfiguration as object),
+          encodeParamsToggle: false,
+          paginationType: "PAGE_NO",
+          timeoutInMillisecond: 25000,
+        },
+      });
+      const body = await update(mcp, {
+        rest: { ...REST_SPEC, path: "/v2/users" },
+      });
+      const sentConfig = updateAction.mock.calls[0][1]
+        .actionConfiguration as Record<string, unknown>;
+
+      expect(body.updated).toBe(true);
+      expect(sentConfig.encodeParamsToggle).toBe(true);
+      expect(sentConfig.paginationType).toBeUndefined();
+      expect(
+        mcpAuthoredRestConfig(current().actionConfiguration),
+      ).not.toBeUndefined();
+    });
+
+    it("sends only the timeout for a SQL action that stores neither setting", async () => {
+      const { mcp, updateAction } = server(storedSql());
+      const body = await update(mcp, { timeoutMs: 45000 });
+
+      expect(body.updated).toBe(true);
+      expect(updateAction.mock.calls[0][1].actionConfiguration).toEqual({
+        timeoutInMillisecond: 45000,
+      });
     });
 
     it("keeps the stored timeout when an update rewrites the config", async () => {

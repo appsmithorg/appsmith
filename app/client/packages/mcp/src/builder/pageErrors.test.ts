@@ -295,6 +295,225 @@ describe("collectPageErrors", () => {
     expect(errors[0].severity).toBe("error");
   });
 
+  it("keeps the order the entries were found in when the list is below the cap", () => {
+    const errors = collectPageErrors(
+      input({
+        lintIssues: [
+          { sev: "warn" as const, rule: "overlap", msg: "overlaps" },
+        ],
+        layout: {
+          dsl: { children: Array.from({ length: 20_001 }, () => ({ t: "x" })) },
+        },
+      }),
+    );
+
+    expect(errors.map((error: PageError) => error.rule)).toEqual([
+      "overlap",
+      "too-large-to-check",
+    ]);
+  });
+
+  it("stops at the value limit of the page, says so once, and reads no later part", () => {
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map([["Utils", new Set(["load"])]]),
+        layout: {
+          dsl: {
+            first: "{{ Utils.seen() }}",
+            children: Array.from({ length: 500_001 }, () => 1),
+          },
+        },
+        actions: [
+          {
+            name: "A",
+            pageId: PAGE,
+            actionConfiguration: { body: "{{ Utils.a() }}" },
+          },
+          {
+            name: "B",
+            pageId: PAGE,
+            actionConfiguration: { body: "{{ Utils.b() }}" },
+          },
+        ],
+        collections: [{ name: "Other", pageId: PAGE, body: "Utils.c()" }],
+      }),
+    );
+
+    expect(errors.map((error: PageError) => error.message)).toEqual([
+      "the page is too large to check in full. From a widget on, JS object references were not checked",
+    ]);
+    expect(errors[0].rule).toBe("too-large-to-check");
+    expect(errors[0].severity).toBe("error");
+  });
+
+  it("counts the values of every part against one limit", () => {
+    const part = () => ({ values: Array.from({ length: 200_000 }, () => 1) });
+    const errors = collectPageErrors(
+      input({
+        layout: { dsl: part() },
+        actions: ["A", "B", "C"].map((name) => ({
+          name,
+          pageId: PAGE,
+          actionConfiguration: part(),
+        })),
+      }),
+    );
+
+    expect(
+      errors.map((error: PageError) => [error.entity, error.rule]),
+    ).toEqual([["B", "too-large-to-check"]]);
+    expect(errors[0].message).toBe(
+      "the page is too large to check in full. From query B on, JS object references were not checked",
+    );
+  });
+
+  it("stops at the text limit of the page, in a query and in a JS object", () => {
+    const long = `{{ ${"x".repeat(3_000_000)} }}`;
+    const inQuery = collectPageErrors(
+      input({
+        layout: { dsl: { text: long } },
+        actions: [
+          { name: "A", pageId: PAGE, actionConfiguration: { body: long } },
+        ],
+      }),
+    );
+    const inObject = collectPageErrors(
+      input({
+        jsMembers: new Map([["Utils", new Set(["load"])]]),
+        layout: { dsl: { text: long } },
+        collections: [
+          { name: "Big", pageId: PAGE, body: long },
+          { name: "Later", pageId: PAGE, body: "Utils.gone()" },
+        ],
+      }),
+    );
+
+    expect(inQuery.map((error: PageError) => error.message)).toEqual([
+      "the page is too large to check in full. From query A on, JS object references were not checked",
+    ]);
+    expect(inObject.map((error: PageError) => error.message)).toEqual([
+      "the page is too large to check in full. From JS object Big on, JS object references were not checked",
+    ]);
+  });
+
+  it("does not count text with no binding against the text limit", () => {
+    const image = "x".repeat(6_000_000);
+
+    expect(
+      collectPageErrors(
+        input({
+          jsMembers: new Map([["Utils", new Set(["load"])]]),
+          layout: { dsl: { image, text: "{{ Utils.gone() }}" } },
+        }),
+      ).map((error: PageError) => error.rule),
+    ).toEqual(["missing-js-member"]);
+  });
+
+  it("reads a page of exactly the value limit and the text limit in full", () => {
+    // The layout object holds two values, and the list holds the rest.
+    const errors = collectPageErrors(
+      input({
+        layout: {
+          dsl: {
+            children: Array.from({ length: 499_998 }, () => 1),
+            text: `{{${"x".repeat(4_999_996)}}}`,
+          },
+        },
+      }),
+    );
+    const oneMore = collectPageErrors(
+      input({
+        layout: {
+          dsl: {
+            children: Array.from({ length: 499_999 }, () => 1),
+            text: "x",
+          },
+        },
+      }),
+    );
+    const oneCharMore = collectPageErrors(
+      input({
+        layout: { dsl: { text: `{{${"x".repeat(4_999_997)}}}` } },
+      }),
+    );
+
+    expect(errors).toEqual([]);
+    expect(oneMore.map((error: PageError) => error.rule)).toEqual([
+      "too-large-to-check",
+    ]);
+    expect(oneCharMore.map((error: PageError) => error.rule)).toEqual([
+      "too-large-to-check",
+    ]);
+  });
+
+  it("keeps the order at exactly the cap, and lists no entry twice above it", () => {
+    const lint = (length: number) =>
+      Array.from({ length }, () => ({
+        sev: "warn" as const,
+        rule: "overlap",
+        msg: "overlaps",
+      }));
+    const layout = {
+      dsl: { children: Array.from({ length: 20_001 }, () => ({ t: "x" })) },
+    };
+    const atCap = collectPageErrors(input({ lintIssues: lint(199), layout }));
+    const above = collectPageErrors(input({ lintIssues: lint(250), layout }));
+
+    expect(atCap).toHaveLength(200);
+    expect(atCap[199].rule).toBe("too-large-to-check");
+    expect(above).toHaveLength(200);
+    expect(
+      above.filter((error: PageError) => error.rule === "too-large-to-check"),
+    ).toHaveLength(1);
+    expect(above[0].rule).toBe("too-large-to-check");
+  });
+
+  it("checks many JS objects in one pass over the code", () => {
+    const names = Array.from({ length: 2_000 }, (_, at) => `Obj${at}`);
+    const started = Date.now();
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map(names.map((name) => [name, new Set(["run"])])),
+        layout: {
+          dsl: {
+            text: `{{ ${names.map((name) => `${name}.run()`).join(";")}; Obj7.gone() }}`,
+          },
+        },
+        collections: names.map((name) => ({
+          name,
+          pageId: PAGE,
+          body: "export default { run() { return Obj1.run() } }",
+        })),
+      }),
+    );
+
+    expect(errors.map((error: PageError) => error.message)).toEqual([
+      "a widget reads Obj7.gone, but the JS object has no member of that name",
+    ]);
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it("still reports what the server says about a JS object after the page limit", () => {
+    const errors = collectPageErrors(
+      input({
+        layout: { dsl: { children: Array.from({ length: 500_001 }, () => 1) } },
+        collections: [
+          {
+            name: "Obj",
+            pageId: PAGE,
+            body: "x",
+            errorReports: [{ message: "bad" }],
+          },
+        ],
+      }),
+    );
+
+    expect(errors.map((error: PageError) => error.rule)).toEqual([
+      "too-large-to-check",
+      "js-object-error",
+    ]);
+  });
+
   it("reports a layout with too many text values to check", () => {
     const errors = collectPageErrors(
       input({

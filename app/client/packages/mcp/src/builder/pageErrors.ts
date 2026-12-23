@@ -38,6 +38,11 @@ const MAX_MESSAGE = 300;
 const MAX_ERRORS = 200;
 const IDENTIFIER = "[A-Za-z_$][A-Za-z0-9_$]*";
 const PLAIN_NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/;
+// A read of `<name>.<member>` that is not itself a property of something else.
+const MEMBER_READ = new RegExp(
+  `(?:^|[^.\\w$])(${IDENTIFIER})\\.(${IDENTIFIER})`,
+  "g",
+);
 
 function text(value: unknown): string {
   const raw = typeof value === "string" ? value : JSON.stringify(value);
@@ -105,29 +110,59 @@ function bindingParts(source: string): string[] {
 // The most string values read from one layout or one query.
 const MAX_STRINGS = 20_000;
 
+// The limits of one page check, over the layout, every query and every JS object together:
+// - the values the walk may take up, of any type;
+// - the characters of text it may read as code. Text with no `{{` holds no binding and is not counted, so an
+//   embedded image or a long static list does not use the limit up.
+// A page of a real application stays far below both. They bound the work for stored data of any size.
+const MAX_VALUES = 500_000;
+const MAX_TEXT = 5_000_000;
+
+// What is left of the two limits. One budget is shared by all parts of one page check.
+interface Budget {
+  values: number;
+  text: number;
+}
+
 // Every string value inside `value`, at any depth. Each one is returned as it is stored, so a line break in a
 // binding stays a line break, and a binding never runs from one property into the next. The walk uses a stack
-// of its own, so a deep tree cannot overflow the call stack. `cut` is true when the walk stopped at MAX_STRINGS.
-function stringValues(value: unknown): { found: string[]; cut: boolean } {
+// of its own, so a deep tree cannot overflow the call stack.
+//
+// `cut` says why the walk stopped early:
+// - "part": this value holds more than MAX_STRINGS strings;
+// - "page": the budget of the page check ran out. The stack never holds more values than the budget allows.
+function stringValues(
+  value: unknown,
+  budget: Budget,
+): { found: string[]; cut?: "part" | "page" } {
   const found: string[] = [];
   const pending: unknown[] = [value];
 
   while (pending.length > 0) {
-    if (found.length >= MAX_STRINGS) return { found, cut: true };
+    if (found.length >= MAX_STRINGS) return { found, cut: "part" };
 
     const next = pending.pop();
 
     if (typeof next === "string") {
+      // Text with no binding is never read as code. It still counts as one of the strings of this part.
+      const size = next.includes("{{") ? next.length : 0;
+
+      if (size > budget.text) return { found, cut: "page" };
+
+      budget.text -= size;
       found.push(next);
-    } else if (Array.isArray(next)) {
-      // One at a time: a spread of a very long list overflows the call stack.
-      for (const entry of next) pending.push(entry);
     } else if (next !== null && typeof next === "object") {
-      for (const entry of Object.values(next)) pending.push(entry);
+      // One at a time: a spread of a very long list overflows the call stack.
+      for (const entry of Array.isArray(next) ? next : Object.values(next)) {
+        if (budget.values <= 0) return { found, cut: "page" };
+
+        budget.values -= 1;
+        pending.push(entry);
+      }
     }
   }
 
-  return { found, cut: false };
+  return { found };
 }
 
 // `source` with the text of each string and comment replaced by one space, so a name inside one is not read as
@@ -193,19 +228,13 @@ function missingMembers(
 ): string[] {
   const missing = new Set<string>();
 
-  for (const [object, members] of jsMembers) {
-    // The name goes into a regex, and the server stores names that are not identifiers. A name that is not a
-    // plain identifier cannot be read as `<name>.<member>` in code, so it is skipped.
-    if (!PLAIN_NAME.test(object)) continue;
+  // One pass over the code, whatever the number of JS objects. The server stores names that are not identifiers.
+  // Such a name cannot be read as `<name>.<member>` in code, and a very long one is skipped.
+  for (const [, object, member] of code.matchAll(MEMBER_READ)) {
+    const members = PLAIN_NAME.test(object) ? jsMembers.get(object) : undefined;
 
-    const escaped = object.replace(/[$]/g, "\\$");
-    const pattern = new RegExp(
-      `(?:^|[^.\\w$])${escaped}\\.(${IDENTIFIER})`,
-      "g",
-    );
-
-    for (const match of code.matchAll(pattern)) {
-      if (!members.has(match[1])) missing.add(`${object}.${match[1]}`);
+    if (members !== undefined && !members.has(member)) {
+      missing.add(`${object}.${member}`);
     }
   }
 
@@ -214,11 +243,34 @@ function missingMembers(
 
 export function collectPageErrors(input: PageErrorInput): PageError[] {
   const errors: PageError[] = [];
+  // The entries of `errors` that say a part of the page was not checked.
   const notChecked: PageError[] = [];
+  const budget: Budget = { values: MAX_VALUES, text: MAX_TEXT };
+  // True when the budget ran out. The entry that says so is written once, and no later part is read.
+  let pageCut = false;
   const layout = input.layout as {
     dsl?: unknown;
     layoutOnLoadActionErrors?: unknown;
   } | null;
+  // A part that was not read is an error, so the page is never taken for clean by mistake.
+  const tooLarge = (
+    source: PageError["source"],
+    entity: string | undefined,
+    message: string,
+  ) => {
+    const entry: PageError = {
+      source,
+      severity: "error",
+      ...(entity !== undefined ? { entity } : {}),
+      rule: "too-large-to-check",
+      message: text(message),
+    };
+
+    errors.push(entry);
+    notChecked.push(entry);
+  };
+  const pageTooLarge = (where: string) =>
+    `the page is too large to check in full. From ${where} on, JS object references were not checked`;
 
   for (const issue of input.lintIssues) {
     errors.push({
@@ -247,21 +299,19 @@ export function collectPageErrors(input: PageErrorInput): PageError[] {
     where: string,
     body: unknown,
   ) => {
-    if (body === undefined || body === null) return;
+    if (body === undefined || body === null || pageCut) return;
 
-    const strings = stringValues(body);
+    const strings = stringValues(body, budget);
 
-    // A part that was not read is an error, so the page is never taken for clean by mistake.
-    if (strings.cut) {
-      notChecked.push({
+    if (strings.cut !== undefined) {
+      pageCut = strings.cut === "page";
+      tooLarge(
         source,
-        severity: "error",
-        ...(entity !== undefined ? { entity } : {}),
-        rule: "too-large-to-check",
-        message: text(
-          `${where} holds more than ${MAX_STRINGS} text values, so not all of its JS object references were checked`,
-        ),
-      });
+        entity,
+        pageCut
+          ? pageTooLarge(where)
+          : `${where} holds more than ${MAX_STRINGS} text values, so not all of its JS object references were checked`,
+      );
     }
 
     for (const member of missingMembers(
@@ -342,7 +392,19 @@ export function collectPageErrors(input: PageErrorInput): PageError[] {
       [...input.jsMembers].filter(([object]) => object !== name),
     );
 
-    if (typeof entry.body === "string") {
+    if (typeof entry.body === "string" && !pageCut) {
+      if (entry.body.length > budget.text) {
+        pageCut = true;
+        tooLarge(
+          "jsObject",
+          name,
+          pageTooLarge(`JS object ${name ?? ""}`.trim()),
+        );
+        continue;
+      }
+
+      budget.text -= entry.body.length;
+
       for (const member of missingMembers(codeOnly(entry.body), others)) {
         errors.push({
           source: "jsObject",
@@ -357,6 +419,14 @@ export function collectPageErrors(input: PageErrorInput): PageError[] {
     }
   }
 
-  // The entries about a part that was not checked go first, so the cap never removes them.
-  return [...notChecked, ...errors].slice(0, MAX_ERRORS);
+  // Below the cap, the entries stay in the order they were found.
+  if (errors.length <= MAX_ERRORS) return errors;
+
+  // Above it, the entries about a part that was not checked go first, so the cap never removes them.
+  const kept = new Set(notChecked);
+
+  return [...notChecked, ...errors.filter((entry) => !kept.has(entry))].slice(
+    0,
+    MAX_ERRORS,
+  );
 }

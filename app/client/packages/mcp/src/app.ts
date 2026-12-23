@@ -81,6 +81,7 @@ import {
 } from "./builder/capabilities.js";
 import { applyEdit, compileApp } from "./builder/compile.js";
 import {
+  keptRequestSettings,
   mayRunWithoutUser,
   restoredTimeoutMs,
   runBehaviorFromServer,
@@ -8439,7 +8440,7 @@ export function buildMcpServer(
 
     registerTool(
       "create_rest_api",
-      "Create a REST API action from a structured specification using an existing REST datasource. The datasource retains its server-side base URL and credentials. Supports safe path segments, dynamic path segments from widgets (pathParams, e.g. path '/us' + a zip from an input -> /us/{value}), query parameters, fixed headers, literals, and validated widget-property bindings. The body is { type: 'json', values }, { type: 'form', fields } or { type: 'multipart', fields }. A multipart field is { key, type, value } with type 'text' (default), 'file', 'array' or 'json'; a file field takes the files of a file picker ({ widget: '<FilePicker>', property: 'files' }), a store key or an expr, never a literal, and each file is an object with name, type and data as the file picker gives it. A plain text, number or boolean is a short form of { literal }. A body adds the matching Content-Type header. A Content-Type header in the spec is kept as it is, so leave it out unless the API needs another type. Idempotent by page + name. A value (in body values, form and multipart fields, queryParameters and pathParams) is one of: { literal }, { widget, property }, { store: 'key' } (a key of the Appsmith store), { param: 'name' } (a value a JS object function passes with { run, with: { name: … } }, for example the cursor of the next page), or { expr: <tree> }, a computed value in the expression grammar of the JS object guide (get_guide 'js-objects'). An expr builds a nested object or array ({ object: { to: { array: [{ widget, property }] } } }) and reads widgets, the store, the signed-in user and query data; fn toJson turns a value into JSON text for a parameter. An expr has no call, param, var or constant, and no text with { or }. An expr may read { query } only when that query is on the same page and already runs on page load or automatically (code query_read_not_allowed otherwise); for a manual query, let a JS object function store the data and read { store }. The same rule applies when a { widget, property } value names a query, and a value cannot name a JS object. A widget, store or user value is set in the viewer's browser, so the API must not trust it as proof of who the viewer is." +
+      "Create a REST API action from a structured specification using an existing REST datasource. The datasource retains its server-side base URL and credentials. Supports safe path segments, dynamic path segments from widgets (pathParams, e.g. path '/us' + a zip from an input -> /us/{value}), query parameters, fixed headers, literals, and validated widget-property bindings. The body is { type: 'json', values }, { type: 'form', fields } or { type: 'multipart', fields }. A multipart field is { key, type, value } with type 'text' (default), 'file', 'array' or 'json'; a file field takes the files of a file picker ({ widget: '<FilePicker>', property: 'files' }), a store key or an expr, never a literal, and each file is an object with name, type and data as the file picker gives it. A plain text, number or boolean is a short form of { literal }. A body adds the matching Content-Type header. A Content-Type header in the spec is kept as it is, so leave it out unless the API needs another type. Idempotent by page + name. A value (in body values, form and multipart fields, queryParameters and pathParams) is one of: { literal }, { widget, property }, { store: 'key' } (a key of the Appsmith store), { param: 'name' } (a value a JS object function passes with { run, with: { name: … } }, for example the cursor of the next page; with no caller, as on page load, the value is empty, so a GET loads its first page), or { expr: <tree> }, a computed value in the expression grammar of the JS object guide (get_guide 'js-objects'). An expr builds a nested object or array ({ object: { to: { array: [{ widget, property }] } } }) and reads widgets, the store, the signed-in user and query data; fn toJson turns a value into JSON text for a parameter. An expr has no call, param, var or constant, and no text with { or }. An expr may read { query } only when that query is on the same page and already runs on page load or automatically (code query_read_not_allowed otherwise); for a manual query, let a JS object function store the data and read { store }. The same rule applies when a { widget, property } value names a query, and a value cannot name a JS object. A widget, store or user value is set in the viewer's browser, so the API must not trust it as proof of who the viewer is." +
         runSettingsHint,
       {
         api: z.record(z.unknown()),
@@ -9684,7 +9685,8 @@ export function buildMcpServer(
           // "onPageLoad" and "automatic" run the action with no user action, so only a read may get them:
           // - when this update rewrites the config, the compiler decides (it marks a read with executeOnLoad);
           // - when it does not, only a stored REST GET that the MCP wrote and nobody edited since counts. Such a
-          //   config holds no param values and no hand-written binding. A stored SQL text cannot be proven to be a
+          //   config holds no hand-written binding. A param value in it is empty on page load, and the GET is
+          //   still a read. A stored SQL text cannot be proven to be a
           //   read, so a SQL action needs its structured query in the same update;
           // - never an email, and never an action in a container with no page load.
           const rewriteIsRead =
@@ -9736,6 +9738,10 @@ export function buildMcpServer(
                 ...request.action,
                 actionConfiguration: {
                   ...((builtConfig as Record<string, unknown>) ?? {}),
+                  // A rewrite sets these itself. An update of the timeout only must not reset them.
+                  ...(rewritesConfig
+                    ? {}
+                    : keptRequestSettings(storedSource?.actionConfiguration)),
                   ...patch,
                 },
               },

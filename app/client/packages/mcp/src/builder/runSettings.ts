@@ -91,6 +91,27 @@ export function restoredTimeoutMs(
   return typeof stored === "number" && stored > 0 ? stored : undefined;
 }
 
+// The stored request settings the server would reset when an update leaves them out. The server reads a missing
+// `encodeParamsToggle` as true and a missing `paginationType` as NONE, and writes both over the stored values. So an
+// update that does not rewrite the config sends them back as stored.
+export function keptRequestSettings(
+  actionConfiguration: unknown,
+): Record<string, unknown> {
+  const config = (actionConfiguration ?? {}) as {
+    encodeParamsToggle?: unknown;
+    paginationType?: unknown;
+  };
+
+  return {
+    ...(typeof config.encodeParamsToggle === "boolean"
+      ? { encodeParamsToggle: config.encodeParamsToggle }
+      : {}),
+    ...(typeof config.paginationType === "string"
+      ? { paginationType: config.paginationType }
+      : {}),
+  };
+}
+
 // The run settings of a stored action, for get_action. An older action has no `runBehaviour`, only `executeOnLoad`.
 export function runSettingsOf(action: unknown): {
   runBehavior?: RunBehavior;
@@ -216,5 +237,5 @@ export function takeFunctionRunBehaviors(
 }
 
 export function runBehaviorNotAllowedMessage(runBehavior: RunBehavior): string {
-  return `runBehavior "${runBehavior}" is not allowed for this action. Only a read can run with no user action: a REST GET, a SQL SELECT, a Mongo find with no param values, a Redis read command, a Sheets read or a GraphQL query. An action that writes, sends email or reads param values stays "manual". Run it from a widget event or a JS object function`;
+  return `runBehavior "${runBehavior}" is not allowed for this action. Only a read can run with no user action: a REST GET, a SQL SELECT, a Mongo find with no param values, a Redis read command, a Sheets read or a GraphQL query. An action that writes or sends email, and a Mongo query that reads param values, stays "manual". Run it from a widget event or a JS object function`;
 }

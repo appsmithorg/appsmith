@@ -76,7 +76,9 @@ const storeRef = z.object({ store: storeKeySchema }).strict();
 
 // A value a JS object function passes when it runs the action: `{ run: "ListContacts", with: { after: … } }` makes
 // `this.params.after` available inside the request. Compiled to the checked binding `{{ this.params.<name> }}`, as in
-// the Mongo builder. Without a caller, the value is empty.
+// the Mongo builder. Without a caller, the value is empty. A GET with such a value still runs on page load: it is a
+// read, and it then loads its first page. A Mongo query that reads a param is manual, because an empty value there
+// widens a filter.
 const paramRef = z
   .object({
     param: z

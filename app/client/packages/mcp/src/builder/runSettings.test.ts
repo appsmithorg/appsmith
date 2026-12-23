@@ -6,6 +6,7 @@ import {
   restTimeoutPatch,
 } from "./restApi.js";
 import {
+  keptRequestSettings,
   mayRunWithoutUser,
   restoredTimeoutMs,
   runBehaviorFromServer,
@@ -246,5 +247,26 @@ describe("takeFunctionRunBehaviors", () => {
       1,
       "runBehavior",
     ]);
+  });
+});
+
+describe("keptRequestSettings", () => {
+  it("returns the stored settings the server would reset", () => {
+    expect(
+      keptRequestSettings({
+        path: "/x",
+        encodeParamsToggle: false,
+        paginationType: "PAGE_NO",
+      }),
+    ).toEqual({ encodeParamsToggle: false, paginationType: "PAGE_NO" });
+  });
+
+  it.each([
+    undefined,
+    null,
+    {},
+    { encodeParamsToggle: "no", paginationType: 3 },
+  ])("returns nothing for %p", (config) => {
+    expect(keptRequestSettings(config)).toEqual({});
   });
 });
