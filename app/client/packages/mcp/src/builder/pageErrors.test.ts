@@ -327,6 +327,183 @@ describe("collectPageErrors", () => {
     ]);
   });
 
+  it("ends a binding at the braces that close its own code", () => {
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map([["Utils", new Set(["run"])]]),
+        layout: {
+          dsl: {
+            children: [
+              {
+                widgetName: "A",
+                text: "{{ Utils.run({a: {b: 1}}) || Utils.afterObject() }}",
+              },
+              {
+                widgetName: "B",
+                text: "{{ {a: {b: Utils.nested()}}}} Utils.text {{ Utils.second() }}",
+              },
+              // A string that holds one brace: the braces do not pair up, so the binding ends at its first }}.
+              {
+                widgetName: "C",
+                text: '{{ Utils.open("{") }} Utils.label {{ Utils.third() }}',
+              },
+              // Two bindings are never read as one, also when the braces in their strings pair up.
+              {
+                widgetName: "D",
+                text: '{{ "{" + Utils.run() }} it\'s {{ Utils.fourth() + "}}" }}',
+              },
+              { widgetName: "E", text: '{{ "{" }} Utils.label {{ 1 + "}}" }}' },
+            ],
+          },
+        },
+      }),
+    );
+
+    expect(
+      errors.map((error: PageError) => error.message.split(",")[0]).sort(),
+    ).toEqual([
+      "a widget reads Utils.afterObject",
+      "a widget reads Utils.fourth",
+      "a widget reads Utils.nested",
+      "a widget reads Utils.open",
+      "a widget reads Utils.second",
+      "a widget reads Utils.third",
+    ]);
+  });
+
+  it("reads many bindings whose braces do not pair up in one pass", () => {
+    const started = Date.now();
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map([["Utils", new Set(["run"])]]),
+        layout: {
+          dsl: { text: `${"{{ { }} ".repeat(400_000)}{{ Utils.gone() }}` },
+        },
+      }),
+    );
+
+    expect(errors.map((error: PageError) => error.rule)).toEqual([
+      "missing-js-member",
+    ]);
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it("takes a regex literal out, and reads a division as code", () => {
+    const body = [
+      "export default { run(x, y) {",
+      '  x.replace(/`/g, "");',
+      "  Utils.betweenBackticks();",
+      '  y.replace(/`/g, "");',
+      '  const a = x.match(/[/"]Utils.inClass/) ? 1 : 2;',
+      "  if (/Utils.inRegex'/.test(x)) return /Utils.afterReturn`/;",
+      "  const half = x / 2 + Utils.afterDivision() / y;",
+      "  const t = `${ /}/.test(x) ? Utils.inTemplate() : 1 } Utils.text`;",
+      "  return (a + half) / Utils.last();",
+      "} }",
+    ].join("\n");
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map([
+          ["Utils", new Set(["run"])],
+          ["Other", new Set(["run"])],
+        ]),
+        collections: [{ name: "Other", pageId: PAGE, body }],
+      }),
+    );
+
+    expect(
+      errors.map((error: PageError) => error.message.split(",")[0]).sort(),
+    ).toEqual([
+      "JS object Other reads Utils.afterDivision",
+      "JS object Other reads Utils.betweenBackticks",
+      "JS object Other reads Utils.inTemplate",
+      "JS object Other reads Utils.last",
+    ]);
+  });
+
+  it("reads a division after a name that ends like a keyword, a name outside ASCII, a number and a property", () => {
+    const body = [
+      "export default { run(xin, myreturn, цена, o) {",
+      "  const a = xin              / Utils.afterName() / 2;",
+      "  const b = myreturn          / Utils.afterLongName() / 2;",
+      "  const c = цена / Utils.afterOtherAlphabet() / 2;",
+      "  const d = 1. / Utils.afterNumber() / 2;",
+      "  const e = o.return / Utils.afterProperty() / 2;",
+      "  const f = /abc\\",
+      "  Utils.afterBackslash() / 2;",
+      "  return a + b + c + d + e + f;",
+      "} }",
+    ].join("\n");
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map([
+          ["Utils", new Set(["run"])],
+          ["Other", new Set(["run"])],
+        ]),
+        collections: [{ name: "Other", pageId: PAGE, body }],
+      }),
+    );
+
+    expect(
+      errors.map((error: PageError) => error.message.split(",")[0]).sort(),
+    ).toEqual([
+      "JS object Other reads Utils.afterBackslash",
+      "JS object Other reads Utils.afterLongName",
+      "JS object Other reads Utils.afterName",
+      "JS object Other reads Utils.afterNumber",
+      "JS object Other reads Utils.afterOtherAlphabet",
+      "JS object Other reads Utils.afterProperty",
+    ]);
+  });
+
+  it("reads a text of the size limit that is all divisions in one pass", () => {
+    const started = Date.now();
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map([
+          ["Utils", new Set(["run"])],
+          ["Other", new Set(["run"])],
+        ]),
+        collections: [
+          {
+            name: "Other",
+            pageId: PAGE,
+            body: `${"a/".repeat(2_400_000)}Utils.gone()`,
+          },
+        ],
+      }),
+    );
+
+    expect(errors.map((error: PageError) => error.rule)).toEqual([
+      "missing-js-member",
+    ]);
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it("reads a long line of slashes that start no regex literal in one pass", () => {
+    const started = Date.now();
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map([
+          ["Utils", new Set(["run"])],
+          ["Other", new Set(["run"])],
+        ]),
+        collections: [
+          {
+            name: "Other",
+            pageId: PAGE,
+            body: `${"(/[".repeat(500_000)}\nUtils.gone()`,
+          },
+        ],
+      }),
+    );
+
+    expect(errors.map((error: PageError) => error.rule)).toEqual([
+      "missing-js-member",
+    ]);
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
   it("hides nothing after a backtick that opens no template literal", () => {
     const errors = collectPageErrors(
       input({

@@ -85,6 +85,27 @@ function serverMessage(error: unknown): string {
   return text(dto?.message ?? dto?.title ?? error);
 }
 
+// Where the `}}` is that closes a binding whose code starts at `from`: the first `}}` with no `{` of that code
+// still open. So the `}}` that ends a nested object, as in `{{ run({ a: { b: 1 } }) }}`, does not end the binding.
+// Gives -1 when there is none before the next `{{` or the end, for example when a string in the code holds a
+// single `{`. The search stops at the next `{{`, so two bindings are never read as one, and the text is read once.
+function closingBraces(source: string, from: number): number {
+  let depth = 0;
+
+  for (let at = from; at < source.length; at += 1) {
+    if (source[at] === "{") {
+      if (source[at + 1] === "{") return -1;
+
+      depth += 1;
+    } else if (source[at] === "}") {
+      if (depth > 0) depth -= 1;
+      else if (source[at + 1] === "}") return at;
+    }
+  }
+
+  return -1;
+}
+
 // The text inside each `{{ }}` of `source`, one entry for each binding. Text outside a binding is not code, so a
 // label or a note that names `Utils.save` is not a reference. An opening `{{` with no closing `}}` ends the scan.
 function bindingParts(source: string): string[] {
@@ -96,9 +117,14 @@ function bindingParts(source: string): string[] {
 
     if (open === -1) break;
 
-    const close = source.indexOf("}}", open + 2);
+    let close = source.indexOf("}}", open + 2);
 
     if (close === -1) break;
+
+    // When the braces of the code do not pair up, the binding ends at its first `}}`.
+    const paired = closingBraces(source, open + 2);
+
+    if (paired !== -1) close = paired;
 
     parts.push(source.slice(open + 2, close));
     from = close + 2;
@@ -165,6 +191,54 @@ function stringValues(
   return { found };
 }
 
+const WHITESPACE = /\s/;
+// A character of a name or a number. A character outside ASCII counts, because a name can hold one.
+const WORD_CHARACTER = /[\w$\u0080-\uffff]/;
+// A word that is not a value, so a regex literal can follow it.
+const WORDS_BEFORE_REGEX = new Set(
+  "return typeof case void delete throw new yield await else do".split(" "),
+);
+// Longer than every word of WORDS_BEFORE_REGEX. A word is kept up to this length only.
+const WORD_KEPT = 8;
+
+// Where the regex literal that starts with the `/` at `start` ends, after its flags. A `/` inside `[ ]` does not
+// end it. With no end on the same line, `found` is false and `at` is the end of that line.
+function regexEnd(
+  source: string,
+  start: number,
+): { found: boolean; at: number } {
+  let inClass = false;
+  let at = start + 1;
+
+  while (at < source.length && source[at] !== "\n") {
+    const char = source[at];
+
+    if (char === "\\") {
+      // A backslash does not carry a regex literal over a line break.
+      if (source[at + 1] === "\n") break;
+
+      at += 2;
+      continue;
+    }
+
+    if (char === "/" && !inClass) {
+      at += 1;
+
+      while (at < source.length && /[a-z]/.test(source[at])) at += 1;
+
+      return { found: true, at };
+    }
+
+    if (char === "[") inClass = true;
+
+    if (char === "]") inClass = false;
+
+    at += 1;
+  }
+
+  return { found: false, at: Math.min(at + 1, source.length) };
+}
+
 // `source` with the text of each string, template literal and comment replaced by one space, so a name inside
 // one is not read as code. One pass over the text, with no recursion.
 // - A single-quoted or double-quoted string ends at its quote, or at the end of the line.
@@ -172,14 +246,29 @@ function stringValues(
 //   sit inside a `${ }` of another one.
 // - A template literal that is never closed is kept as it is, from its backtick to the end. So its text is read
 //   as code, and nothing after a stray backtick is hidden.
-// - A regex literal is not known here. One that holds a quote or `//` hides the rest of its line, and one that
-//   holds a brace inside a `${ }` moves the end of that `${ }`. A missing member there may not be reported.
+// - A regex literal is taken out too, so a quote, a backtick, a brace or `//` in it is not read as code. A `/`
+//   starts one when no value comes before it: at the start, after an operator or an opening bracket, or after a
+//   word such as `return`. After a value it is a division. A regex literal ends on its own line.
+// - This is a scanner, not a parser. A `/` after a `}` or after `++` is read as the start of a regex literal, and
+//   one after a `)` as a division. The code up to the next `/` on that line is then read the wrong way. When
+//   that code holds a quote or a backtick, more code after it can be hidden.
 function codeOnly(source: string): string {
   // Where the scan is, innermost last: in the text of a template literal, or in the code of a `${ }` with the
   // count of its open `{`. With nothing open, the scan is in plain code.
   const open: ({ text: true } | { text: false; braces: number })[] = [];
   // Where the outermost open template literal starts, in `source` and in `code`.
   let outer = { at: 0, code: 0 };
+  // True when the code so far ends in a value, so a `/` that follows is a division.
+  let value = false;
+  // The last word of the code so far, cut at WORD_KEPT characters. It is kept in a short text of its own, so the
+  // long `code` is never read back.
+  let word = "";
+  let inWord = false;
+  // True when a `.` comes before that word, so it is a property name and not a keyword.
+  let afterDot = false;
+  let wordIsProperty = false;
+  // No regex literal starts before this place: a search for the end of one failed up to here.
+  let noRegexBefore = 0;
   let code = "";
   let at = 0;
 
@@ -192,10 +281,18 @@ function codeOnly(source: string): string {
       if (char === "`") {
         open.pop();
         at += 1;
+        value = true;
+        word = "";
+        inWord = false;
+        afterDot = false;
       } else if (pair === "${") {
         open.push({ text: false, braces: 0 });
         at += 2;
         code += " ";
+        value = false;
+        word = "";
+        inWord = false;
+        afterDot = false;
       } else {
         at += char === "\\" ? 2 : 1;
       }
@@ -208,6 +305,10 @@ function codeOnly(source: string): string {
 
       at += 1;
       code += " ";
+      value = true;
+      word = "";
+      inWord = false;
+      afterDot = false;
     } else if (char === "`") {
       if (inside === undefined) outer = { at, code: code.length };
 
@@ -224,6 +325,26 @@ function codeOnly(source: string): string {
 
       at = end === -1 ? source.length : end + 2;
       code += " ";
+    } else if (
+      char === "/" &&
+      at >= noRegexBefore &&
+      (!value || (!wordIsProperty && WORDS_BEFORE_REGEX.has(word)))
+    ) {
+      const end = regexEnd(source, at);
+
+      if (end.found) {
+        code += " ";
+        value = true;
+      } else {
+        noRegexBefore = end.at;
+        code += char;
+        value = false;
+      }
+
+      word = "";
+      inWord = false;
+      afterDot = false;
+      at = end.found ? end.at : at + 1;
     } else if (inside !== undefined && char === "}" && inside.braces === 0) {
       // The end of a `${ }`: back to the text of its template literal.
       open.pop();
@@ -233,6 +354,30 @@ function codeOnly(source: string): string {
       if (inside !== undefined && char === "{") inside.braces += 1;
 
       if (inside !== undefined && char === "}") inside.braces -= 1;
+
+      if (WORD_CHARACTER.test(char)) {
+        if (!inWord) {
+          word = "";
+          wordIsProperty = afterDot;
+        }
+
+        if (word.length < WORD_KEPT) word += char;
+
+        inWord = true;
+        afterDot = false;
+        value = true;
+      } else if (!WHITESPACE.test(char)) {
+        // A `.` keeps what came before: `1.` is a number, and a name after a `.` is a property.
+        if (char !== ".") {
+          value = char === ")" || char === "]";
+          word = "";
+        }
+
+        inWord = false;
+        afterDot = char === ".";
+      } else {
+        inWord = false;
+      }
 
       code += char;
       at += 1;
