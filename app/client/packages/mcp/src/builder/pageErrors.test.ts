@@ -276,6 +276,94 @@ describe("collectPageErrors", () => {
     ]);
   });
 
+  it("does not read the text of a template literal as code, and reads the code in its ${ }", () => {
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map([
+          ["Utils", new Set(["load"])],
+          ["Other", new Set(["run"])],
+        ]),
+        layout: {
+          dsl: {
+            children: [
+              { widgetName: "A", text: "{{ `Utils.text` }}" },
+              {
+                widgetName: "B",
+                text: "{{ `see Utils.text ${Utils.inCode()} Utils.after` }}",
+              },
+              {
+                widgetName: "C",
+                text: '{{ `a ${ ok ? `in ${Utils.deep()} Utils.inner` : "Utils.str" } Utils.tail` + Utils.outside() }}',
+              },
+              {
+                widgetName: "D",
+                text: "{{ `${ { a: Utils.inObject() }.a } Utils.afterObject` }}",
+              },
+              { widgetName: "E", text: "{{ `never closed Utils.open" + " }}" },
+              { widgetName: "F", text: "{{ `a \\` Utils.escaped ${1}` }}" },
+            ],
+          },
+        },
+        collections: [
+          {
+            name: "Other",
+            pageId: PAGE,
+            body: "export default { run() { return `Utils.gone ${Utils.real()}`; } }",
+          },
+        ],
+      }),
+    );
+
+    expect(
+      errors.map((error: PageError) => error.message.split(",")[0]).sort(),
+    ).toEqual([
+      "JS object Other reads Utils.real",
+      "a widget reads Utils.deep",
+      "a widget reads Utils.inCode",
+      "a widget reads Utils.inObject",
+      // A template literal that is never closed is read as code, as before.
+      "a widget reads Utils.open",
+      "a widget reads Utils.outside",
+    ]);
+  });
+
+  it("hides nothing after a backtick that opens no template literal", () => {
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map([
+          ["Utils", new Set(["load"])],
+          ["Other", new Set(["run"])],
+        ]),
+        collections: [
+          {
+            name: "Other",
+            pageId: PAGE,
+            body: "export default { run(x) { x.replace(/`/g, '');\n return Utils.gone(); } }",
+          },
+        ],
+      }),
+    );
+
+    expect(errors.map((error: PageError) => error.message)).toEqual([
+      "JS object Other reads Utils.gone, but that JS object has no member of that name",
+    ]);
+  });
+
+  it("reads a long run of nested template literals with no recursion", () => {
+    const depth = 200_000;
+    const text = `{{ ${"`${".repeat(depth)}Utils.gone()${"}`".repeat(depth)} }}`;
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map([["Utils", new Set(["load"])]]),
+        layout: { dsl: { text } },
+      }),
+    );
+
+    expect(errors.map((error: PageError) => error.rule)).toEqual([
+      "missing-js-member",
+    ]);
+  });
+
   it("keeps the too-large entry when the list is capped", () => {
     const errors = collectPageErrors(
       input({

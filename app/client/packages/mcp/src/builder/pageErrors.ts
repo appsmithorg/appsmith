@@ -165,24 +165,41 @@ function stringValues(
   return { found };
 }
 
-// `source` with the text of each string and comment replaced by one space, so a name inside one is not read as
-// code. One pass over the text.
+// `source` with the text of each string, template literal and comment replaced by one space, so a name inside
+// one is not read as code. One pass over the text, with no recursion.
 // - A single-quoted or double-quoted string ends at its quote, or at the end of the line.
-// - A template literal is kept as it is, up to its closing backtick, because it can hold code in `${ }`. So a
-//   quote in its text does not start a string.
-// - A regex literal is not known here. One that holds a quote or `//` hides the rest of its line, so a missing
-//   member on that line is not reported.
-// - A name in a string inside the `${ }` of a template literal, or in a string after a regex literal that holds
-//   one quote, is still read as code.
+// - The text of a template literal is taken out, and the code inside each `${ }` is kept. A template literal can
+//   sit inside a `${ }` of another one.
+// - A template literal that is never closed is kept as it is, from its backtick to the end. So its text is read
+//   as code, and nothing after a stray backtick is hidden.
+// - A regex literal is not known here. One that holds a quote or `//` hides the rest of its line, and one that
+//   holds a brace inside a `${ }` moves the end of that `${ }`. A missing member there may not be reported.
 function codeOnly(source: string): string {
+  // Where the scan is, innermost last: in the text of a template literal, or in the code of a `${ }` with the
+  // count of its open `{`. With nothing open, the scan is in plain code.
+  const open: ({ text: true } | { text: false; braces: number })[] = [];
+  // Where the outermost open template literal starts, in `source` and in `code`.
+  let outer = { at: 0, code: 0 };
   let code = "";
   let at = 0;
 
   while (at < source.length) {
     const char = source[at];
     const pair = source.slice(at, at + 2);
+    const inside = open[open.length - 1];
 
-    if (char === '"' || char === "'") {
+    if (inside?.text) {
+      if (char === "`") {
+        open.pop();
+        at += 1;
+      } else if (pair === "${") {
+        open.push({ text: false, braces: 0 });
+        at += 2;
+        code += " ";
+      } else {
+        at += char === "\\" ? 2 : 1;
+      }
+    } else if (char === '"' || char === "'") {
       at += 1;
 
       while (at < source.length && source[at] !== char && source[at] !== "\n") {
@@ -192,16 +209,11 @@ function codeOnly(source: string): string {
       at += 1;
       code += " ";
     } else if (char === "`") {
-      const start = at;
+      if (inside === undefined) outer = { at, code: code.length };
 
+      open.push({ text: true });
       at += 1;
-
-      while (at < source.length && source[at] !== "`") {
-        at += source[at] === "\\" ? 2 : 1;
-      }
-
-      at += 1;
-      code += source.slice(start, at);
+      code += " ";
     } else if (pair === "//") {
       const end = source.indexOf("\n", at);
 
@@ -212,13 +224,24 @@ function codeOnly(source: string): string {
 
       at = end === -1 ? source.length : end + 2;
       code += " ";
+    } else if (inside !== undefined && char === "}" && inside.braces === 0) {
+      // The end of a `${ }`: back to the text of its template literal.
+      open.pop();
+      at += 1;
+      code += " ";
     } else {
+      if (inside !== undefined && char === "{") inside.braces += 1;
+
+      if (inside !== undefined && char === "}") inside.braces -= 1;
+
       code += char;
       at += 1;
     }
   }
 
-  return code;
+  return open.length === 0
+    ? code
+    : code.slice(0, outer.code) + source.slice(outer.at);
 }
 
 // Every `<object>.<member>` in `code` where the object has no such member. `code` has been through codeOnly.
