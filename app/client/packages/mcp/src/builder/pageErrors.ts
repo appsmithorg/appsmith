@@ -214,6 +214,7 @@ function missingMembers(
 
 export function collectPageErrors(input: PageErrorInput): PageError[] {
   const errors: PageError[] = [];
+  const notChecked: PageError[] = [];
   const layout = input.layout as {
     dsl?: unknown;
     layoutOnLoadActionErrors?: unknown;
@@ -252,7 +253,7 @@ export function collectPageErrors(input: PageErrorInput): PageError[] {
 
     // A part that was not read is an error, so the page is never taken for clean by mistake.
     if (strings.cut) {
-      errors.push({
+      notChecked.push({
         source,
         severity: "error",
         ...(entity !== undefined ? { entity } : {}),
@@ -356,5 +357,6 @@ export function collectPageErrors(input: PageErrorInput): PageError[] {
     }
   }
 
-  return errors.slice(0, MAX_ERRORS);
+  // The entries about a part that was not checked go first, so the cap never removes them.
+  return [...notChecked, ...errors].slice(0, MAX_ERRORS);
 }

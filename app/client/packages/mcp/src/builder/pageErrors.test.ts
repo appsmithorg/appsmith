@@ -276,6 +276,25 @@ describe("collectPageErrors", () => {
     ]);
   });
 
+  it("keeps the too-large entry when the list is capped", () => {
+    const errors = collectPageErrors(
+      input({
+        lintIssues: Array.from({ length: 200 }, () => ({
+          sev: "warn" as const,
+          rule: "overlap",
+          msg: "overlaps",
+        })),
+        layout: {
+          dsl: { children: Array.from({ length: 20_001 }, () => ({ t: "x" })) },
+        },
+      }),
+    );
+
+    expect(errors).toHaveLength(200);
+    expect(errors[0].rule).toBe("too-large-to-check");
+    expect(errors[0].severity).toBe("error");
+  });
+
   it("reports a layout with too many text values to check", () => {
     const errors = collectPageErrors(
       input({
