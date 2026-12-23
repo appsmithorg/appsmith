@@ -403,6 +403,11 @@ describe("collectPageErrors", () => {
                 widgetName: "L",
                 text: "{{ `{ ${a}` + f({b:{c:1}}) + Utils.afterOpenBrace() }}",
               },
+              // A brace in a string inside a ${ } is not counted.
+              {
+                widgetName: "M",
+                text: '{{ `${"{"}` + f({a:{b:1}}) + Utils.afterQuotedBrace() }}',
+              },
               // A quote in a regex literal opens no string, so every brace is counted.
               {
                 widgetName: "G",
@@ -426,6 +431,7 @@ describe("collectPageErrors", () => {
       "a widget reads Utils.afterBraces",
       "a widget reads Utils.afterOpenBrace",
       "a widget reads Utils.afterQuoteRegex",
+      "a widget reads Utils.afterQuotedBrace",
       "a widget reads Utils.afterSlashRegex",
       "a widget reads Utils.afterString",
       "a widget reads Utils.afterTemplate",

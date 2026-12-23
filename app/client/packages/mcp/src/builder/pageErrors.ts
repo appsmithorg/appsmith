@@ -141,9 +141,26 @@ function closingBracesBefore(
           at += 2;
 
           while (at < limit && open > 0 && source[at] !== "`") {
-            if (source[at] === "{") open += 1;
+            const inCode = source[at];
 
-            if (source[at] === "}") open -= 1;
+            if (inCode === '"' || inCode === "'") {
+              // A brace in a quoted string of that code is not counted. The string ends on its own line.
+              at += 1;
+
+              while (
+                at < limit &&
+                source[at] !== inCode &&
+                source[at] !== "\n"
+              ) {
+                at += source[at] === "\\" ? 2 : 1;
+              }
+
+              if (at >= limit || source[at] !== inCode) return "open";
+            }
+
+            if (inCode === "{") open += 1;
+
+            if (inCode === "}") open -= 1;
 
             at += 1;
           }

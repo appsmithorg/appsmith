@@ -9051,19 +9051,10 @@ export function buildMcpServer(
 
         if (!made.ok) return made.result;
 
+        // An email query must never run on page load. Its DTO is never marked as a read, so
+        // createActionWithRunSettings above has pinned it to manual already, and has removed it again when the pin
+        // failed. No second pin is made here: if one failed, a query that is pinned already would be removed.
         const created = made.created;
-        const pinned = await pinManualRunBehaviour(api, created);
-
-        if (!pinned.ok) {
-          return result({
-            created: pinned.stillPresent,
-            ...(pinned.stillPresent ? { action: created } : {}),
-            code: "run_behaviour_not_pinned",
-            error: pinned.stillPresent
-              ? `the email query was created but could not be pinned to manual run behaviour (${pinned.reason}) and could not be removed either; set it to "Manual" in the editor's run-behaviour dropdown or delete it before binding it to a widget, or it may send email when the page loads`
-              : `the email query could not be pinned to manual run behaviour (${pinned.reason}), so it was removed again; an email query must never run on page load. Retry`,
-          });
-        }
 
         return result({
           created: true,
