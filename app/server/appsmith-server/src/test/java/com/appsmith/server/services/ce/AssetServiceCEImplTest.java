@@ -8,12 +8,16 @@ import com.appsmith.server.services.AnalyticsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.multipart.Part;
+import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
+import org.springframework.mock.web.server.MockServerWebExchange;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
@@ -80,5 +84,44 @@ class AssetServiceCEImplTest {
                 .expectErrorSatisfies(error ->
                         assertThat(error).isInstanceOf(AppsmithException.class).hasMessage(INVALID_IMAGE_MESSAGE))
                 .verify();
+    }
+
+    private MockServerWebExchange serveAssetOfType(String contentType) {
+        Asset asset = new Asset(MediaType.parseMediaType(contentType), "<svg/>".getBytes(StandardCharsets.UTF_8));
+        when(repository.findById("asset1")).thenReturn(Mono.just(asset));
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/"));
+        StepVerifier.create(assetService.makeImageResponse(exchange, "asset1")).verifyComplete();
+        return exchange;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"image/svg+xml", "image/svg+xml;charset=utf-8"})
+    void should_sandboxResponse_when_assetIsSvg(String storedType) {
+        // Given
+        // a stored SVG asset
+
+        // When
+        HttpHeaders headers = serveAssetOfType(storedType).getResponse().getHeaders();
+
+        // Then
+        assertThat(headers.getFirst("X-Content-Type-Options")).isEqualTo("nosniff");
+        assertThat(headers.getFirst("Content-Security-Policy"))
+                .isEqualTo("sandbox; default-src 'none'; style-src 'unsafe-inline'");
+        assertThat(headers.getFirst("Content-Disposition")).isEqualTo("attachment; filename=\"logo.svg\"");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"image/png", "image/jpeg", "image/x-icon"})
+    void should_onlySetNosniff_when_assetIsNotSvg(String storedType) {
+        // Given
+        // a stored raster asset
+
+        // When
+        HttpHeaders headers = serveAssetOfType(storedType).getResponse().getHeaders();
+
+        // Then
+        assertThat(headers.getFirst("X-Content-Type-Options")).isEqualTo("nosniff");
+        assertThat(headers.containsHeader("Content-Security-Policy")).isFalse();
+        assertThat(headers.containsHeader("Content-Disposition")).isFalse();
     }
 }

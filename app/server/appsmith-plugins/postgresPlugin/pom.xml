@@ -20,6 +20,9 @@
         <dependency>
             <groupId>org.postgresql</groupId>
             <artifactId>postgresql</artifactId>
+            <!-- Overrides the version that Spring Boot manages. 42.7.15 has security fixes that 42.7.14 and earlier
+                 lack. Remove this version once Spring Boot manages 42.7.15 or later. -->
+            <version>42.7.15</version>
         </dependency>
 
         <dependency>
@@ -50,6 +53,12 @@
         <dependency>
             <groupId>org.assertj</groupId>
             <artifactId>assertj-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.mockito</groupId>
+            <artifactId>mockito-junit-jupiter</artifactId>
+            <version>${mockito.version}</version>
             <scope>test</scope>
         </dependency>
 

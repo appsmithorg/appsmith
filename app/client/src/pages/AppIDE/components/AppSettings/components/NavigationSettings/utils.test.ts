@@ -1,7 +1,10 @@
 import { NAVIGATION_SETTINGS } from "constants/AppConstants";
+import type React from "react";
+import { toast } from "@appsmith/ads";
 import {
   getLogoConfigurationSwitches,
   getNextLogoConfiguration,
+  logoImageValidation,
 } from "./utils";
 
 const { LOGO_CONFIGURATION } = NAVIGATION_SETTINGS;
@@ -89,5 +92,48 @@ describe("getNextLogoConfiguration", () => {
         "applicationTitle",
       ),
     ).toBe(LOGO_CONFIGURATION.APPLICATION_TITLE_ONLY);
+  });
+});
+
+describe("logoImageValidation", () => {
+  const changeEventFor = (file: File) =>
+    ({
+      target: { files: [file] },
+    }) as unknown as React.ChangeEvent<HTMLInputElement>;
+
+  let toastShow: jest.SpyInstance;
+
+  beforeEach(() => {
+    toastShow = jest.spyOn(toast, "show").mockImplementation(jest.fn());
+  });
+
+  afterEach(() => {
+    toastShow.mockRestore();
+  });
+
+  it("calls the callback for an SVG file and shows no toast", () => {
+    const callback = jest.fn();
+    const event = changeEventFor(
+      new File(["<svg/>"], "logo.svg", { type: "image/svg+xml" }),
+    );
+
+    logoImageValidation(event, callback);
+
+    expect(callback).toHaveBeenCalledWith(event);
+    expect(toastShow).not.toHaveBeenCalled();
+  });
+
+  it("rejects a GIF file with the format message", () => {
+    const callback = jest.fn();
+    const event = changeEventFor(
+      new File(["gif"], "logo.gif", { type: "image/gif" }),
+    );
+
+    expect(logoImageValidation(event, callback)).toBe(false);
+    expect(callback).not.toHaveBeenCalled();
+    expect(toastShow).toHaveBeenCalledWith(
+      "Uploaded file must be in .PNG, .JPG or .SVG formats.",
+      { kind: "error" },
+    );
   });
 });

@@ -14,7 +14,7 @@ const {
 type ElementType = string | JQuery<HTMLElement>;
 
 interface DeleteParams {
-  action: "Copy to page" | "Move to page" | "Delete" | "Prettify code";
+  action: "Copy to page" | "Move to page" | "Delete" | "Format code";
   subAction?: string;
   entityType?: EntityItemsType;
   toastToValidate?: string;

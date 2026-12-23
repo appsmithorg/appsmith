@@ -186,9 +186,16 @@ parts.push(`
   header @invalid-request-id X-Request-Id invalid_request_id
   request_header @invalid-request-id X-Request-Id invalid_request_id
 
+  # SVG assets come from /api/* with their own sandbox CSP, so there Caddy adds its policy.
+  # A plain set would replace the server's CSP. Other paths, such as /auth/* for Keycloak,
+  # keep one CSP: the ">" prefix sets the value after the upstream response and replaces it.
+  @api path /api/*
+  @notApi not path /api/*
+  header @api +Content-Security-Policy "frame-ancestors ${frameAncestorsPolicy}"
+  header @notApi >Content-Security-Policy "frame-ancestors ${frameAncestorsPolicy}"
+
   header {
     -Server
-    Content-Security-Policy "frame-ancestors ${frameAncestorsPolicy}"
     X-Content-Type-Options "nosniff"
     X-Appsmith-Request-Id {http.request.uuid}
   }

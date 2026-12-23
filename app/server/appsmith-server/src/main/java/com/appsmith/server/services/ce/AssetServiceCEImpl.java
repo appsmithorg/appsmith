@@ -12,6 +12,7 @@ import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.InvalidMediaTypeException;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.multipart.Part;
 import org.springframework.http.server.reactive.ServerHttpResponse;
@@ -51,6 +52,12 @@ public class AssetServiceCEImpl implements AssetServiceCE {
 
     private static final Set<String> ALLOWED_CONTENT_TYPES_STR =
             Set.of(MediaType.IMAGE_JPEG_VALUE, MediaType.IMAGE_PNG_VALUE);
+
+    private static final MediaType SVG_MEDIA_TYPE = MediaType.valueOf("image/svg+xml");
+
+    private static final String SVG_CONTENT_SECURITY_POLICY = "sandbox; default-src 'none'; style-src 'unsafe-inline'";
+
+    private static final String SVG_CONTENT_DISPOSITION = "attachment; filename=\"logo.svg\"";
 
     @Override
     public Mono<Asset> getById(String id) {
@@ -196,7 +203,29 @@ public class AssetServiceCEImpl implements AssetServiceCE {
                 response.getHeaders().set(HttpHeaders.CONTENT_TYPE, contentType);
             }
 
+            // An SVG that is already in the database can hold script. These headers stop it from running.
+            response.getHeaders().set("X-Content-Type-Options", "nosniff");
+            if (isSvg(parseMediaType(contentType))) {
+                response.getHeaders().set("Content-Security-Policy", SVG_CONTENT_SECURITY_POLICY);
+                response.getHeaders().set(HttpHeaders.CONTENT_DISPOSITION, SVG_CONTENT_DISPOSITION);
+            }
+
             return response.writeWith(Mono.just(new DefaultDataBufferFactory().wrap(asset.getData())));
         });
+    }
+
+    private static MediaType parseMediaType(String contentType) {
+        if (contentType == null) {
+            return null;
+        }
+        try {
+            return MediaType.parseMediaType(contentType);
+        } catch (InvalidMediaTypeException e) {
+            return null;
+        }
+    }
+
+    private static boolean isSvg(MediaType mediaType) {
+        return mediaType != null && SVG_MEDIA_TYPE.equalsTypeAndSubtype(mediaType);
     }
 }
