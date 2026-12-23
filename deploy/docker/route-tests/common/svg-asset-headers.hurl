@@ -22,7 +22,7 @@ header "Content-Security-Policy" count == 2
 header "Content-Security-Policy" contains "sandbox; default-src 'none'; style-src 'unsafe-inline'"
 header "Content-Security-Policy" contains "frame-ancestors {{frame_ancestors}}"
 
-GET http://localhost/auth/realms/appsmith/account
+GET http://localhost/login/own-csp
 HTTP 200
 [Asserts]
 header "Content-Security-Policy" == "frame-ancestors {{frame_ancestors}}"

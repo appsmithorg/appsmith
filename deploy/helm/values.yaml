@@ -73,6 +73,8 @@ applicationConfig: # @schema additionalProperties: {type: [string, boolean, inte
   APPSMITH_DISABLE_MONGODB_SSRF_FILTER: "" # true turns the restricted host policy off for MongoDB datasources only
   # @schema hidden: true
   APPSMITH_LICENSE_KEY: ""
+  # The APPSMITH_KEYCLOAK_DB_* values name the PostgreSQL database of Keycloak, which Appsmith v2.8.x and older run.
+  # Keep them on v2.9.0 and later: the real-time server uses the same database, and a rollback to v2.8.4 needs it.
   # @schema hidden: true
   APPSMITH_KEYCLOAK_DB_DRIVER: ""
   # @schema hidden: true
@@ -82,7 +84,7 @@ applicationConfig: # @schema additionalProperties: {type: [string, boolean, inte
   # @schema hidden: true
   APPSMITH_KEYCLOAK_DB_URL: ""
   # @schema hidden: true
-  APPSMITH_SAML_ENGINE: "" # empty = Appsmith chooses, checking every minute (native once it can serve sign-in); native or keycloak = set the engine
+  APPSMITH_SAML_ENGINE: "" # v2.8.x and older only, ignored from v2.9.0 on. empty = Appsmith chooses, checking every minute (native once it can serve sign-in); native or keycloak = set the engine
 ## @param image.registry Container image registry
 ## @param image.repository Container image repository
 ## @param image.tag Container image tag (defaults to "latest" when omitted)
@@ -714,9 +716,9 @@ mongodbOperator: # @schema additionalProperties: true
 ## postgresql parameters
 ## Values are passed through to the Bitnami postgresql subchart; not validated by this schema.
 postgresql: # @schema additionalProperties: true
-  ## @param postgresql.enabled Deploy the bundled Bitnami PostgreSQL subchart (used by Keycloak)
-  # @schema description: Deploy the bundled Bitnami postgresql subchart (used by Keycloak). Disable to use an external PostgreSQL.
-  # -- Deploy the bundled Bitnami PostgreSQL subchart (used by Keycloak)
+  ## @param postgresql.enabled Deploy the bundled Bitnami PostgreSQL subchart (used by the real-time server, and by Keycloak in v2.8.x and older)
+  # @schema description: Deploy the bundled Bitnami postgresql subchart (used by the real-time server, and by Keycloak in v2.8.x and older). Disable to use an external PostgreSQL.
+  # -- Deploy the bundled Bitnami PostgreSQL subchart (used by the real-time server, and by Keycloak in v2.8.x and older)
   # @section -- PostgreSQL (Bitnami subchart)
   enabled: true
   # @schema hidden: true

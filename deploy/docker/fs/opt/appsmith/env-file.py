@@ -14,7 +14,7 @@ class ConfigError(ValueError):
 
 
 # JVM options belong to the deployment environment, not persisted configuration.
-# Include Java's implicit inputs and the options consumed by the EE Keycloak launcher.
+# Include Java's implicit inputs, and JAVA_OPTS_APPEND, which the Keycloak launcher in EE v2.8.x and older reads.
 DEPLOYMENT_JVM_NAMES = frozenset({
     "APPSMITH_JAVA_ARGS", "APPSMITH_JAVA_HEAP_ARG", "JAVA_OPTS", "JAVA_OPTS_APPEND",
     "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS",
@@ -34,6 +34,8 @@ def skip_persisted_jvm_option(name, value):
 def valid_name(name):
     # Do not let a configuration file replace PATH, BASH_ENV, LD_PRELOAD,
     # or the shell loader's own variables.
+    # KEYCLOAK_ and JGROUPS_DISCOVERY_PROTOCOL stay, although EE has no Keycloak from v2.9.0 on: v2.8.x wrote
+    # KEYCLOAK_ADMIN_* to docker.env, and an unknown name there stops the start and the restore of a backup.
     return name in DEPLOYMENT_JVM_NAMES or bool(
         re.fullmatch(r"(?:APPSMITH_|MONGO_|KEYCLOAK_|OTEL_)[A-Za-z0-9_]+", name)
     ) or name in {
