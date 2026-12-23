@@ -87,20 +87,77 @@ function serverMessage(error: unknown): string {
 
 // Where the `}}` is that closes a binding whose code starts at `from`: the first `}}` with no `{` of that code
 // still open. So the `}}` that ends a nested object, as in `{{ run({ a: { b: 1 } }) }}`, does not end the binding.
-// Gives -1 when there is none before the next `{{` or the end, for example when a string in the code holds a
-// single `{`. The search stops at the next `{{`, so two bindings are never read as one, and the text is read once.
+// - A brace in a string, in a template literal or in a comment is not counted. A regex literal is not known here.
+// - The search never goes past the next `{{`. So two bindings are never read as one, and the text is read once.
+// - When a string, a template literal or a comment is still open at that place, what looked like one was
+//   something else, for example a quote in a regex literal. Every brace is then counted, with a second pass.
+// - Gives -1 when there is no such `}}` before that place.
 function closingBraces(source: string, from: number): number {
+  const next = source.indexOf("{{", from);
+  const limit = next === -1 ? source.length : next;
+  const found = closingBracesBefore(source, from, limit, true);
+
+  return found === "open"
+    ? (closingBracesBefore(source, from, limit, false) as number)
+    : found;
+}
+
+// The search of closingBraces up to `limit`. With `skipText`, a brace in a string, a template literal or a
+// comment is not counted, and the answer is "open" when one of them does not end before `limit`.
+function closingBracesBefore(
+  source: string,
+  from: number,
+  limit: number,
+  skipText: boolean,
+): number | "open" {
   let depth = 0;
+  let at = from;
 
-  for (let at = from; at < source.length; at += 1) {
-    if (source[at] === "{") {
-      if (source[at + 1] === "{") return -1;
+  while (at < limit) {
+    const char = source[at];
 
+    if (!skipText) {
+      if (char === "{") {
+        depth += 1;
+      } else if (char === "}") {
+        if (depth > 0) depth -= 1;
+        else if (source[at + 1] === "}") return at;
+      }
+    } else if (char === '"' || char === "'" || char === "`") {
+      // A quoted string ends on its own line. A template literal can go over lines.
+      at += 1;
+
+      while (
+        at < limit &&
+        source[at] !== char &&
+        (char === "`" || source[at] !== "\n")
+      ) {
+        at += source[at] === "\\" ? 2 : 1;
+      }
+
+      if (at >= limit || source[at] !== char) return "open";
+    } else if (char === "/" && source[at + 1] === "/") {
+      while (at < limit && source[at] !== "\n") at += 1;
+
+      if (at >= limit) return "open";
+    } else if (char === "/" && source[at + 1] === "*") {
+      at += 2;
+
+      while (at < limit && !(source[at] === "*" && source[at + 1] === "/")) {
+        at += 1;
+      }
+
+      if (at >= limit) return "open";
+
+      at += 1;
+    } else if (char === "{") {
       depth += 1;
-    } else if (source[at] === "}") {
+    } else if (char === "}") {
       if (depth > 0) depth -= 1;
       else if (source[at + 1] === "}") return at;
     }
+
+    at += 1;
   }
 
   return -1;
@@ -320,11 +377,14 @@ function codeOnly(source: string): string {
 
       at = end === -1 ? source.length : end;
       code += " ";
+      // A comment ends the word before it, so the names on its two sides are never read as one word.
+      inWord = false;
     } else if (pair === "/*") {
       const end = source.indexOf("*/", at + 2);
 
       at = end === -1 ? source.length : end + 2;
       code += " ";
+      inWord = false;
     } else if (
       char === "/" &&
       at >= noRegexBefore &&

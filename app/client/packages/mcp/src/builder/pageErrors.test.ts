@@ -371,6 +371,94 @@ describe("collectPageErrors", () => {
     ]);
   });
 
+  it("does not count a brace in a string, a template literal or a comment of a binding", () => {
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map([["Utils", new Set(["run"])]]),
+        layout: {
+          dsl: {
+            children: [
+              // The binding ends at its first }}. The text after it is not code.
+              { widgetName: "A", text: '{{ "}{" }} Utils.textA }}' },
+              { widgetName: "B", text: "{{ `}{` }} Utils.textB }}" },
+              { widgetName: "C", text: "{{ 1 /* }{ */ }} Utils.textC }}" },
+              { widgetName: "D", text: "{{ '{' }} Utils.textD {{ '}' }}" },
+              // The }} in the string does not end the binding.
+              {
+                widgetName: "E",
+                text: '{{ fn("}}") || Utils.afterString() }}',
+              },
+              // A quote in a regex literal opens no string, so every brace is counted.
+              {
+                widgetName: "G",
+                text: '{{ s.replace(/\'/g, "") + f({a:{b:1}}) || Utils.afterQuoteRegex() }}',
+              },
+              {
+                widgetName: "H",
+                text: '{{ s.replace(/\\//g, "-") + f({a:{b:1}}) || Utils.afterSlashRegex() }}',
+              },
+              // A string that is not closed: the binding ends at its first }}.
+              { widgetName: "F", text: '{{ Utils.open(" }} Utils.textF' },
+            ],
+          },
+        },
+      }),
+    );
+
+    expect(
+      errors.map((error: PageError) => error.message.split(",")[0]).sort(),
+    ).toEqual([
+      "a widget reads Utils.afterQuoteRegex",
+      "a widget reads Utils.afterSlashRegex",
+      "a widget reads Utils.afterString",
+      "a widget reads Utils.open",
+    ]);
+  });
+
+  it("reads many bindings with an open string or comment in one pass", () => {
+    const started = Date.now();
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map([["Utils", new Set(["run"])]]),
+        layout: {
+          dsl: {
+            a: `${'{{ " }} '.repeat(200_000)}{{ Utils.one() }}`,
+            b: `${"{{ /* }} ".repeat(200_000)}{{ Utils.two() }}`,
+          },
+        },
+      }),
+    );
+
+    expect(
+      errors.map((error: PageError) => error.message.split(",")[0]).sort(),
+    ).toEqual(["a widget reads Utils.one", "a widget reads Utils.two"]);
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it("does not join the names on the two sides of a comment into one word", () => {
+    const body = [
+      "export default { run(a, wait, x) {",
+      "  a/*",
+      "  */wait / Utils.afterBlockComment() / 2;",
+      "  const r = x.match(return_ => 1) || 1;",
+      "  return/**//Utils.inRegex/.test(x);",
+      "} }",
+    ].join("\n");
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map([
+          ["Utils", new Set(["run"])],
+          ["Other", new Set(["run"])],
+        ]),
+        collections: [{ name: "Other", pageId: PAGE, body }],
+      }),
+    );
+
+    expect(
+      errors.map((error: PageError) => error.message.split(",")[0]),
+    ).toEqual(["JS object Other reads Utils.afterBlockComment"]);
+  });
+
   it("reads many bindings whose braces do not pair up in one pass", () => {
     const started = Date.now();
     const errors = collectPageErrors(
