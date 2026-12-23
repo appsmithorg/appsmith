@@ -388,6 +388,21 @@ describe("collectPageErrors", () => {
                 widgetName: "E",
                 text: '{{ fn("}}") || Utils.afterString() }}',
               },
+              // A template literal inside the ${ } of another one: every brace is counted, and they pair up.
+              { widgetName: "I", text: "{{ `${`}{`}` }} Utils.textI }}" },
+              {
+                widgetName: "J",
+                text: "{{ `a ${ {b: {c: 1}}.b } }` || Utils.afterTemplate() }}",
+              },
+              // A ${ } does not stop the handling of the text around it.
+              {
+                widgetName: "K",
+                text: "{{ `${a} }}` + Utils.afterBraces() }}",
+              },
+              {
+                widgetName: "L",
+                text: "{{ `{ ${a}` + f({b:{c:1}}) + Utils.afterOpenBrace() }}",
+              },
               // A quote in a regex literal opens no string, so every brace is counted.
               {
                 widgetName: "G",
@@ -408,9 +423,12 @@ describe("collectPageErrors", () => {
     expect(
       errors.map((error: PageError) => error.message.split(",")[0]).sort(),
     ).toEqual([
+      "a widget reads Utils.afterBraces",
+      "a widget reads Utils.afterOpenBrace",
       "a widget reads Utils.afterQuoteRegex",
       "a widget reads Utils.afterSlashRegex",
       "a widget reads Utils.afterString",
+      "a widget reads Utils.afterTemplate",
       "a widget reads Utils.open",
     ]);
   });

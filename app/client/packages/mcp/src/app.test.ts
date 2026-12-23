@@ -3343,6 +3343,8 @@ describe("M4 data layer — sub-flag gates the data tools", () => {
     expect(body.created).toBe(true);
     expect(body.runBehaviour).toBe("MANUAL");
     expect(setActionRunBehaviour).toHaveBeenCalledWith("act-p", "MANUAL");
+    // One pin only. A second one that failed would remove a query that is pinned already.
+    expect(setActionRunBehaviour).toHaveBeenCalledTimes(1);
 
     // A plain query is left alone.
     setActionRunBehaviour.mockClear();

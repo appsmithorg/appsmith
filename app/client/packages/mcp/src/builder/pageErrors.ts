@@ -91,6 +91,7 @@ function serverMessage(error: unknown): string {
 // - The search never goes past the next `{{`. So two bindings are never read as one, and the text is read once.
 // - When a string, a template literal or a comment is still open at that place, what looked like one was
 //   something else, for example a quote in a regex literal. Every brace is then counted, with a second pass.
+//   The same is done for a template literal that holds another one in a `${ }`.
 // - Gives -1 when there is no such `}}` before that place.
 function closingBraces(source: string, from: number): number {
   const next = source.indexOf("{{", from);
@@ -132,6 +133,26 @@ function closingBracesBefore(
         source[at] !== char &&
         (char === "`" || source[at] !== "\n")
       ) {
+        if (char === "`" && source[at] === "$" && source[at + 1] === "{") {
+          // The code of a `${ }` is passed over, up to the `}` that closes it. A template literal inside that
+          // code is not followed here, so every brace is counted for such a binding.
+          let open = 1;
+
+          at += 2;
+
+          while (at < limit && open > 0 && source[at] !== "`") {
+            if (source[at] === "{") open += 1;
+
+            if (source[at] === "}") open -= 1;
+
+            at += 1;
+          }
+
+          if (open > 0) return "open";
+
+          continue;
+        }
+
         at += source[at] === "\\" ? 2 : 1;
       }
 
