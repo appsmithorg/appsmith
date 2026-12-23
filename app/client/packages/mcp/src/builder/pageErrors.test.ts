@@ -175,6 +175,194 @@ describe("collectPageErrors", () => {
     ]);
   });
 
+  it("does not read a JS object name inside a string or a comment", () => {
+    const jsMembers = new Map([
+      ["Utils", new Set(["load"])],
+      ["Other", new Set(["go"])],
+    ]);
+    const errors = collectPageErrors(
+      input({
+        jsMembers,
+        layout: {
+          dsl: {
+            children: [
+              { widgetName: "A", text: "{{ \"Utils.gone\" + 'Utils.lost' }}" },
+              { widgetName: "B", text: "{{ /* Utils.old */ Utils.load() }}" },
+              { widgetName: "C", text: '{{ "it\\"s Utils.quoted" }}' },
+            ],
+          },
+        },
+        collections: [
+          {
+            name: "Other",
+            pageId: PAGE,
+            body: 'export default {\n\t// Utils.note\n\tgo() { return "Utils.text"; },\n\tnext() { return Utils.missing(); }\n}',
+          },
+        ],
+      }),
+    );
+
+    expect(errors.map((error: PageError) => error.message)).toEqual([
+      "JS object Other reads Utils.missing, but that JS object has no member of that name",
+    ]);
+  });
+
+  it("still reads the code after a string and after a comment", () => {
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map([["Utils", new Set(["load"])]]),
+        layout: {
+          dsl: {
+            children: [
+              { widgetName: "A", text: '{{ "a" + Utils.one() }}' },
+              { widgetName: "B", text: "{{ /* note */ Utils.two() }}" },
+              { widgetName: "C", text: "{{ `${Utils.three()}` }}" },
+            ],
+          },
+        },
+      }),
+    );
+
+    expect(errors.map((error: PageError) => error.message).sort()).toEqual([
+      "a widget reads Utils.one, but the JS object has no member of that name",
+      "a widget reads Utils.three, but the JS object has no member of that name",
+      "a widget reads Utils.two, but the JS object has no member of that name",
+    ]);
+  });
+
+  it("reads a binding that holds line breaks", () => {
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map([["Utils", new Set(["load"])]]),
+        layout: {
+          dsl: {
+            children: [{ widgetName: "A", text: "{{\nUtils.gone()\n}}" }],
+          },
+        },
+        actions: [
+          {
+            name: "Send",
+            pageId: PAGE,
+            actionConfiguration: { body: "{{\n\tUtils.payload()\n}}" },
+          },
+        ],
+      }),
+    );
+
+    expect(errors.map((error: PageError) => error.message)).toEqual([
+      "a widget reads Utils.gone, but the JS object has no member of that name",
+      "query Send reads Utils.payload, but the JS object has no member of that name",
+    ]);
+  });
+
+  it("does not take a quote in the text of a template literal for a string", () => {
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map([["Utils", new Set(["load"])]]),
+        layout: {
+          dsl: {
+            children: [
+              { widgetName: "A", text: "{{ `don't ${Utils.gone()}` }}" },
+              { widgetName: "B", text: "{{ `https://x.io/${Utils.lost()}` }}" },
+            ],
+          },
+        },
+      }),
+    );
+
+    expect(errors.map((error: PageError) => error.message)).toEqual([
+      "a widget reads Utils.gone, but the JS object has no member of that name",
+      "a widget reads Utils.lost, but the JS object has no member of that name",
+    ]);
+  });
+
+  it("reports a layout with too many text values to check", () => {
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map([["Utils", new Set(["load"])]]),
+        layout: {
+          dsl: { children: Array.from({ length: 20_001 }, () => ({ t: "x" })) },
+        },
+      }),
+    );
+
+    expect(
+      errors.map((error: PageError) => [error.rule, error.severity]),
+    ).toEqual([["too-large-to-check", "error"]]);
+  });
+
+  it("keeps reading the next binding after a comment or a string that is never closed", () => {
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map([["Utils", new Set(["load"])]]),
+        layout: {
+          dsl: {
+            children: [
+              { widgetName: "C", text: "{{ Utils.three() }}" },
+              {
+                widgetName: "B",
+                text:
+                  '{{ "ends in a backslash\\\\' + "\\" + " }}{{ Utils.two() }}",
+              },
+              {
+                widgetName: "A",
+                text: "{{ base + `/*` + 1 /* open }}{{ Utils.one() }}",
+              },
+            ],
+          },
+        },
+      }),
+    );
+
+    expect(errors.map((error: PageError) => error.message).sort()).toEqual([
+      "a widget reads Utils.one, but the JS object has no member of that name",
+      "a widget reads Utils.three, but the JS object has no member of that name",
+      "a widget reads Utils.two, but the JS object has no member of that name",
+    ]);
+  });
+
+  it("reads a list too long to spread", () => {
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map([["Utils", new Set(["load"])]]),
+        layout: {
+          dsl: {
+            children: [
+              { widgetName: "A", text: "{{ Utils.gone() }}" },
+              { rows: Array.from({ length: 300_000 }, () => 1) },
+            ],
+          },
+        },
+      }),
+    );
+
+    expect(errors.map((error: PageError) => error.rule)).toEqual([
+      "missing-js-member",
+    ]);
+  });
+
+  it("does not join an opening of one property with a closing of another", () => {
+    const errors = collectPageErrors(
+      input({
+        jsMembers: new Map([["Utils", new Set(["load"])]]),
+        layout: {
+          dsl: {
+            children: [
+              {
+                widgetName: "A",
+                text: "an opening {{ only",
+                label: "Utils.gone",
+              },
+              { widgetName: "B", text: "a closing }} only" },
+            ],
+          },
+        },
+      }),
+    );
+
+    expect(errors).toEqual([]);
+  });
+
   it("does not take a longer name or a property of something else for a JS object", () => {
     const errors = collectPageErrors(
       input({

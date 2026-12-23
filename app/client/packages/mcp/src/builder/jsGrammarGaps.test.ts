@@ -176,6 +176,18 @@ describe("parseCsv", () => {
   it("refuses text over the size limit", () => {
     expect(() => parse("a".repeat(5_000_001))).toThrow("parseCsv");
   });
+
+  it("refuses two headers that give the same key", () => {
+    expect(() => parse("First name,first-name\nAda,Grace")).toThrow(
+      "two columns have the name first_name",
+    );
+    expect(() => parse("column_2,,x\n1,2,3")).toThrow(
+      "two columns have the name column_2",
+    );
+    expect(parse("a,,\n1,2,3")).toEqual([
+      { a: "1", column_2: "2", column_3: "3" },
+    ]);
+  });
 });
 
 describe("a bounded loop: { repeat, while, do }", () => {
@@ -435,6 +447,98 @@ describe("{ errorStatus } inside onError", () => {
     expect(validateExpr(expr({ errorStatus: true }), ctx())).toContain(
       "onError",
     );
+  });
+
+  it("gives the status of the failed call, also after the handler runs the query again", async () => {
+    let calls = 0;
+    const Send: Record<string, unknown> = {
+      run: async () => {
+        calls += 1;
+
+        // runSteps runs the steps twice, once for each layout. Every odd call fails.
+        if (calls % 2 === 1) {
+          Send.responseMeta = { statusCode: "429 TOO_MANY_REQUESTS" };
+          throw new Error("failed");
+        }
+
+        Send.responseMeta = { statusCode: "200 OK" };
+      },
+    };
+
+    expect(
+      await runSteps(
+        [
+          {
+            run: "Send",
+            onError: [{ run: "Send" }, { return: { errorStatus: true } }],
+          },
+        ],
+        { Send },
+      ),
+    ).toBe(429);
+    expect(calls).toBe(4);
+  });
+
+  it.each([
+    ["let", [{ let: "Send", value: 0 }]],
+    ["into", [{ run: "Other", into: "Send" }]],
+    [
+      "a forEach alias",
+      [
+        {
+          forEach: { array: [1] },
+          as: "Send",
+          do: [{ let: "seen", value: { var: "Send" } }],
+        },
+      ],
+    ],
+  ])(
+    "is not changed by a handler local with the name of the query (%s)",
+    async (_, shadow) => {
+      const handler = [...shadow, { return: { errorStatus: true } }];
+
+      expect(
+        stepsProblem(steps([{ run: "Send", onError: handler }]), ctx()),
+      ).toBeUndefined();
+      expect(
+        await runSteps([{ run: "Send", onError: handler }], {
+          Send: failing("429"),
+          Other: { run: async () => 1 },
+        }),
+      ).toBe(429);
+    },
+  );
+
+  it("adds no status capture to a handler that does not read it", () => {
+    const plain = steps([{ run: "Send", onError: [{ showAlert: "failed" }] }]);
+
+    expect(compileSteps(plain).join(" ")).not.toContain("$s");
+    expect(compileStepsBlock(plain, "\t").join("\n")).not.toContain("$s");
+  });
+
+  it("keeps the status of the outer call after an inner handler read its own", async () => {
+    expect(
+      await runSteps(
+        [
+          {
+            run: "Outer",
+            onError: [
+              { let: "before", value: { errorStatus: true } },
+              {
+                run: "Inner",
+                onError: [{ let: "inner", value: { errorStatus: true } }],
+              },
+              {
+                return: {
+                  array: [{ var: "before" }, { errorStatus: true }],
+                },
+              },
+            ],
+          },
+        ],
+        { Outer: failing("500"), Inner: failing("404") },
+      ),
+    ).toEqual([500, 500]);
   });
 
   it("reads the query of the nearest onError", async () => {

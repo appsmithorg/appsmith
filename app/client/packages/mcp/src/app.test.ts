@@ -6027,10 +6027,13 @@ describe("governance-wrapped layout mutations", () => {
 
   describe("the page revision an edit returns", () => {
     // A server that keeps the page, and adds a field of its own when it saves.
-    function statefulServer(store: McpGovernanceStore) {
+    function statefulServer(
+      store: McpGovernanceStore,
+      validateToken?: AppsmithApi["validateToken"],
+    ) {
       let dsl: Record<string, unknown> = ROOT_DSL as never;
       const api: AppsmithApi = {
-        ...createApi()(),
+        ...createApi(validateToken)(),
         getApplicationContext: jest.fn(async (applicationId: string) => ({
           pages: [],
           page: { applicationId },
@@ -6098,6 +6101,28 @@ describe("governance-wrapped layout mutations", () => {
       expect(refused.code).toBe("revision_conflict");
       expect(refused.changedSince).toEqual([]);
       expect(refused.error).toContain("outside");
+    });
+
+    it("reads no change records when the organization is not known", async () => {
+      const store = new MemoryGovernanceStore();
+      const listChanges = jest.spyOn(store, "listChanges");
+      const { server } = statefulServer(
+        store,
+        jest.fn(async () => ({
+          username: "user@appsmith.com",
+          isAnonymous: false,
+        })),
+      );
+      const stale = fingerprintDsl(ROOT_DSL as never);
+
+      await editPage(server, { ...baseArgs, revision: stale });
+
+      const refused = await editPage(server, { ...baseArgs, revision: stale });
+
+      // The refusal is still returned. Only the list of changes is left out.
+      expect(refused.code).toBe("revision_conflict");
+      expect(refused.changedSince).toBeUndefined();
+      expect(listChanges).not.toHaveBeenCalled();
     });
   });
 
@@ -7076,6 +7101,32 @@ describe("governance-wrapped layout mutations", () => {
       expect(checked.body.errors).toEqual([]);
       expect(checked.body.clean).toBe(false);
       expect(checked.body.notRead).toEqual(["queries"]);
+    });
+
+    it("does not call a page clean when the data tools are off, because queries are not read", async () => {
+      const listActions = jest.fn(async () => []);
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplicationContext: jest.fn(async () => ({
+          pages: [],
+          page: { applicationId: APP },
+          layout: { id: LAYOUT, dsl: ROOT_DSL },
+        })) as never,
+        listActions,
+        listActionCollections: jest.fn(async () => []),
+      };
+      const checked = await callTool(
+        createMcpHttpServer(API_BASE_URL, () => api, { jsEnabled: true }),
+        "get_page_errors",
+        args,
+      );
+
+      expect(listActions).not.toHaveBeenCalled();
+      expect(checked.body.errors).toEqual([]);
+      expect(checked.body.clean).toBe(false);
+      expect(checked.body.notRead).toEqual([
+        "queries (the data tools are off)",
+      ]);
     });
   });
 

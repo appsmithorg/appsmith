@@ -1562,17 +1562,37 @@ const ADD_MONTHS =
 // A value with no leading number, such as a plugin error code, gives null.
 const ERROR_STATUS_OF =
   '((s) => { const n = Number.parseInt(String(s ?? ""), 10); return Number.isFinite(n) ? n : null; })';
-// The queries of the onError blocks being compiled, innermost last. { errorStatus } reads the last one.
+// The onError blocks being compiled, innermost last. `readsStatus` is set when the block holds { errorStatus }.
 // Compilation is synchronous, so the stack cannot leak into another compile.
-const errorQueries: string[] = [];
+const errorHandlers: { readsStatus: boolean }[] = [];
 
-function withErrorQuery<T>(query: string, compile: () => T): T {
-  errorQueries.push(query);
+// Compiles an onError block. `capture` is the statement that goes first in the `catch`, or "" when the block
+// does not read { errorStatus }.
+// - The status is read once, before the handler runs. A rerun of the query in the handler stores a new status
+//   on the query, and that must not change what { errorStatus } gives.
+// - `$s` cannot be shadowed by a local of the handler, because a name of the caller holds no dollar sign. A
+//   nested onError declares its own `$s` in its own `catch` block.
+// - The caller puts the handler in a block of its own after the capture. A handler local with the name of the
+//   query would otherwise be in the same block, and the capture would read it before it is declared.
+function withErrorHandler<T>(
+  query: string,
+  compile: () => T,
+): { compiled: T; capture: string } {
+  const handler = { readsStatus: false };
+
+  errorHandlers.push(handler);
 
   try {
-    return compile();
+    const compiled = compile();
+
+    return {
+      compiled,
+      capture: handler.readsStatus
+        ? `const $s = ${ERROR_STATUS_OF}(${query}.responseMeta?.statusCode);`
+        : "",
+    };
   } finally {
-    errorQueries.pop();
+    errorHandlers.pop();
   }
 }
 
@@ -1598,9 +1618,10 @@ export const PARSE_CSV_MAX_CHARS = 5_000_000;
 // A header with no letter or digit is column_<position>. One pass over the text.
 // - A cell may be quoted. A quoted cell may hold commas, line breaks and doubled quotes.
 // - A row with only empty cells is skipped. A missing cell is "".
+// - Two headers that give the same key throw. Without that, the later column would replace the earlier one.
 // - Object.fromEntries defines each key as an own property, so a header such as __proto__ is only a key.
 // - Text over PARSE_CSV_MAX_CHARS throws.
-const PARSE_CSV = `((text) => { const s = String(text ?? ""); if (s.length > ${PARSE_CSV_MAX_CHARS}) { throw new Error("parseCsv: the text is longer than ${PARSE_CSV_MAX_CHARS} characters"); } const rows = []; let row = []; let cell = ""; let quoted = false; for (let i = s.charCodeAt(0) === 65279 ? 1 : 0; i < s.length; i += 1) { const c = s[i]; if (quoted) { if (c !== "\\"") { cell += c; } else if (s[i + 1] === "\\"") { cell += c; i += 1; } else { quoted = false; } } else if (c === "\\"" && cell === "") { quoted = true; } else if (c === ",") { row.push(cell); cell = ""; } else if (c === "\\n" || c === "\\r") { if (c === "\\r" && s[i + 1] === "\\n") { i += 1; } row.push(cell); cell = ""; rows.push(row); row = []; } else { cell += c; } } if (cell !== "" || row.length > 0) { row.push(cell); rows.push(row); } const filled = rows.filter((cells) => cells.some((v) => v.trim() !== "")); if (filled.length < 2) { return []; } const KEY_OF = ${KEY_OF}; const names = filled[0].map((name, index) => KEY_OF(name) || "column_" + (index + 1)); return filled.slice(1).map((cells) => Object.fromEntries(names.map((name, index) => [name, cells[index] ?? ""]))); })`;
+const PARSE_CSV = `((text) => { const s = String(text ?? ""); if (s.length > ${PARSE_CSV_MAX_CHARS}) { throw new Error("parseCsv: the text is longer than ${PARSE_CSV_MAX_CHARS} characters"); } const rows = []; let row = []; let cell = ""; let quoted = false; for (let i = s.charCodeAt(0) === 65279 ? 1 : 0; i < s.length; i += 1) { const c = s[i]; if (quoted) { if (c !== "\\"") { cell += c; } else if (s[i + 1] === "\\"") { cell += c; i += 1; } else { quoted = false; } } else if (c === "\\"" && cell === "") { quoted = true; } else if (c === ",") { row.push(cell); cell = ""; } else if (c === "\\n" || c === "\\r") { if (c === "\\r" && s[i + 1] === "\\n") { i += 1; } row.push(cell); cell = ""; rows.push(row); row = []; } else { cell += c; } } if (cell !== "" || row.length > 0) { row.push(cell); rows.push(row); } const filled = rows.filter((cells) => cells.some((v) => v.trim() !== "")); if (filled.length < 2) { return []; } const KEY_OF = ${KEY_OF}; const names = filled[0].map((name, index) => KEY_OF(name) || "column_" + (index + 1)); const seen = new Set(); for (const name of names) { if (seen.has(name)) { throw new Error("parseCsv: two columns have the name " + name + ". Rename one of them"); } seen.add(name); } return filled.slice(1).map((cells) => Object.fromEntries(names.map((name, index) => [name, cells[index] ?? ""]))); })`;
 
 // Refuses to call a query with an undefined parameter (see the run step in compileSteps).
 const PARAMS_GUARD =
@@ -1788,14 +1809,16 @@ export function compileExpr(expr: Expr): string {
   if ("constant" in expr) return `this.${expr.constant}`;
 
   if ("errorStatus" in expr) {
-    const query = errorQueries[errorQueries.length - 1];
+    const handler = errorHandlers[errorHandlers.length - 1];
 
     // exprProblem refuses the node outside onError, so this only guards a direct caller.
-    if (query === undefined) {
+    if (handler === undefined) {
       throw new Error("{ errorStatus } is only valid inside onError");
     }
 
-    return `${ERROR_STATUS_OF}(${query}.responseMeta?.statusCode)`;
+    handler.readsStatus = true;
+
+    return "$s";
   }
 
   if ("store" in expr) return `appsmith.store.${expr.store}`;
@@ -2061,14 +2084,26 @@ export function compileStepsBlock(steps: Step[], indent: string): string[] {
       // do not clash. Without parameters there is no $a, so no extra block is needed.
       const tryCatch = (at: string) => {
         const deeper = `${at}\t`;
+        const compileHandler = (handlerIndent: string) =>
+          withErrorHandler(step.run, () =>
+            compileStepsBlock(step.onError ?? [], handlerIndent),
+          );
+        const plain = compileHandler(deeper);
+        // A handler that reads { errorStatus } is compiled again, one level deeper, for its own block.
+        const recover = plain.capture
+          ? [
+              `${deeper}${plain.capture}`,
+              `${deeper}{`,
+              ...compileHandler(`${deeper}\t`).compiled,
+              `${deeper}}`,
+            ]
+          : plain.compiled;
 
         return [
           `${at}try {`,
           `${deeper}${attempt}`,
           `${at}} catch ($e) {`,
-          ...withErrorQuery(step.run, () =>
-            compileStepsBlock(step.onError ?? [], deeper),
-          ),
+          ...recover,
           `${at}}`,
         ].join("\n");
       };
@@ -2187,9 +2222,12 @@ export function compileSteps(steps: Step[]): string[] {
         const attempt = step.into
           ? `${step.into} = await ${step.run}.run(${args});`
           : `await ${step.run}.run(${args});`;
-        const recover = withErrorQuery(step.run, () =>
+        const handler = withErrorHandler(step.run, () =>
           compileSteps(step.onError ?? []).join(" "),
         );
+        const recover = handler.capture
+          ? `${handler.capture} { ${handler.compiled} }`
+          : handler.compiled;
         const prelude = step.with ? `const $a = ${params}; ` : "";
 
         lines.push(

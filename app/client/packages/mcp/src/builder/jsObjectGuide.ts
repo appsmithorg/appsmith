@@ -95,7 +95,7 @@ const FN_DESCRIPTIONS: Record<Fn, string> = {
   replaceTokens:
     "text with `[[name]]` or `[[name|fallback]]` placeholders, filled from the keys of an object given second. The name becomes a key the way parseCsv names its columns (lower case, other characters than a-z and 0-9 as `_`), so `[[First name|there]]` reads the key `first_name`, and a row of parseCsv fills the placeholders of its own columns. A missing, null or empty value gives the fallback, or nothing",
   parseCsv:
-    'CSV text as a list of rows, one object for each row, keyed by the header row. Each header becomes a key in lower case with other characters than a-z and 0-9 as `_`, so the columns `Email` and `First name` give `[{ "email": "a@x.io", "first_name": "Ada" }]` and `get` can read them. Quoted cells may hold commas, line breaks and doubled quotes; empty rows are skipped; every value is text. Text over 5,000,000 characters throws',
+    'CSV text as a list of rows, one object for each row, keyed by the header row. Each header becomes a key in lower case with other characters than a-z and 0-9 as `_`, so the columns `Email` and `First name` give `[{ "email": "a@x.io", "first_name": "Ada" }]` and `get` can read them. Quoted cells may hold commas, line breaks and doubled quotes; empty rows are skipped; every value is text. Two headers that give the same key throw, and so does text over 5,000,000 characters',
   contains: "text contains the second text (`includes` is for lists)",
   isEmail:
     "the value is text with the shape of one email address (`name@domain.tld`, no spaces, at most 254 characters). It does not prove that the address exists",
@@ -913,7 +913,7 @@ export function renderJsObjectsGuide(): string {
     '| store | `{ "store": "currentUser" }` | `appsmith.store.currentUser` |',
     '| table | `{ "table": "tblOrders", "column": "instance ids" }` | a column of the table\'s selected row, for names that are not identifiers (`tblOrders.selectedRow["instance ids"]`). Add `"row": "triggered"` for the row whose button column was clicked |',
     '| user | `{ "user": "name" }` | the signed-in viewer: `"name"`, `"email"` or `"username"` (`appsmith.user.name`) |',
-    '| errorStatus | `{ "errorStatus": true }` | only inside the `onError` steps of a run: the HTTP status of the failed query as a number (429, 404), or null when there is none. Nothing else about the error is exposed |',
+    '| errorStatus | `{ "errorStatus": true }` | only inside the `onError` steps of a run: the HTTP status of the failed query as a number (429, 404), or null when there is none. It is the status of the call that failed, also after the handler runs the query again. Nothing else about the error is exposed |',
     "",
     "The calendar helpers (addDays, addMonths, addYears, startOfDay, diffDays, isoDate) read YYYY-MM-DD at local midnight, preserve years 0000–0099, and return null for invalid calendar dates such as 2026-02-29.",
     "To compare dates with `lt` or `gt`, wrap each side in `date`: a date picker's `selectedDate` is ISO text, and text compared with a date is always false.",
@@ -1007,7 +1007,7 @@ export function renderJsObjectsGuide(): string {
     '| `s.split(/[\\r\\n,]+/)` | `{ "fn": "split", "args": [s, { "sep": "commaOrNewline" }] }` |',
     '| `for (const row of rows) { … }` | `{ "forEach": rows, "as": "row", "do": [...] }` |',
     '| `this.maxTags` | `{ "constant": "maxTags" }` |',
-    '| `while (more && n < 100) { … }`, `do { … } while (more)` | `{ "repeat": 100, "while": more, "do": [...] }` |',
+    '| `while (more && n < 100) { … }` | `{ "repeat": 100, "while": more, "do": [...] }` (`while` is checked before every pass, also the first) |',
     '| `await new Promise(r => setTimeout(r, 1500))` | `{ "wait": 1500 }` |',
     '| `rows.concat(page)`, `[...rows, ...page]` | `{ "fn": "concatArrays", "args": [rows, page] }` |',
     '| `s.includes("@")` | `{ "fn": "contains", "args": [s, "@"] }` |',

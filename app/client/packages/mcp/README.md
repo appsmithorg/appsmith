@@ -39,7 +39,9 @@ no raw JavaScript and no `{{ }}` binding.
   what it cannot). `create_js_object`, `update_js_object` and `update_action` add `pageErrors` to their answer.
 - **Approvals**: a prepared confirmation lives 15 minutes (`APPSMITH_MCP_CONFIRMATION_TTL_MS`), and
   `list_pending_approvals` lists the ones that still wait.
-- **Validation errors** name the closest valid option ("did you mean") and the reason each allowed shape failed.
+- **Validation errors** name the closest valid option ("did you mean"). A value that fits none of several allowed
+  shapes gets the reason for each shape. An expression or a step is matched to one shape by its key, so its error
+  is about that shape only.
 
 ### Authoring gaps closed from the Banner-editor exercise (APP-16052)
 
@@ -483,9 +485,14 @@ unaffected — the parameter is optional and ignored.
   | `APPSMITH_MCP_ELICITATION_TIMEOUT_MS` | 120000  | How long a confirm waits for the human's answer before a `timeout` outcome (clamped at 10 minutes).                                                                          |
   | `APPSMITH_MCP_CONFIRMATION_TTL_MS`    | 900000  | How long a prepared confirmation (publish, commit, rollback, delete, run) stays valid. Kept between 1 minute and 60 minutes.                                                 |
 
-  An approval prompt that times out does not use up the confirmation. The agent can call the confirm tool again
-  until the confirmation expires, also from a new session: `list_pending_approvals` returns the caller's own
-  confirmations that still wait. The confirm tool asks the user again and checks the revision again.
+  An approval prompt that times out does not use up the confirmation. The agent can call the confirm tool again,
+  also from a new session, until the confirmation expires or has been prompted 3 times. After that, prepare a new
+  one. `list_pending_approvals` returns the caller's own confirmations that still wait. Each entry names the
+  operation, the confirm tool, the entity and the revision. It does not hold the other arguments of the confirm
+  tool, such as the page to delete or the widget names: pass the ones sent to the prepare tool, or prepare again.
+
+  The confirm tool checks the revision on every call. It prompts the user when the session supports elicitation.
+  In a session that does not, the agent must show the user the approval request and get their answer first.
 
   Clients that do not reset their tool-call timeout on MCP progress notifications may abort the confirm call
   before the default 120s elicitation wait ends (the server sends keep-alive progress pings only when the caller

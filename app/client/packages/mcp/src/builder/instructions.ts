@@ -225,9 +225,10 @@ evaluated as code in a viewer's browser.
   appsmith://recipe/conditional-form for a full example.
 - When a query runs, and for how long: each query tool and \`update_action\` take two optional
   settings in the spec. \`get_action\` returns both.
-  - \`runBehavior\`: \`"manual"\`, \`"onPageLoad"\` or \`"automatic"\`. With no value, a read runs on
-    page load and anything else is manual. Use \`"manual"\` for a query that a JS object function
-    runs, for example one page of a list at a time.
+  - \`runBehavior\`: \`"manual"\`, \`"onPageLoad"\` or \`"automatic"\`. With no value, a new read runs
+    on page load and anything else is manual. \`update_action\` with no value keeps a manual read
+    manual. Use \`"manual"\` for a query that a JS object function runs, for example one page of a
+    list at a time.
   - \`"onPageLoad"\` and \`"automatic"\` are only allowed for a read. A write, an email, or a query
     that reads param values is refused and stays manual. Run those from a widget event.
   - \`timeoutMs\`: 100 to 60000. The server default is 10000. Raise it for a slow API.

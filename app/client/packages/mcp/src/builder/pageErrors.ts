@@ -80,9 +80,9 @@ function serverMessage(error: unknown): string {
   return text(dto?.message ?? dto?.title ?? error);
 }
 
-// The text inside each `{{ }}` of `source`, joined by line breaks. Text outside a binding is not code, so a label
-// or a note that names `Utils.save` is not a reference. An opening `{{` with no closing `}}` ends the scan.
-function bindingText(source: string): string {
+// The text inside each `{{ }}` of `source`, one entry for each binding. Text outside a binding is not code, so a
+// label or a note that names `Utils.save` is not a reference. An opening `{{` with no closing `}}` ends the scan.
+function bindingParts(source: string): string[] {
   const parts: string[] = [];
   let from = 0;
 
@@ -99,12 +99,96 @@ function bindingText(source: string): string {
     from = close + 2;
   }
 
-  return parts.join("\n");
+  return parts;
 }
 
-// Every `<object>.<member>` in `source` where the object has no such member.
+// The most string values read from one layout or one query.
+const MAX_STRINGS = 20_000;
+
+// Every string value inside `value`, at any depth. Each one is returned as it is stored, so a line break in a
+// binding stays a line break, and a binding never runs from one property into the next. The walk uses a stack
+// of its own, so a deep tree cannot overflow the call stack. `cut` is true when the walk stopped at MAX_STRINGS.
+function stringValues(value: unknown): { found: string[]; cut: boolean } {
+  const found: string[] = [];
+  const pending: unknown[] = [value];
+
+  while (pending.length > 0) {
+    if (found.length >= MAX_STRINGS) return { found, cut: true };
+
+    const next = pending.pop();
+
+    if (typeof next === "string") {
+      found.push(next);
+    } else if (Array.isArray(next)) {
+      // One at a time: a spread of a very long list overflows the call stack.
+      for (const entry of next) pending.push(entry);
+    } else if (next !== null && typeof next === "object") {
+      for (const entry of Object.values(next)) pending.push(entry);
+    }
+  }
+
+  return { found, cut: false };
+}
+
+// `source` with the text of each string and comment replaced by one space, so a name inside one is not read as
+// code. One pass over the text.
+// - A single-quoted or double-quoted string ends at its quote, or at the end of the line.
+// - A template literal is kept as it is, up to its closing backtick, because it can hold code in `${ }`. So a
+//   quote in its text does not start a string.
+// - A regex literal is not known here. One that holds a quote or `//` hides the rest of its line, so a missing
+//   member on that line is not reported.
+// - A name in a string inside the `${ }` of a template literal, or in a string after a regex literal that holds
+//   one quote, is still read as code.
+function codeOnly(source: string): string {
+  let code = "";
+  let at = 0;
+
+  while (at < source.length) {
+    const char = source[at];
+    const pair = source.slice(at, at + 2);
+
+    if (char === '"' || char === "'") {
+      at += 1;
+
+      while (at < source.length && source[at] !== char && source[at] !== "\n") {
+        at += source[at] === "\\" ? 2 : 1;
+      }
+
+      at += 1;
+      code += " ";
+    } else if (char === "`") {
+      const start = at;
+
+      at += 1;
+
+      while (at < source.length && source[at] !== "`") {
+        at += source[at] === "\\" ? 2 : 1;
+      }
+
+      at += 1;
+      code += source.slice(start, at);
+    } else if (pair === "//") {
+      const end = source.indexOf("\n", at);
+
+      at = end === -1 ? source.length : end;
+      code += " ";
+    } else if (pair === "/*") {
+      const end = source.indexOf("*/", at + 2);
+
+      at = end === -1 ? source.length : end + 2;
+      code += " ";
+    } else {
+      code += char;
+      at += 1;
+    }
+  }
+
+  return code;
+}
+
+// Every `<object>.<member>` in `code` where the object has no such member. `code` has been through codeOnly.
 function missingMembers(
-  source: string,
+  code: string,
   jsMembers: ReadonlyMap<string, ReadonlySet<string>>,
 ): string[] {
   const missing = new Set<string>();
@@ -120,7 +204,7 @@ function missingMembers(
       "g",
     );
 
-    for (const match of source.matchAll(pattern)) {
+    for (const match of code.matchAll(pattern)) {
       if (!members.has(match[1])) missing.add(`${object}.${match[1]}`);
     }
   }
@@ -164,8 +248,25 @@ export function collectPageErrors(input: PageErrorInput): PageError[] {
   ) => {
     if (body === undefined || body === null) return;
 
+    const strings = stringValues(body);
+
+    // A part that was not read is an error, so the page is never taken for clean by mistake.
+    if (strings.cut) {
+      errors.push({
+        source,
+        severity: "error",
+        ...(entity !== undefined ? { entity } : {}),
+        rule: "too-large-to-check",
+        message: text(
+          `${where} holds more than ${MAX_STRINGS} text values, so not all of its JS object references were checked`,
+        ),
+      });
+    }
+
     for (const member of missingMembers(
-      bindingText(typeof body === "string" ? body : JSON.stringify(body)),
+      // Each binding goes through codeOnly on its own. So a comment or a string that is never closed hides the
+      // rest of that binding only, not the bindings after it.
+      strings.found.flatMap(bindingParts).map(codeOnly).join("\n"),
       input.jsMembers,
     )) {
       errors.push({
@@ -241,7 +342,7 @@ export function collectPageErrors(input: PageErrorInput): PageError[] {
     );
 
     if (typeof entry.body === "string") {
-      for (const member of missingMembers(entry.body, others)) {
+      for (const member of missingMembers(codeOnly(entry.body), others)) {
         errors.push({
           source: "jsObject",
           severity: "error",
