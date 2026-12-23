@@ -71,6 +71,32 @@ export async function createApp(
   };
 }
 
+/**
+ * Returns the id to use in the URL of the first page of an app.
+ * A new app has one page.
+ */
+export async function getFirstPageId(
+  api: APIRequestContext,
+  appId: string,
+): Promise<string> {
+  const response = await api.get(`${API.pages}/application/${appId}`);
+
+  if (!response.ok()) {
+    throw new Error(
+      `Failed to fetch the pages of app "${appId}": ${response.status()} ${await response.text()}`,
+    );
+  }
+
+  const body = await response.json();
+  const firstPage = body.data?.pages?.[0];
+
+  if (!firstPage) {
+    throw new Error(`App "${appId}" has no pages`);
+  }
+
+  return firstPage.baseId || firstPage.id;
+}
+
 export async function deleteApp(
   api: APIRequestContext,
   appId: string,
