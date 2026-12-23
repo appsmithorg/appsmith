@@ -9,6 +9,10 @@ import type { SettingComponentProps } from "./Common";
 import { FormGroup } from "./Common";
 import { ContentBox } from "../components";
 import { getAssetUrl } from "ee/utils/airgapHelpers";
+import { useLogoPngConversion } from "utils/hooks/useLogoPngConversion";
+
+/** Largest PNG made from a picked SVG. The same limit as the brand logo. */
+const MAX_CONVERTED_PNG_KB = 2048;
 
 interface ImageInputProps {
   /** File types the picker offers, as in the input `accept` attribute. */
@@ -37,6 +41,7 @@ export const ImageInput = (props: ImageInputProps) => {
   } = props;
   const [preview, setPreview] = useState<string | ArrayBuffer | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const convertToPng = useLogoPngConversion(MAX_CONVERTED_PNG_KB);
 
   // trigger file input on click of upload logo button
   const onFileInputClick = () => {
@@ -50,18 +55,29 @@ export const ImageInput = (props: ImageInputProps) => {
     if (!file) return;
 
     // validate the file, if invalid, show error
-    // else call the callback
+    // else call the callback. An SVG becomes a PNG first: the preview and
+    // onChange get the PNG, never the SVG.
     validate &&
       validate(e, () => {
-        const reader = new FileReader();
+        convertToPng(
+          file,
+          (logo) => {
+            const reader = new FileReader();
 
-        reader.readAsDataURL(file);
+            reader.readAsDataURL(logo);
 
-        reader.onloadend = function () {
-          setPreview(reader.result);
-        };
+            reader.onloadend = function () {
+              setPreview(reader.result);
+            };
 
-        onChange && onChange(file);
+            onChange && onChange(logo);
+          },
+          () => {
+            // The validator has read the file by now: clear the input so the
+            // same file can be picked again.
+            if (fileInputRef.current) fileInputRef.current.value = "";
+          },
+        );
       });
   };
 

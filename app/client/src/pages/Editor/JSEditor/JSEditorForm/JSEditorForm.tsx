@@ -32,7 +32,7 @@ interface Props {
 
 export const JSEditorForm = (props: Props) => {
   return (
-    <Flex flex="1" overflowY="scroll">
+    <Flex data-testid="t--js-object-editor" flex="1" overflowY="scroll">
       <LazyCodeEditor
         AIAssisted
         blockCompletions={props.blockCompletions}

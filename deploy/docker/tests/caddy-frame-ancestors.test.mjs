@@ -57,12 +57,24 @@ function render(frameAncestors) {
     const headerLines = caddyfile
       .split("\n")
       .filter((line) => line.includes("Content-Security-Policy"));
-    assert.equal(headerLines.length, 1, "expected one CSP header line");
+    assert.equal(headerLines.length, 2, "expected two CSP header lines");
 
-    const match = headerLines[0].match(
-      /^\s*Content-Security-Policy "frame-ancestors (.*)"\s*$/,
+    const added = headerLines.filter((line) =>
+      /^\s*header @api \+Content-Security-Policy /.test(line),
     );
-    assert.ok(match, `unexpected CSP header line: ${headerLines[0]}`);
+    const set = headerLines.filter((line) =>
+      /^\s*header @notApi >Content-Security-Policy /.test(line),
+    );
+    assert.equal(added.length, 1, `expected one added CSP line: ${headerLines}`);
+    assert.equal(set.length, 1, `expected one set CSP line: ${headerLines}`);
+
+    const pattern = /Content-Security-Policy "frame-ancestors (.*)"\s*$/;
+    const addedMatch = added[0].match(pattern);
+    const setMatch = set[0].match(pattern);
+    assert.ok(addedMatch, `unexpected CSP header line: ${added[0]}`);
+    assert.ok(setMatch, `unexpected CSP header line: ${set[0]}`);
+    assert.equal(addedMatch[1], setMatch[1], "both lines carry the same policy");
+    const match = addedMatch;
 
     return { policy: match[1], caddyfile, output: result.stderr + result.stdout };
   } finally {
