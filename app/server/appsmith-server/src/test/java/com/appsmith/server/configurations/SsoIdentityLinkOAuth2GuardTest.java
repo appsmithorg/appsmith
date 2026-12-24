@@ -26,6 +26,7 @@ import mockwebserver3.Dispatcher;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import mockwebserver3.RecordedRequest;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -148,6 +149,11 @@ class SsoIdentityLinkOAuth2GuardTest {
         clearLinks();
     }
 
+    @AfterAll
+    static void stopIdp() throws IOException {
+        IDP.shutdown();
+    }
+
     @Test
     void should_refuseSignInAndKeepThePassword_when_anUnverifiedEmailMatchesAFormAccount() {
         // Given
@@ -158,12 +164,14 @@ class SsoIdentityLinkOAuth2GuardTest {
         SignIn signIn = signIn(GOOGLE, googleClaims("other-subject", email, false));
 
         // Then
-        assertThat(signIn.location()).startsWith("/user/login?error=true");
-        assertThat(decoded(signIn.location())).contains(AppsmithError.SSO_ACCOUNT_LINK_REFUSED.getMessage());
+        assertRefused(signIn);
         assertThat(signedInEmail(signIn)).isNotEqualToIgnoringCase(email);
-        User after = userRepository.findById(existing.getId()).block();
-        assertThat(after.getPassword()).isEqualTo(existing.getPassword());
-        assertThat(after.getSource()).isEqualTo(LoginSource.FORM);
+        StepVerifier.create(userRepository.findById(existing.getId()))
+                .assertNext(after -> {
+                    assertThat(after.getPassword()).isEqualTo(existing.getPassword());
+                    assertThat(after.getSource()).isEqualTo(LoginSource.FORM);
+                })
+                .verifyComplete();
     }
 
     @Test
@@ -178,9 +186,10 @@ class SsoIdentityLinkOAuth2GuardTest {
         SignIn signIn = signIn(GOOGLE, claims);
 
         // Then
-        assertThat(signIn.location()).startsWith("/user/login?error=true");
-        assertThat(userRepository.findById(existing.getId()).block().getPassword())
-                .isEqualTo(existing.getPassword());
+        assertRefused(signIn);
+        StepVerifier.create(userRepository.findById(existing.getId()))
+                .assertNext(after -> assertThat(after.getPassword()).isEqualTo(existing.getPassword()))
+                .verifyComplete();
     }
 
     @Test
@@ -210,7 +219,7 @@ class SsoIdentityLinkOAuth2GuardTest {
         SignIn signIn = signIn(GOOGLE, googleClaims("intruder-subject", email, false));
 
         // Then
-        assertThat(signIn.location()).startsWith("/user/login?error=true");
+        assertRefused(signIn);
         assertThat(signedInEmail(signIn)).isNotEqualToIgnoringCase(email);
     }
 
@@ -225,9 +234,12 @@ class SsoIdentityLinkOAuth2GuardTest {
 
         // Then
         assertThat(signedInEmail(signIn)).isEqualToIgnoringCase(email);
-        User after = userRepository.findById(account.getId()).block();
-        assertThat(after.getPassword()).isEqualTo(account.getPassword());
-        assertThat(after.getSource()).isEqualTo(LoginSource.FORM);
+        StepVerifier.create(userRepository.findById(account.getId()))
+                .assertNext(after -> {
+                    assertThat(after.getPassword()).isEqualTo(account.getPassword());
+                    assertThat(after.getSource()).isEqualTo(LoginSource.FORM);
+                })
+                .verifyComplete();
     }
 
     @Test
@@ -245,20 +257,16 @@ class SsoIdentityLinkOAuth2GuardTest {
     @Test
     void should_refuseANewAccountForAnAdminEmail_when_theEmailIsUnverified() {
         // Given: no account has the admin email, so the sign-in would create one
-        assertThat(userRepository
-                        .findByEmailAndOrganizationId(ADMIN_EMAIL, organizationId)
-                        .blockOptional())
-                .isEmpty();
+        StepVerifier.create(userRepository.findByEmailAndOrganizationId(ADMIN_EMAIL, organizationId))
+                .verifyComplete();
 
         // When
         SignIn signIn = signIn(GOOGLE, googleClaims("admin-squatter", ADMIN_EMAIL, false));
 
         // Then
-        assertThat(signIn.location()).startsWith("/user/login?error=true");
-        assertThat(userRepository
-                        .findByEmailAndOrganizationId(ADMIN_EMAIL, organizationId)
-                        .blockOptional())
-                .isEmpty();
+        assertRefused(signIn);
+        StepVerifier.create(userRepository.findByEmailAndOrganizationId(ADMIN_EMAIL, organizationId))
+                .verifyComplete();
     }
 
     @Test
@@ -271,7 +279,7 @@ class SsoIdentityLinkOAuth2GuardTest {
         SignIn signIn = signIn(GITHUB, githubUser(2002, login));
 
         // Then
-        assertThat(signIn.location()).startsWith("/user/login?error=true");
+        assertRefused(signIn);
         assertThat(signedInEmail(signIn)).isNotEqualToIgnoringCase(login);
     }
 
@@ -310,21 +318,22 @@ class SsoIdentityLinkOAuth2GuardTest {
         SignIn signIn = signIn(GITHUB, githubUser(5005, ADMIN_GITHUB_LOGIN));
 
         // Then
-        assertThat(signIn.location()).startsWith("/user/login?error=true");
+        assertRefused(signIn);
         assertThat(signedInEmail(signIn)).isNotEqualToIgnoringCase(ADMIN_GITHUB_LOGIN);
-        assertThat(mongoTemplate
-                        .exists(Query.query(Criteria.where("userId").is(admin.getId())), LINKS)
-                        .block())
-                .isFalse();
+        StepVerifier.create(mongoTemplate.exists(
+                        Query.query(Criteria.where("userId").is(admin.getId())), LINKS))
+                .expectNext(false)
+                .verifyComplete();
     }
 
     @Test
     void should_refuseASecondGithubUser_when_theAccountIsAlreadyLinkedToOne() {
         // Given: an account linked to its GitHub user
         User account = ssoAccount(uniqueLogin("octo"), LoginSource.GITHUB);
-        ssoIdentityLinkService
-                .link(github("1001", account.getEmail()), account, LinkedVia.NEW_ACCOUNT, false)
-                .block();
+        StepVerifier.create(ssoIdentityLinkService.link(
+                        github("1001", account.getEmail()), account, LinkedVia.NEW_ACCOUNT, false))
+                .expectNextCount(1)
+                .verifyComplete();
 
         // When: another GitHub user's link to it is written without the check before it, as at two sign-ins at once
         Mono<User> second = ssoIdentityLinkService.link(
@@ -380,6 +389,12 @@ class SsoIdentityLinkOAuth2GuardTest {
         URI location = callback.getResponseHeaders().getLocation();
         String path = location.getRawPath() + (location.getRawQuery() == null ? "" : "?" + location.getRawQuery());
         return new SignIn(path, sessionOf(callback, startSession));
+    }
+
+    /** The sign-in went back to the login page with the reason, as the login page shows it. */
+    private static void assertRefused(SignIn signIn) {
+        assertThat(signIn.location()).startsWith("/user/login?error=true");
+        assertThat(decoded(signIn.location())).contains(AppsmithError.SSO_ACCOUNT_LINK_REFUSED.getMessage());
     }
 
     private String signedInEmail(SignIn signIn) {
