@@ -143,7 +143,7 @@ test.describe("JS object — format code", () => {
 
     // The toast shows that the format has run and failed.
     await expect(page).toShowToast(FORMAT_FAILED_MESSAGE);
-    expect(await jsEditor.code()).toBe(CODE_WITH_SYNTAX_ERROR);
+    await expect.poll(() => jsEditor.code()).toBe(CODE_WITH_SYNTAX_ERROR);
   });
 
   test("shows the line of a syntax error", async ({
