@@ -48,8 +48,8 @@ import java.util.function.Supplier;
  * </ol>
  *
  * <p>What a sign-in writes to its account and its link are one database transaction ({@link #inTransaction}): a
- * new account, or the write to an existing one ({@link #writeAccount}), is kept only together with the link. A sign-in that is
- * refused or fails therefore leaves the account and the links as they were.
+ * new account, or the write to an existing one ({@link #writeAccount}), is kept only together with the link. A
+ * sign-in that is refused or fails therefore leaves the account and the links as they were.
  */
 @Slf4j
 public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {

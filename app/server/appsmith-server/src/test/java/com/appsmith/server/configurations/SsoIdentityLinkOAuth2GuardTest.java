@@ -517,6 +517,26 @@ class SsoIdentityLinkOAuth2GuardTest {
         assertLinks(account, 0);
     }
 
+    @Test
+    void should_linkWithoutEnablingTheAccount_when_theLinkIsWrittenForACallerThatDecidesTheSignInItself() {
+        // Given: an account that is not enabled yet
+        User account = formAccount(uniqueEmail("linked-not-enabled"), true, false);
+        SsoSignIn signIn = new SsoSignIn(
+                GOOGLE, GOOGLE_ISSUER, "linked-not-enabled-" + UUID.randomUUID(), account.getEmail(), true);
+
+        // When: the link is written through the service's link method, not by a sign-in the service decides
+        Mono<User> linked = ssoIdentityLinkService.link(signIn, account, LinkedVia.VERIFIED_EMAIL, true);
+
+        // Then
+        StepVerifier.create(linked)
+                .assertNext(returned -> assertThat(returned.getIsEnabled()).isFalse())
+                .verifyComplete();
+        StepVerifier.create(userRepository.findById(account.getId()))
+                .assertNext(after -> assertThat(after.getIsEnabled()).isFalse())
+                .verifyComplete();
+        assertLinks(account, 1);
+    }
+
     /**
      * The account is blocked after the admit check, the last check before it is linked. The first account needs no
      * change to be linked, the second would be enabled and lose its unproven password.
