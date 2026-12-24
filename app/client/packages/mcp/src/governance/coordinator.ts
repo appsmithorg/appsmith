@@ -57,12 +57,20 @@ export interface CoordinatedMutation<TResult> {
   mutate(): Promise<MutationResult<TResult>>;
 }
 
+// How long a prepared confirmation stays valid when the operator sets nothing. A person must be able to read the
+// approval prompt, look at the app and answer, and may be away when the prompt arrives. The confirmation is bound
+// to the actor, the operation and the revision, and works once, so a longer life does not widen what it can do.
+export const DEFAULT_CONFIRMATION_TTL_MS = 15 * 60_000;
+
 export interface DestructiveConfirmationBinding {
   actorId: string;
   entityKey: string;
   operation: string;
   revision: string;
   digest: string;
+  // The preparer's organization. It is not part of what a confirm must match. It only scopes the list of pending
+  // confirmations (see listPendingConfirmations).
+  organizationId?: string;
   // Optional confirm-time context stored inside the one-time confirmation (see PreparedConfirmation.context). Must
   // be JSON-serializable and must NOT be the only thing that authorizes the operation: the digest/revision binding
   // stays the security control, the context merely reconstructs what the prompt and execution need.
@@ -107,7 +115,8 @@ export class McpGovernanceCoordinator {
     options: McpGovernanceCoordinatorOptions = {},
   ) {
     this.lockTtlMs = options.lockTtlMs ?? DEFAULT_LOCK_TTL_MS;
-    this.confirmationTtlMs = options.confirmationTtlMs ?? 5 * 60_000;
+    this.confirmationTtlMs =
+      options.confirmationTtlMs ?? DEFAULT_CONFIRMATION_TTL_MS;
     this.changeRetentionMs =
       options.changeRetentionMs ?? DEFAULT_CHANGE_RETENTION_MS;
     this.now = options.now ?? (() => new Date());
@@ -205,6 +214,46 @@ export class McpGovernanceCoordinator {
     await this.store.createConfirmation(confirmation, this.confirmationTtlMs);
 
     return confirmation;
+  }
+
+  // How long a prepared confirmation stays valid.
+  get confirmationLifetimeMs(): number {
+    return this.confirmationTtlMs;
+  }
+
+  // The caller's own confirmations that are still waiting: not consumed and not expired. Scoped to the actor AND
+  // the organization, because an actor id is unique per organization only. A confirmation saved with no
+  // organization is never listed. Returns undefined when the store keeps no list.
+  async listPendingConfirmations(
+    actorId: string,
+    organizationId: string,
+    limit: number,
+  ): Promise<PreparedConfirmation[] | undefined> {
+    if (this.store.listConfirmations === undefined) return undefined;
+
+    if (organizationId === "") return [];
+
+    const now = this.now().getTime();
+
+    // Filter first, then cut to the limit. The other way round, confirmations of the same actor id in another
+    // organization could fill the limit and hide this organization's own.
+    return (await this.store.listConfirmations(actorId, limit))
+      .filter(
+        (confirmation) =>
+          confirmation.actorId === actorId &&
+          confirmation.organizationId === organizationId &&
+          confirmation.expiresAt.getTime() > now,
+      )
+      .slice(0, limit);
+  }
+
+  // Takes the actor's own confirmation out of the list of pending approvals. The token stays valid for a caller
+  // that holds its id. Used when the user declines the prompt.
+  async unlistDestructiveConfirmation(
+    confirmationId: string,
+    actorId: string,
+  ): Promise<void> {
+    await this.store.unlistConfirmation?.(actorId, confirmationId);
   }
 
   // NON-consuming ownership check [SECURITY F1]: true iff the confirmation exists (not expired/consumed) AND was

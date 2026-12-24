@@ -200,3 +200,48 @@ export function sessionLimitsFromEnv(
 
   return limits;
 }
+
+// Bounds for APPSMITH_MCP_CONFIRMATION_TTL_MS, the life of a prepared confirmation (publish, commit, delete, run).
+// Below the floor a person cannot answer in time. Above the ceiling an approval could be used long after the
+// person last looked at the app.
+export const CONFIRMATION_TTL_FLOOR_MS = 60 * 1000;
+export const CONFIRMATION_TTL_CEILING_MS = 60 * 60 * 1000;
+
+// APPSMITH_MCP_CONFIRMATION_TTL_MS as an override, or undefined for the built-in default.
+// - Unset or empty: undefined, with no warning.
+// - Not a positive integer: undefined, with a warning.
+// - Below the floor or above the ceiling: the nearest bound, with a warning.
+export function confirmationTtlFromEnv(
+  value: string | undefined,
+  warn: (message: string) => void = () => {},
+): number | undefined {
+  if (value === undefined || value.trim() === "") return undefined;
+
+  const parsed = parsePositiveInt(value, 0);
+
+  if (parsed === 0) {
+    warn(
+      `APPSMITH_MCP_CONFIRMATION_TTL_MS=${value} is not a positive integer; using the built-in default`,
+    );
+
+    return undefined;
+  }
+
+  if (parsed < CONFIRMATION_TTL_FLOOR_MS) {
+    warn(
+      `APPSMITH_MCP_CONFIRMATION_TTL_MS=${value} is below the minimum ${CONFIRMATION_TTL_FLOOR_MS}; using ${CONFIRMATION_TTL_FLOOR_MS}`,
+    );
+
+    return CONFIRMATION_TTL_FLOOR_MS;
+  }
+
+  if (parsed > CONFIRMATION_TTL_CEILING_MS) {
+    warn(
+      `APPSMITH_MCP_CONFIRMATION_TTL_MS=${value} exceeds the maximum ${CONFIRMATION_TTL_CEILING_MS}; using ${CONFIRMATION_TTL_CEILING_MS}`,
+    );
+
+    return CONFIRMATION_TTL_CEILING_MS;
+  }
+
+  return parsed;
+}

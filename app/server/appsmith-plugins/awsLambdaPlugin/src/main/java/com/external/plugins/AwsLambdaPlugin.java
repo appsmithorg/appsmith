@@ -45,6 +45,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
@@ -74,6 +75,22 @@ public class AwsLambdaPlugin extends BasePlugin {
 
         static final String INVALID_REGION_MESSAGE =
                 "Invalid AWS region. Please enter a region code such as us-east-1.";
+
+        private static final String ACCESS_KEY_AUTHENTICATION = "accessKey";
+
+        private static final String INSTANCE_ROLE_AUTHENTICATION = "instanceRole";
+
+        static final String INVALID_AUTHENTICATION_TYPE_MESSAGE =
+                "Invalid authentication mechanism provided. Please choose valid authentication type.";
+
+        static final String INSTANCE_ROLE_ON_CLOUD_HOSTING_MESSAGE =
+                "Instance role is not supported for cloud hosting. Please choose a different authentication type.";
+
+        static final String MISSING_ACCESS_KEY_MESSAGE =
+                "Unable to find an AWS access key. Please add a valid access key.";
+
+        static final String MISSING_SECRET_KEY_MESSAGE =
+                "Unable to find an AWS secret key. Please add a valid secret key.";
 
         /** An AWS region code: lowercase letters, digits and single hyphens, ending in a number (e.g. us-gov-west-1). */
         private static final Pattern REGION_PATTERN = Pattern.compile("[a-z]{2,}(?:-[a-z0-9]+)*-[0-9]{1,2}");
@@ -356,10 +373,16 @@ public class AwsLambdaPlugin extends BasePlugin {
         }
 
         private LambdaClient createLambdaClient(DatasourceConfiguration datasourceConfiguration) {
+            // A client is built only for a supported authentication setting. Any other setting is refused here, before
+            // a client exists.
+            Set<String> authenticationInvalids = authenticationInvalids(datasourceConfiguration);
+            if (!authenticationInvalids.isEmpty()) {
+                throw new AppsmithPluginException(
+                        AppsmithPluginError.PLUGIN_DATASOURCE_ARGUMENT_ERROR,
+                        String.join(" ", new TreeSet<>(authenticationInvalids)));
+            }
+
             DBAuth authentication = (DBAuth) datasourceConfiguration.getAuthentication();
-            String accessKey = authentication.getUsername();
-            String secretKey = authentication.getPassword();
-            String authenticationType = authentication.getAuthenticationType();
             String region = configuredRegion(datasourceConfiguration);
 
             if (!StringUtils.hasText(region)) {
@@ -376,16 +399,57 @@ public class AwsLambdaPlugin extends BasePlugin {
                     .region(Region.of(region))
                     .httpClientBuilder(httpClientBuilder(HTTP_SOCKET_TIMEOUT, HTTP_CONNECTION_TIMEOUT));
 
-            // If access key and secret key are not provided, use the default credentials provider chain. That will
-            // pick up the instance role if running on an EC2 instance.
-            if ("accessKey".equals(authenticationType)) {
-                AwsBasicCredentials awsCreds = AwsBasicCredentials.create(accessKey, secretKey);
-
-                lambdaClientBuilder =
-                        lambdaClientBuilder.credentialsProvider(StaticCredentialsProvider.create(awsCreds));
+            switch (authentication.getAuthenticationType()) {
+                case ACCESS_KEY_AUTHENTICATION -> {
+                    AwsBasicCredentials awsCreds =
+                            AwsBasicCredentials.create(authentication.getUsername(), authentication.getPassword());
+                    lambdaClientBuilder =
+                            lambdaClientBuilder.credentialsProvider(StaticCredentialsProvider.create(awsCreds));
+                }
+                case INSTANCE_ROLE_AUTHENTICATION -> {
+                    // The builder keeps the SDK's default credentials provider chain, which picks up the instance role
+                    // when running on an EC2 instance.
+                }
+                default ->
+                    throw new AppsmithPluginException(
+                            AppsmithPluginError.PLUGIN_DATASOURCE_ARGUMENT_ERROR, INVALID_AUTHENTICATION_TYPE_MESSAGE);
             }
 
             return lambdaClientBuilder.build();
+        }
+
+        /**
+         * The reasons the authentication setting cannot be used; empty when it can. The supported settings are
+         * accessKey with both keys, and instanceRole on an instance that is not cloud-hosted. Values are compared
+         * exactly, so a value in another case is not a supported setting.
+         */
+        private Set<String> authenticationInvalids(DatasourceConfiguration datasourceConfiguration) {
+            Set<String> invalids = new HashSet<>();
+            if (datasourceConfiguration == null
+                    || !(datasourceConfiguration.getAuthentication() instanceof DBAuth authentication)
+                    || !StringUtils.hasText(authentication.getAuthenticationType())) {
+                invalids.add(INVALID_AUTHENTICATION_TYPE_MESSAGE);
+                return invalids;
+            }
+
+            switch (authentication.getAuthenticationType()) {
+                case ACCESS_KEY_AUTHENTICATION -> {
+                    if (!StringUtils.hasText(authentication.getUsername())) {
+                        invalids.add(MISSING_ACCESS_KEY_MESSAGE);
+                    }
+                    if (!StringUtils.hasText(authentication.getPassword())) {
+                        invalids.add(MISSING_SECRET_KEY_MESSAGE);
+                    }
+                }
+                case INSTANCE_ROLE_AUTHENTICATION -> {
+                    // The instance role is the server's own AWS identity, so only a self-hosted instance may use it.
+                    if (isCloudHosting()) {
+                        invalids.add(INSTANCE_ROLE_ON_CLOUD_HOSTING_MESSAGE);
+                    }
+                }
+                default -> invalids.add(INVALID_AUTHENTICATION_TYPE_MESSAGE);
+            }
+            return invalids;
         }
 
         /** The proxy comes from the https proxy settings; see {@link AwsHttpsProxyConfiguration}. */
@@ -454,33 +518,10 @@ public class AwsLambdaPlugin extends BasePlugin {
         @Override
         public Set<String> validateDatasource(DatasourceConfiguration datasourceConfiguration) {
             log.debug(Thread.currentThread().getName() + ": validateDatasource() called for AWS Lambda plugin.");
-            Set<String> invalids = new HashSet<>();
-            if (datasourceConfiguration == null
-                    || datasourceConfiguration.getAuthentication() == null
-                    || !StringUtils.hasText(
-                            datasourceConfiguration.getAuthentication().getAuthenticationType())) {
-                invalids.add("Invalid authentication mechanism provided. Please choose valid authentication type.");
+            Set<String> invalids = authenticationInvalids(datasourceConfiguration);
+            // With no configuration there is no region to check.
+            if (datasourceConfiguration == null) {
                 return invalids;
-            }
-
-            DBAuth authentication = (DBAuth) datasourceConfiguration.getAuthentication();
-
-            if ("instanceRole".equals(authentication.getAuthenticationType())
-                    && "true".equalsIgnoreCase(System.getenv("APPSMITH_CLOUD_HOSTING"))) {
-                // Instance role is not supported for cloud hosting. It's only supported for self-hosted environments.
-                // This is to prevent a security risk where a user can use the instance role to access resources in a
-                // hosted environment.
-                invalids.add(
-                        "Instance role is not supported for cloud hosting. Please choose a different authentication type.");
-            } else if ("accessKey".equals(authentication.getAuthenticationType())) {
-                // Only check for access key and secret key if accessKey authentication is selected.
-                if (!StringUtils.hasText(authentication.getUsername())) {
-                    invalids.add("Unable to find an AWS access key. Please add a valid access key.");
-                }
-
-                if (!StringUtils.hasText(authentication.getPassword())) {
-                    invalids.add("Unable to find an AWS secret key. Please add a valid secret key.");
-                }
             }
 
             // A blank region means the default region.
@@ -490,6 +531,15 @@ public class AwsLambdaPlugin extends BasePlugin {
             }
 
             return invalids;
+        }
+
+        /**
+         * Whether this instance is cloud-hosted. Tests override it. It is a method rather than a constructor argument
+         * because pf4j-spring creates the executor through Spring constructor autowiring, so the executor keeps a
+         * single no-argument constructor and Spring never chooses what decides the cloud-hosting rule.
+         */
+        boolean isCloudHosting() {
+            return "true".equalsIgnoreCase(System.getenv("APPSMITH_CLOUD_HOSTING"));
         }
     }
 }

@@ -35,7 +35,6 @@ import reactor.core.publisher.Mono;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -606,14 +605,8 @@ public class NewActionImportableServiceCEImpl implements ImportableServiceCE<New
                             newAction.getId());
 
             if (unpublishedAction.getCollectionId() != null) {
-                importActionResultDTO
-                        .getUnpublishedCollectionIdToActionIdsMap()
-                        .putIfAbsent(unpublishedAction.getCollectionId(), new HashMap<>());
-                final Map<String, String> actionIds = importActionResultDTO
-                        .getUnpublishedCollectionIdToActionIdsMap()
-                        .get(unpublishedAction.getCollectionId());
-
-                actionIds.put(baseActionId, newAction.getId());
+                importActionResultDTO.addUnpublishedCollectionActionId(
+                        unpublishedAction.getCollectionId(), baseActionId, newAction.getId());
             }
         }
         if (newAction.getPublishedAction() != null) {
@@ -627,13 +620,8 @@ public class NewActionImportableServiceCEImpl implements ImportableServiceCE<New
                             newAction.getId());
 
             if (publishedAction.getCollectionId() != null) {
-                importActionResultDTO
-                        .getPublishedCollectionIdToActionIdsMap()
-                        .putIfAbsent(publishedAction.getCollectionId(), new HashMap<>());
-                final Map<String, String> actionIds = importActionResultDTO
-                        .getPublishedCollectionIdToActionIdsMap()
-                        .get(publishedAction.getCollectionId());
-                actionIds.put(baseActionId, newAction.getId());
+                importActionResultDTO.addPublishedCollectionActionId(
+                        publishedAction.getCollectionId(), baseActionId, newAction.getId());
             }
         }
     }

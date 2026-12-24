@@ -54,6 +54,8 @@ public class CustomOidcUserServiceCEImpl extends OidcReactiveOAuth2UserService {
         String username = (!StringUtils.isEmpty(oidcUser.getEmail())) ? oidcUser.getEmail() : oidcUser.getName();
 
         return this.findByUsername(username)
+                // A blocked account is refused before it is enabled or signed in.
+                .flatMap(BlockedUserSignIn::refuseBlocked)
                 .switchIfEmpty(Mono.defer(() -> {
                     User newUser = new User();
                     if (oidcUser.getUserInfo() != null) {
@@ -72,8 +74,7 @@ public class CustomOidcUserServiceCEImpl extends OidcReactiveOAuth2UserService {
                 }))
                 .flatMap(user -> {
                     if (!user.getIsEnabled()) {
-                        user.setIsEnabled(true);
-                        return repository.save(user);
+                        return BlockedUserSignIn.enableUnlessBlocked(repository, user);
                     }
                     return Mono.just(user);
                 })

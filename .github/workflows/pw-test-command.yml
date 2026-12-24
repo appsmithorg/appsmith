@@ -4,6 +4,12 @@ on:
   repository_dispatch:
     types: [test-pw-command]
 
+permissions:
+  contents: read
+  pull-requests: write
+  actions: write
+  packages: read
+
 jobs:
   parse-and-run:
     runs-on: ubuntu-latest

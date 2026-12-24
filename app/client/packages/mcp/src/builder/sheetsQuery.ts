@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { RAW_EXPRESSION, storedId } from "./schema.js";
+import {
+  expectedShapes,
+  RAW_EXPRESSION,
+  storedId,
+  VALUE_SHAPES,
+  withValueShorthand,
+} from "./schema.js";
 
 // M4-T2 create_sheets_query — a STRUCTURED Google Sheets query builder for an ALREADY-AUTHORIZED Sheets datasource
 // (created and OAuth-authorized by a human in the Appsmith UI; MCP never carries OAuth tokens or creates the
@@ -97,10 +103,15 @@ const literalScalar = z.union([
 
 // The ONLY place dynamic data enters an appended row: a literal (compile-time JSON token) or a widget reference
 // (checked `{{ }}` binding, parameterized at runtime by smart substitution).
-const valueRef = z.union([
-  z.object({ literal: literalScalar }).strict(),
-  z.object({ widget: bindingIdentifier, property: propertyPath }).strict(),
-]);
+const valueRef = withValueShorthand(
+  z.union(
+    [
+      z.object({ literal: literalScalar }).strict(),
+      z.object({ widget: bindingIdentifier, property: propertyPath }).strict(),
+    ],
+    expectedShapes(VALUE_SHAPES),
+  ),
+);
 
 // Row filter for a READ: the agent picks a comparison from a CLOSED set; the compiler maps it to the Sheets plugin's
 // ConditionalOperator. Only scalar comparisons are exposed (no IN/array ops in v1 — they need list values).

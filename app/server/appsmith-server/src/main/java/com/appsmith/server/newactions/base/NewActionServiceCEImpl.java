@@ -19,7 +19,6 @@ import com.appsmith.server.acl.PolicyGenerator;
 import com.appsmith.server.applications.base.ApplicationService;
 import com.appsmith.server.constants.FieldName;
 import com.appsmith.server.datasources.base.DatasourceService;
-import com.appsmith.server.domains.ActionCollection;
 import com.appsmith.server.domains.Application;
 import com.appsmith.server.domains.ApplicationMode;
 import com.appsmith.server.domains.DatasourceContext;
@@ -1767,30 +1766,33 @@ public class NewActionServiceCEImpl extends BaseService<NewActionRepository, New
         ImportedActionAndCollectionMapsDTO mapsDTO = new ImportedActionAndCollectionMapsDTO();
         final HashSet<String> actionIds = new HashSet<>();
 
-        for (Map.Entry<String, ActionCollection> entry :
-                importActionCollectionResultDTO.getSavedActionCollectionMap().entrySet()) {
-            String importedActionCollectionId = entry.getKey();
-            ActionCollection savedActionCollection = entry.getValue();
-            final String savedActionCollectionId = savedActionCollection.getId();
+        // The import results are synchronized maps. forEach holds each map's lock while it iterates.
+        importActionCollectionResultDTO
+                .getSavedActionCollectionMap()
+                .forEach((importedActionCollectionId, savedActionCollection) -> {
+                    final String savedActionCollectionId = savedActionCollection.getId();
 
-            importActionResultDTO
-                    .getUnpublishedCollectionIdToActionIdsMap()
-                    .getOrDefault(importedActionCollectionId, Map.of())
-                    .forEach((defaultActionId, actionId) -> {
-                        mapsDTO.getUnpublishedActionIdToCollectionIdMap()
-                                .putIfAbsent(actionId, savedActionCollectionId);
-                    });
+                    importActionResultDTO
+                            .getUnpublishedCollectionIdToActionIdsMap()
+                            .getOrDefault(importedActionCollectionId, Map.of())
+                            .forEach((defaultActionId, actionId) -> {
+                                mapsDTO.getUnpublishedActionIdToCollectionIdMap()
+                                        .putIfAbsent(actionId, savedActionCollectionId);
+                            });
 
-            importActionResultDTO
-                    .getPublishedCollectionIdToActionIdsMap()
-                    .getOrDefault(importedActionCollectionId, Map.of())
-                    .forEach((defaultActionId, actionId) -> {
-                        mapsDTO.getPublishedActionIdToCollectionIdMap().putIfAbsent(actionId, savedActionCollectionId);
-                    });
+                    importActionResultDTO
+                            .getPublishedCollectionIdToActionIdsMap()
+                            .getOrDefault(importedActionCollectionId, Map.of())
+                            .forEach((defaultActionId, actionId) -> {
+                                mapsDTO.getPublishedActionIdToCollectionIdMap()
+                                        .putIfAbsent(actionId, savedActionCollectionId);
+                            });
 
-            actionIds.addAll(mapsDTO.getUnpublishedActionIdToCollectionIdMap().keySet());
-            actionIds.addAll(mapsDTO.getPublishedActionIdToCollectionIdMap().keySet());
-        }
+                    actionIds.addAll(
+                            mapsDTO.getUnpublishedActionIdToCollectionIdMap().keySet());
+                    actionIds.addAll(
+                            mapsDTO.getPublishedActionIdToCollectionIdMap().keySet());
+                });
 
         return repository
                 .findAllByIdIn(actionIds)

@@ -19,6 +19,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.nio.charset.StandardCharsets;
@@ -43,7 +44,7 @@ class PendingAccountPasswordResetTest {
     @Autowired
     private UserService userService;
 
-    @Autowired
+    @SpyBean
     private UserRepository userRepository;
 
     @Autowired
@@ -62,6 +63,7 @@ class PendingAccountPasswordResetTest {
 
     @AfterEach
     void tearDown() {
+        Mockito.reset(userRepository);
         savedAccounts.forEach(user -> {
             passwordResetTokenRepository
                     .findByEmailAndOrganizationId(user.getEmail(), user.getOrganizationId())
@@ -116,6 +118,65 @@ class PendingAccountPasswordResetTest {
 
         User afterReset = userRepository.findById(systemAccount.getId()).block();
         assertThat(afterReset).isNotNull();
+        assertThat(afterReset.getIsEnabled()).isFalse();
+        assertThat(afterReset.getPassword()).isNull();
+    }
+
+    @Test
+    void should_refuseResetAndKeepTheAccountDisabled_when_accountIsBlocked() {
+        // Given
+        User blocked = savePendingAccount(false);
+        blocked.setIsBlocked(true);
+        userRepository.save(blocked).block();
+        String encryptedToken = issueResetToken(blocked);
+        User passwordHolder = new User();
+        passwordHolder.setPassword(NEW_PASSWORD);
+
+        // When
+        StepVerifier.create(userService.resetPasswordAfterForgotPassword(encryptedToken, passwordHolder))
+                // Then
+                .expectErrorSatisfies(error -> {
+                    assertThat(error).isInstanceOf(AppsmithException.class);
+                    assertThat(((AppsmithException) error).getError()).isEqualTo(AppsmithError.INVALID_PASSWORD_RESET);
+                    assertThat(error).hasMessage(AppsmithError.INVALID_PASSWORD_RESET.getMessage());
+                })
+                .verify();
+
+        User afterReset = userRepository.findById(blocked.getId()).block();
+        assertThat(afterReset).isNotNull();
+        assertThat(afterReset.getIsEnabled()).isFalse();
+        assertThat(afterReset.isBlocked()).isTrue();
+        assertThat(afterReset.getPassword()).isNull();
+    }
+
+    @Test
+    void should_refuseResetAndKeepTheBlock_when_accountIsBlockedAfterItWasRead() {
+        // Given
+        User pending = savePendingAccount(false);
+        String encryptedToken = issueResetToken(pending);
+        // The reset reads the account before an operator blocks it.
+        User readBeforeTheBlock = userRepository.findById(pending.getId()).block();
+        Mockito.doReturn(Mono.just(readBeforeTheBlock))
+                .when(userRepository)
+                .findByEmailAndOrganizationId(pending.getEmail(), pending.getOrganizationId());
+        pending.setIsBlocked(true);
+        userRepository.save(pending).block();
+        User passwordHolder = new User();
+        passwordHolder.setPassword(NEW_PASSWORD);
+
+        // When
+        StepVerifier.create(userService.resetPasswordAfterForgotPassword(encryptedToken, passwordHolder))
+                // Then
+                .expectErrorSatisfies(error -> {
+                    assertThat(error).isInstanceOf(AppsmithException.class);
+                    assertThat(((AppsmithException) error).getError()).isEqualTo(AppsmithError.INVALID_PASSWORD_RESET);
+                    assertThat(error).hasMessage(AppsmithError.INVALID_PASSWORD_RESET.getMessage());
+                })
+                .verify();
+
+        User afterReset = userRepository.findById(pending.getId()).block();
+        assertThat(afterReset).isNotNull();
+        assertThat(afterReset.isBlocked()).isTrue();
         assertThat(afterReset.getIsEnabled()).isFalse();
         assertThat(afterReset.getPassword()).isNull();
     }

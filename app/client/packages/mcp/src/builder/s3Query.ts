@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { RAW_EXPRESSION, storedId } from "./schema.js";
+import {
+  expectedShapes,
+  RAW_EXPRESSION,
+  storedId,
+  withValueShorthand,
+} from "./schema.js";
 
 // D4 create_s3_query — a STRUCTURED Amazon S3 file-action builder. The agent never authors a raw request body or raw
 // `{{ }}` bindings: it picks an operation (list / read / upload / delete) and supplies a bucket, key, and (for
@@ -44,19 +49,26 @@ const propertyPath = z
 // U+2028/U+2029 are included for the same reason schema.ts documents: JSON.stringify does NOT escape them,
 // so a value carrying one can break out of the emitted string literal on an older JS engine.
 // A value (upload body) — a literal (no binding/template syntax) or a widget reference parameterized at runtime.
-const valueRef = z.union([
-  z
-    .object({
-      literal: z
-        .string()
-        .max(1024 * 1024)
-        .refine((v) => !RAW_EXPRESSION.test(v), {
-          message: "must not contain binding/template syntax",
-        }),
-    })
-    .strict(),
-  z.object({ widget: bindingIdentifier, property: propertyPath }).strict(),
-]);
+const valueRef = withValueShorthand(
+  z.union(
+    [
+      z
+        .object({
+          literal: z
+            .string()
+            .max(1024 * 1024)
+            .refine((v) => !RAW_EXPRESSION.test(v), {
+              message: "must not contain binding/template syntax",
+            }),
+        })
+        .strict(),
+      z.object({ widget: bindingIdentifier, property: propertyPath }).strict(),
+    ],
+    expectedShapes(
+      "{ literal: <text> }, { widget: <name>, property: <path> } or { store: <key> }",
+    ),
+  ),
+);
 
 type ValueRef = z.infer<typeof valueRef>;
 

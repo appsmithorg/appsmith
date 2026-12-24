@@ -337,6 +337,21 @@ describe("compileApp — import artifact contract", () => {
     expect(() => JSON.stringify(artifact)).not.toThrow();
   });
 
+  // The import route does not set the evaluation version. An app without one runs in legacy evaluation, which
+  // removes each backslash from JavaScript before it runs. That breaks code the MCP compiles, such as a regular
+  // expression or an escaped quote in a string.
+  it("sets the evaluation version that a new app gets in the editor", () => {
+    const artifact = compileApp(
+      { name: "Evaluated", pages: [{ name: "Home", widgets: [] }] },
+      ids(),
+    );
+
+    expect(
+      (artifact.exportedApplication as { evaluationVersion?: number })
+        .evaluationVersion,
+    ).toBe(2);
+  });
+
   it("populates exportedApplication.pages so the imported app links to its pages", () => {
     const artifact = compileApp(
       {

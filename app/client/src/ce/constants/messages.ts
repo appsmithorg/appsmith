@@ -471,6 +471,8 @@ export const DATASOURCE_UPDATE = (dsName: string) =>
   `${dsName} datasource updated successfully`;
 export const DATASOURCE_VALID = (dsName: string) =>
   `${dsName} datasource is valid`;
+export const DATASOURCE_CONFIGURATION_INVALID = () =>
+  "This datasource configuration is invalid. Queries that use it will fail until you fix it:";
 export const EDIT_DATASOURCE = () => "Edit configuration";
 export const SAVE_DATASOURCE = () => "Save URL";
 export const EDIT_DATASOURCE_TOOLTIP = () => "Edit datasource";
@@ -1875,9 +1877,11 @@ export const ADMIN_BRANDING_LOGO_SIZE_ERROR = () =>
 export const ADMIN_BRANDING_LOGO_DIMENSION_ERROR = () =>
   `Logo should  be atleast 256px in height`;
 export const ADMIN_BRANDING_LOGO_FORMAT_ERROR = () =>
-  `Uploaded file must be in .PNG or .JPG format`;
+  `Uploaded file must be in .PNG, .JPG or .SVG format`;
 export const ADMIN_BRANDING_LOGO_REQUIREMENT = () =>
-  `.PNG or .JPG only • Max 2MB`;
+  `.PNG, .JPG or .SVG only • Max 2MB`;
+export const LOGO_SVG_CONVERSION_ERROR = () =>
+  `This SVG could not be converted to an image. Upload a PNG or JPG instead.`;
 export const ADMIN_BRANDING_LOGO_SIZE_HELP = () =>
   "Set maximum logo size in pixels. Defaults to 10rem (160px) width and 1.5rem (24px) height.";
 export const ADMIN_BRANDING_FAVICON_DIMENSION_ERROR = () =>
@@ -2299,7 +2303,8 @@ export const APP_NAVIGATION_SETTING = {
   showAllAppsLabel: () => "Show all apps",
   showAllAppsTooltip: () =>
     "Toggle to show the all apps button in the published app.",
-  logoUploadFormatError: () => `Uploaded file must be in .PNG or .JPG formats.`,
+  logoUploadFormatError: () =>
+    `Uploaded file must be in .PNG, .JPG or .SVG formats.`,
   logoUploadSizeError: () => `Uploaded file must be less than 1MB.`,
   showLogoLabel: () => "Show logo",
   showApplicationTitleLabel: () => "Show application title",
@@ -2867,6 +2872,18 @@ export const PREPARED_STATEMENT_WARNING = {
 export const JS_EDITOR_SETTINGS = {
   TITLE: () => "Settings",
   ON_LOAD_TITLE: () => "Choose functions run behavior",
+};
+
+export const JS_EDITOR_FORMAT = {
+  FORMAT_CODE: () => "Format code",
+  FORMAT_SELECTION: () => "Format selection",
+  SETTINGS_TITLE: () => "Code formatting",
+  FORMAT_ON_SAVE: () => "Format on save",
+  FORMAT_ON_SAVE_DESCRIPTION: (shortcut: string) =>
+    `Format the code when you press ${shortcut}. Applies to all JS objects, in this browser only.`,
+  SYNTAX_ERROR: (line: number) =>
+    `Could not format the code. There is a syntax error near line ${line}.`,
+  FAILED: () => "Could not format the code.",
 };
 
 export const CUSTOM_WIDGET_BUILDER_TAB_TITLE = {

@@ -56,6 +56,11 @@ public class User extends BaseDomain implements UserDetails, OidcUser {
     @JsonView(Views.Public.class)
     private Boolean isEnabled = true;
 
+    // An operator sets this to keep the account signed out. No sign-in path, activation link or invitation clears it.
+    // `isEnabled` = false means only that the account is not activated yet, and a sign-in or a link can activate it.
+    @JsonView(Views.Internal.class)
+    private Boolean isBlocked;
+
     @JsonView(Views.Public.class)
     private Boolean emailVerificationRequired;
 
@@ -121,7 +126,8 @@ public class User extends BaseDomain implements UserDetails, OidcUser {
     @Override
     @JsonView(Views.Public.class)
     public boolean isAccountNonLocked() {
-        return this.isEnabled;
+        // Form login refuses a locked account before it checks the password.
+        return this.isEnabled && !isBlocked();
     }
 
     @Override
@@ -161,6 +167,13 @@ public class User extends BaseDomain implements UserDetails, OidcUser {
     @JsonView(Views.Internal.class)
     public boolean isAnonymous() {
         return Boolean.TRUE.equals(isAnonymous);
+    }
+
+    /** Whether an operator blocked the account. Every sign-in path refuses a blocked account. */
+    @Transient
+    @JsonView(Views.Internal.class)
+    public boolean isBlocked() {
+        return Boolean.TRUE.equals(isBlocked);
     }
 
     @Transient
