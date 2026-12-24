@@ -7,7 +7,7 @@ import {
   updateActionSpecSchema,
 } from "./actionPatch.js";
 import { markMcpAuthoredBody } from "./query.js";
-import { mcpAuthoredRestConfig } from "./restApi.js";
+import { mcpAuthoredRestConfig, mcpRestRequest } from "./restApi.js";
 
 const revision = "a".repeat(64);
 const reference = {
@@ -102,6 +102,28 @@ describe("action lifecycle builders", () => {
     expect(dto.action).not.toHaveProperty("applicationId");
   });
 
+  it("adds the Content-Type header when update_action gives a REST API a JSON body", () => {
+    const dto = buildUpdateActionDto(
+      parseUpdate({
+        ...reference,
+        kind: "REST",
+        rest: {
+          ...rest,
+          method: "POST",
+          body: { type: "json", values: { name: { literal: "Ada" } } },
+        },
+      }),
+    );
+
+    expect(dto.action).toMatchObject({
+      actionConfiguration: {
+        headers: expect.arrayContaining([
+          { key: "Content-Type", value: "application/json" },
+        ]),
+      },
+    });
+  });
+
   // update_action rebuilds the whole REST config, so it writes a fresh marker that get_action accepts.
   it("marks a REST update as MCP-authored", () => {
     const dto = buildUpdateActionDto(
@@ -113,6 +135,18 @@ describe("action lifecycle builders", () => {
         (dto.action as { actionConfiguration: unknown }).actionConfiguration,
       ),
     ).toMatchObject({ httpMethod: "GET", path: "/v1/users" });
+  });
+
+  it("stores the request of a REST update, so get_action can return it", () => {
+    const dto = buildUpdateActionDto(
+      parseUpdate({ ...reference, kind: "REST", rest }),
+    );
+
+    expect(
+      mcpRestRequest(
+        (dto.action as { actionConfiguration: unknown }).actionConfiguration,
+      ),
+    ).toMatchObject({ method: "GET", path: "/v1/users" });
   });
 
   it("stores an Oracle SQL update in formData", () => {
