@@ -58,6 +58,158 @@ describe("MongoRedisGovernanceStore confirmation reads", () => {
   });
 });
 
+describe("MongoRedisGovernanceStore list of pending confirmations", () => {
+  const mongo = {
+    db: () => ({ collection: () => ({}) }),
+  } as unknown as MongoClient;
+  const confirmation = (
+    id: string,
+    actorId: string,
+    minutes: number,
+  ): PreparedConfirmation => ({
+    id,
+    actorId,
+    organizationId: "org1",
+    entityKey: "page:app1:p1",
+    operation: "delete_page",
+    revision: "rev-1",
+    digest: "digest-1",
+    expiresAt: new Date(Date.UTC(2026, 8, 24, 12, minutes)),
+  });
+
+  // A Redis fake that runs the index scripts by what they call: sadd with a cap, smembers, srem.
+  function fakeRedis(options: {
+    failIndexAdd?: boolean;
+    failRemove?: boolean;
+  }) {
+    const values = new Map<string, string>();
+    const sets = new Map<string, Set<string>>();
+    const redis = {
+      values,
+      sets,
+      connect: async () => undefined,
+      close: async () => undefined,
+      set: async (key: string, value: string) => {
+        values.set(key, value);
+
+        return "OK";
+      },
+      get: async (key: string) => values.get(key) ?? null,
+      eval: async (
+        script: string,
+        input: { keys: string[]; arguments: string[] },
+      ) => {
+        const [key] = input.keys;
+        const set = sets.get(key) ?? new Set<string>();
+
+        if (script.includes("sadd")) {
+          if (options.failIndexAdd) throw new Error("redis is down");
+
+          if (set.size >= Number(input.arguments[2])) set.clear();
+
+          set.add(input.arguments[0]);
+          sets.set(key, set);
+
+          return 1;
+        }
+
+        if (script.includes("smembers")) return [...set];
+
+        if (script.includes("srem")) {
+          if (options.failRemove) throw new Error("redis is down");
+
+          return set.delete(input.arguments[0]) ? 1 : 0;
+        }
+
+        throw new Error(`unexpected script: ${script}`);
+      },
+    };
+
+    return {
+      redis,
+      store: new MongoRedisGovernanceStore(mongo, redis as never),
+    };
+  }
+
+  it("lists what one actor prepared, soonest to expire first, under a hashed key", async () => {
+    const { redis, store } = fakeRedis({});
+
+    await store.createConfirmation(confirmation("late", "user-1", 9), 60_000);
+    await store.createConfirmation(confirmation("soon", "user-1", 3), 60_000);
+    await store.createConfirmation(confirmation("other", "user-2", 1), 60_000);
+
+    expect(
+      (await store.listConfirmations("user-1", 50)).map((entry) => entry.id),
+    ).toEqual(["soon", "late"]);
+    expect([...redis.sets.keys()].join(" ")).not.toContain("user-1");
+    expect(redis.sets.size).toBe(2);
+  });
+
+  it("saves the confirmation when the index cannot be written", async () => {
+    const { store } = fakeRedis({ failIndexAdd: true });
+
+    await store.createConfirmation(confirmation("c1", "user-1", 5), 60_000);
+
+    expect((await store.peekConfirmation("c1"))?.id).toBe("c1");
+    expect(await store.listConfirmations("user-1", 50)).toEqual([]);
+  });
+
+  it("drops an id whose confirmation is gone, and answers when the removal fails", async () => {
+    const { redis, store } = fakeRedis({});
+
+    await store.createConfirmation(confirmation("gone", "user-1", 5), 60_000);
+    await store.createConfirmation(confirmation("kept", "user-1", 6), 60_000);
+    redis.values.delete("appsmith:mcp:confirm:gone");
+
+    expect(
+      (await store.listConfirmations("user-1", 50)).map((entry) => entry.id),
+    ).toEqual(["kept"]);
+    expect([...redis.sets.values()][0]).toEqual(new Set(["kept"]));
+
+    const failing = fakeRedis({ failRemove: true });
+
+    await failing.store.createConfirmation(
+      confirmation("gone", "user-1", 5),
+      60_000,
+    );
+    failing.redis.values.delete("appsmith:mcp:confirm:gone");
+
+    expect(await failing.store.listConfirmations("user-1", 50)).toEqual([]);
+  });
+
+  it("does not list a record another actor wrote into the index", async () => {
+    const { redis, store } = fakeRedis({});
+
+    await store.createConfirmation(confirmation("mine", "user-1", 5), 60_000);
+    await store.createConfirmation(confirmation("theirs", "user-2", 5), 60_000);
+
+    // Put the other actor's id into this actor's index.
+    for (const set of redis.sets.values()) set.add("theirs");
+
+    expect(
+      (await store.listConfirmations("user-1", 50)).map((entry) => entry.id),
+    ).toEqual(["mine"]);
+  });
+
+  it("keeps the index at 500 ids, and takes one id out on request", async () => {
+    const { redis, store } = fakeRedis({});
+
+    for (let i = 0; i < 501; i += 1) {
+      await store.createConfirmation(
+        confirmation(`c${i}`, "user-1", 5),
+        60_000,
+      );
+    }
+
+    expect([...redis.sets.values()][0].size).toBe(1);
+
+    await store.unlistConfirmation("user-1", "c500");
+
+    expect(await store.listConfirmations("user-1", 50)).toEqual([]);
+    expect((await store.peekConfirmation("c500"))?.id).toBe("c500");
+  });
+});
+
 describe("MongoRedisGovernanceStore JS definitions", () => {
   // Records the calls each collection receives; mcp_changes and mcp_js_definitions are told apart by name.
   function storeWithCollections() {

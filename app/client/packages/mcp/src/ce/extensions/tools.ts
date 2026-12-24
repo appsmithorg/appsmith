@@ -5,6 +5,7 @@ import type {
 import type { z, ZodRawShape } from "zod";
 import type { AppsmithApi, ServerContext, ToolResult } from "../../app.js";
 import type { CapabilityGates } from "../../builder/capabilities.js";
+import type { Issue } from "../../builder/lint.js";
 
 // Edition extension point for registering MCP tools (EE: workflows). The data describing those tools — catalog
 // entries, annotations, gate requirements, guides — lives in ce/extensions/catalog.ts; this module is the runtime half.
@@ -159,3 +160,10 @@ export const registerExtensionTools: (host: ExtensionToolHost) => void = () =>
 export const resolveExtensionGates: (
   api: AppsmithApi,
 ) => Promise<Readonly<Record<string, boolean>>> = async () => ({});
+
+// The lint findings for a page whose widgets the core lint does not know. Returns undefined when the core lint
+// applies, which is always the case in CE. An edition returns its own findings for its own pages, and the core
+// lint is then skipped for that page.
+export const extensionPageLint: (
+  dsl: Record<string, unknown>,
+) => Issue[] | undefined = () => undefined;
