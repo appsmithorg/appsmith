@@ -102,6 +102,16 @@ public class AuthenticationFailureRetryHandlerCEImpl implements AuthenticationFa
                                 .getError()
                                 .getErrorCode())) {
             url = SIGNUP_ERROR_URL + URLEncoder.encode(exception.getMessage(), StandardCharsets.UTF_8);
+        } else if (exception instanceof OAuth2AuthenticationException
+                && AppsmithError.SSO_ACCOUNT_LINK_REFUSED
+                        .getAppErrorCode()
+                        .equals(((OAuth2AuthenticationException) exception)
+                                .getError()
+                                .getErrorCode())) {
+            // The login page shows why the SSO sign-in did not reach the account that has its email.
+            url = originHeader
+                    + LOGIN_ERROR_MESSAGE_URL
+                    + URLEncoder.encode(AppsmithError.SSO_ACCOUNT_LINK_REFUSED.getMessage(), StandardCharsets.UTF_8);
         } else {
             if (exception instanceof InternalAuthenticationServiceException) {
                 url = originHeader

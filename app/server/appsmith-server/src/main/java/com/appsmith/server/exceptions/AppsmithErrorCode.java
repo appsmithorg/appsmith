@@ -112,6 +112,7 @@ public enum AppsmithErrorCode {
     ARTIFACT_IMPORT_DUPLICATE_KEY_WRITE_ERROR(
             "AE-JSN-5001", "Artifact import failed due to a duplicate key conflict during write operation"),
     INVALID_LOGIN_METHOD("AE-LGN-4000", "Invalid login method"),
+    SSO_ACCOUNT_LINK_REFUSED("AE-LGN-4001", "SSO sign-in not linked to an existing account"),
     PLUGIN_NOT_INSTALLED("AE-PLG-4001", "Plugin not installed"),
     PLUGIN_ID_NOT_GIVEN("AE-PLG-4002", "Plugin id not given"),
     PLUGIN_RUN_FAILED("AE-PLG-5003", "Plugin run failed"),
