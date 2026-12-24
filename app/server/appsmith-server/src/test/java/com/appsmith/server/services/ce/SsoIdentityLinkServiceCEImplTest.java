@@ -167,6 +167,8 @@ class SsoIdentityLinkServiceCEImplTest {
         user.setIsEnabled(true);
         user.setPassword("hash");
         when(userRepository.findByEmailAndOrganizationId(EMAIL, ORG_ID)).thenReturn(Mono.just(user));
+        // The account is read again when it is linked.
+        lenient().when(userRepository.findById(user.getId())).thenReturn(Mono.just(user));
         return user;
     }
 

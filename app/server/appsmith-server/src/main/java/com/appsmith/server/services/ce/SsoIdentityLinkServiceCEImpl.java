@@ -15,14 +15,19 @@ import com.appsmith.server.helpers.ce.bridge.Bridge;
 import com.appsmith.server.helpers.ce.bridge.BridgeUpdate;
 import com.appsmith.server.repositories.UserRepository;
 import com.appsmith.server.services.AnalyticsService;
+import com.mongodb.MongoException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.transaction.reactive.TransactionalOperator;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
+import reactor.util.retry.Retry;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
@@ -41,6 +46,10 @@ import java.util.function.Supplier;
  *       ({@link #trustFor}); otherwise it is refused with {@link AppsmithError#SSO_ACCOUNT_LINK_REFUSED} and nothing
  *       is written to the account.
  * </ol>
+ *
+ * <p>What a sign-in writes to its account and its link are one database transaction ({@link #inTransaction}): a
+ * new account, or the removal of an unproven password, is kept only together with the link. A sign-in that is
+ * refused or fails therefore leaves the account and the links as they were.
  */
 @Slf4j
 public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
@@ -57,6 +66,14 @@ public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
     protected final CommonConfig commonConfig;
     protected final AnalyticsService analyticsService;
 
+    /** How often a sign-in is decided again after another sign-in wrote the same account or link first. */
+    private static final int CONCURRENT_WRITE_RETRIES = 4;
+
+    private static final Duration CONCURRENT_WRITE_BACKOFF = Duration.ofMillis(100);
+
+    /** Null only where the class is built without Spring; an account and its link are then separate writes. */
+    private TransactionalOperator transactionalOperator;
+
     public SsoIdentityLinkServiceCEImpl(
             ReactiveMongoTemplate mongoTemplate,
             UserRepository userRepository,
@@ -72,6 +89,11 @@ public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
         this.analyticsService = analyticsService;
     }
 
+    @Autowired
+    public void setTransactionalOperator(TransactionalOperator transactionalOperator) {
+        this.transactionalOperator = transactionalOperator;
+    }
+
     @Override
     public Mono<User> findOrCreateUser(
             SsoSignIn signIn, Function<User, Mono<User>> admit, Supplier<Mono<User>> create) {
@@ -81,10 +103,44 @@ public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
             return Mono.error(new AppsmithException(AppsmithError.SSO_ACCOUNT_LINK_REFUSED));
         }
         // The setup is read once, so the link lookup and the link write name the same one.
-        return setupOf(signIn).map(signIn::withSetup).flatMap(scoped -> findLinkedAccount(scoped)
+        return setupOf(signIn).map(signIn::withSetup).flatMap(scoped -> Mono.defer(() -> decide(scoped, admit, create))
+                // Another sign-in wrote the same account or link first, and this one's writes were rolled back. It is
+                // decided again from the start, so it finds the link or the account the other one wrote.
+                .retryWhen(Retry.backoff(CONCURRENT_WRITE_RETRIES, CONCURRENT_WRITE_BACKOFF)
+                        .filter(SsoIdentityLinkServiceCEImpl::wroteAtTheSameTime)
+                        .onRetryExhaustedThrow((retries, last) -> last.failure()))
+                .onErrorMap(DuplicateKeyException.class, taken -> {
+                    log.warn(
+                            "SSO sign-in through {} refused: another sign-in wrote its account or link first",
+                            scoped.provider());
+                    return new AppsmithException(AppsmithError.SSO_ACCOUNT_LINK_REFUSED);
+                }));
+    }
+
+    private Mono<User> decide(SsoSignIn signIn, Function<User, Mono<User>> admit, Supplier<Mono<User>> create) {
+        return findLinkedAccount(signIn)
                 .map(Optional::of)
                 .switchIfEmpty(Mono.just(Optional.empty()))
-                .flatMap(linked -> linked.isPresent() ? admit.apply(linked.get()) : unlinked(scoped, admit, create)));
+                .flatMap(linked -> linked.isPresent() ? admit.apply(linked.get()) : unlinked(signIn, admit, create));
+    }
+
+    /** A duplicate key, or a write conflict between two transactions, which MongoDB labels as transient. */
+    private static boolean wroteAtTheSameTime(Throwable error) {
+        if (error instanceof DuplicateKeyException) {
+            return true;
+        }
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof MongoException mongoError
+                    && mongoError.hasErrorLabel(MongoException.TRANSIENT_TRANSACTION_ERROR_LABEL)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Runs the writes in one database transaction: all of them are kept, or none. */
+    private <T> Mono<T> inTransaction(Mono<T> writes) {
+        return transactionalOperator == null ? writes : writes.as(transactionalOperator::transactional);
     }
 
     @Override
@@ -105,14 +161,58 @@ public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
 
     @Override
     public Mono<User> link(SsoSignIn signIn, User account, LinkedVia linkedVia, boolean existingAccount) {
+        return inTransaction(Mono.defer(() -> writeAccountAndLink(signIn, account, linkedVia, existingAccount)))
+                // Recorded after the commit, and only by the sign-in that wrote the link.
+                .flatMap(linked ->
+                        existingAccount ? recordLinkToExistingAccount(linked, signIn, linkedVia) : Mono.just(linked))
+                // A duplicate key ends the transaction, so the link that was there first is read after the rollback.
+                .onErrorResume(DuplicateKeyException.class, taken -> linkedMeanwhile(signIn, account));
+    }
+
+    /**
+     * What linking writes. For an account that existed before the sign-in, the unproven password is removed first: a
+     * link kept without that removal would send every later sign-in down the linked path, which never removes it.
+     * The caller runs both in one transaction, so a link that is not written keeps the password too. The account is
+     * read again inside it, so the removal and the blocked check go by what the account holds now.
+     */
+    private Mono<User> writeAccountAndLink(
+            SsoSignIn signIn, User account, LinkedVia linkedVia, boolean existingAccount) {
         if (!existingAccount) {
             return writeLinkIfNamed(signIn, account, linkedVia).thenReturn(account);
         }
-        // The unproven password goes before the link is written: a link that outlives a failed removal would send every
-        // later sign-in down the linked path, which never removes it.
-        return removeUnprovenPassword(account, signIn, linkedVia)
-                .flatMap(cleared -> writeLinkIfNamed(signIn, cleared, linkedVia)
-                        .then(Mono.defer(() -> recordLinkToExistingAccount(cleared, signIn, linkedVia))));
+        return currentUnlessBlocked(account, signIn)
+                .flatMap(current -> removeUnprovenPassword(current, signIn, linkedVia))
+                .flatMap(cleared -> writeLinkIfNamed(signIn, cleared, linkedVia).thenReturn(cleared));
+    }
+
+    /** The account as it is stored now. Refused when it is blocked, or no longer there. */
+    private Mono<User> currentUnlessBlocked(User account, SsoSignIn signIn) {
+        return userRepository
+                .findById(account.getId())
+                .switchIfEmpty(Mono.error(new AppsmithException(AppsmithError.SSO_ACCOUNT_LINK_REFUSED)))
+                .flatMap(current -> {
+                    if (current.isBlocked()) {
+                        log.warn(
+                                "SSO sign-in through {} refused: user {} is blocked",
+                                signIn.provider(),
+                                current.getId());
+                        return Mono.error(new AppsmithException(AppsmithError.UNAUTHORIZED_ACCESS));
+                    }
+                    return Mono.just(current);
+                });
+    }
+
+    /**
+     * After a link write met a duplicate key and was rolled back. A concurrent sign-in of the same provider user wrote
+     * the link first: that one stands when it names the same account, and this sign-in is refused when it names
+     * another. It is refused too when the account already has the one link of this kind it may have.
+     */
+    private Mono<User> linkedMeanwhile(SsoSignIn signIn, User account) {
+        return linkIdOf(signIn)
+                .flatMap(linkId -> mongoTemplate.findById(linkId, SsoIdentityLink.class))
+                .filter(existing -> account.getId().equals(existing.getUserId()))
+                .switchIfEmpty(Mono.error(new AppsmithException(AppsmithError.SSO_ACCOUNT_LINK_REFUSED)))
+                .flatMap(existing -> currentUnlessBlocked(account, signIn));
     }
 
     /** Writes the link when the sign-in names its provider user; one that names none links nothing. */
@@ -194,7 +294,10 @@ public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
                     signIn.provider());
             return Mono.error(new AppsmithException(AppsmithError.SSO_ACCOUNT_LINK_REFUSED));
         }
-        return create.get().flatMap(created -> link(signIn, created, LinkedVia.NEW_ACCOUNT, false));
+        // The account and its link are both written, or neither is. An account kept without its link might not be
+        // reachable by the next sign-in of the same provider user.
+        return inTransaction(Mono.defer(() ->
+                create.get().flatMap(created -> writeAccountAndLink(signIn, created, LinkedVia.NEW_ACCOUNT, false))));
     }
 
     /**
@@ -259,10 +362,7 @@ public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
                 && commonConfig.getAdminEmails().stream().anyMatch(admin -> admin.equalsIgnoreCase(email.trim()));
     }
 
-    /**
-     * Writes the link. A concurrent sign-in of the same provider user may have written it first: that one stands when
-     * it names the same account, and this sign-in is refused when it names another.
-     */
+    /** Writes the link. A duplicate key is left to the caller, which handles it after its transaction ended. */
     private Mono<Void> writeLink(
             String organizationId, String setup, SsoSignIn signIn, User user, LinkedVia linkedVia) {
         String linkId =
@@ -277,11 +377,7 @@ public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
         link.setUserId(user.getId());
         link.setLinkedVia(linkedVia);
         link.setCreatedAt(Instant.now());
-        return mongoTemplate.insert(link).then().onErrorResume(DuplicateKeyException.class, duplicate -> mongoTemplate
-                .findById(linkId, SsoIdentityLink.class)
-                .filter(existing -> user.getId().equals(existing.getUserId()))
-                .switchIfEmpty(Mono.error(new AppsmithException(AppsmithError.SSO_ACCOUNT_LINK_REFUSED)))
-                .then());
+        return mongoTemplate.insert(link).then();
     }
 
     /** Links that only record a provider user who signed in to the account before identity links existed. */
