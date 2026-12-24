@@ -48,7 +48,7 @@ import java.util.function.Supplier;
  * </ol>
  *
  * <p>What a sign-in writes to its account and its link are one database transaction ({@link #inTransaction}): a
- * new account, or the removal of an unproven password, is kept only together with the link. A sign-in that is
+ * new account, or the write to an existing one ({@link #writeAccount}), is kept only together with the link. A sign-in that is
  * refused or fails therefore leaves the account and the links as they were.
  */
 @Slf4j
@@ -161,7 +161,16 @@ public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
 
     @Override
     public Mono<User> link(SsoSignIn signIn, User account, LinkedVia linkedVia, boolean existingAccount) {
-        return inTransaction(Mono.defer(() -> writeAccountAndLink(signIn, account, linkedVia, existingAccount)))
+        return link(signIn, account, linkedVia, existingAccount, false);
+    }
+
+    /**
+     * @param enable whether an account that is not enabled yet, such as an invited one, is enabled with the link. Only
+     *     a sign-in that this service decides ({@link #findOrCreateUser}) asks for it.
+     */
+    private Mono<User> link(
+            SsoSignIn signIn, User account, LinkedVia linkedVia, boolean existingAccount, boolean enable) {
+        return inTransaction(Mono.defer(() -> writeAccountAndLink(signIn, account, linkedVia, existingAccount, enable)))
                 // Recorded after the commit, and only by the sign-in that wrote the link.
                 .flatMap(linked ->
                         existingAccount ? recordLinkToExistingAccount(linked, signIn, linkedVia) : Mono.just(linked))
@@ -170,36 +179,36 @@ public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
     }
 
     /**
-     * What linking writes. For an account that existed before the sign-in, the unproven password is removed first: a
-     * link kept without that removal would send every later sign-in down the linked path, which never removes it.
-     * The caller runs both in one transaction, so a link that is not written keeps the password too. The account is
-     * read again inside it, so the removal and the blocked check go by what the account holds now.
+     * What linking writes: for an account that existed before the sign-in, one write to the account
+     * ({@link #writeAccount}), then the link. The caller runs both in one transaction, so a link that is not written
+     * leaves the account as it was. The account is read again inside it, so the write goes by what the account holds
+     * now.
      */
     private Mono<User> writeAccountAndLink(
-            SsoSignIn signIn, User account, LinkedVia linkedVia, boolean existingAccount) {
+            SsoSignIn signIn, User account, LinkedVia linkedVia, boolean existingAccount, boolean enable) {
         if (!existingAccount) {
             return writeLinkIfNamed(signIn, account, linkedVia).thenReturn(account);
         }
-        return currentUnlessBlocked(account, signIn)
-                .flatMap(current -> removeUnprovenPassword(current, signIn, linkedVia))
-                .flatMap(cleared -> writeLinkIfNamed(signIn, cleared, linkedVia).thenReturn(cleared));
+        return stored(account)
+                .flatMap(current -> writeAccount(current, signIn, linkedVia, enable))
+                .flatMap(written -> writeLinkIfNamed(signIn, written, linkedVia).thenReturn(written));
+    }
+
+    /** The account as it is stored now. Refused when it is no longer there. */
+    private Mono<User> stored(User account) {
+        return userRepository
+                .findById(account.getId())
+                .switchIfEmpty(Mono.error(new AppsmithException(AppsmithError.SSO_ACCOUNT_LINK_REFUSED)));
     }
 
     /** The account as it is stored now. Refused when it is blocked, or no longer there. */
     private Mono<User> currentUnlessBlocked(User account, SsoSignIn signIn) {
-        return userRepository
-                .findById(account.getId())
-                .switchIfEmpty(Mono.error(new AppsmithException(AppsmithError.SSO_ACCOUNT_LINK_REFUSED)))
-                .flatMap(current -> {
-                    if (current.isBlocked()) {
-                        log.warn(
-                                "SSO sign-in through {} refused: user {} is blocked",
-                                signIn.provider(),
-                                current.getId());
-                        return Mono.error(new AppsmithException(AppsmithError.UNAUTHORIZED_ACCESS));
-                    }
-                    return Mono.just(current);
-                });
+        return stored(account).flatMap(current -> current.isBlocked() ? blocked(current, signIn) : Mono.just(current));
+    }
+
+    private static Mono<User> blocked(User account, SsoSignIn signIn) {
+        log.warn("SSO sign-in through {} refused: user {} is blocked", signIn.provider(), account.getId());
+        return Mono.error(new AppsmithException(AppsmithError.UNAUTHORIZED_ACCESS));
     }
 
     /**
@@ -280,8 +289,8 @@ public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
                             signIn.provider());
                     return Mono.error(new AppsmithException(AppsmithError.SSO_ACCOUNT_LINK_REFUSED));
                 }))
-                .flatMap(
-                        linkedVia -> admit.apply(account).flatMap(admitted -> link(signIn, admitted, linkedVia, true)));
+                .flatMap(linkedVia ->
+                        admit.apply(account).flatMap(admitted -> link(signIn, admitted, linkedVia, true, true)));
     }
 
     private Mono<User> newAccount(SsoSignIn signIn, Supplier<Mono<User>> create) {
@@ -296,8 +305,8 @@ public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
         }
         // The account and its link are both written, or neither is. An account kept without its link might not be
         // reachable by the next sign-in of the same provider user.
-        return inTransaction(Mono.defer(() ->
-                create.get().flatMap(created -> writeAccountAndLink(signIn, created, LinkedVia.NEW_ACCOUNT, false))));
+        return inTransaction(Mono.defer(() -> create.get()
+                .flatMap(created -> writeAccountAndLink(signIn, created, LinkedVia.NEW_ACCOUNT, false, false))));
     }
 
     /**
@@ -384,33 +393,49 @@ public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
     private static final Set<LinkedVia> SIGNED_IN_BEFORE = Set.of(LinkedVia.PRIOR_SIGN_IN);
 
     /**
-     * Before a sign-in is linked to an account that existed before it. A password the account holder never proved the
-     * email of (the account's email is not verified) is removed, so whoever created the account with that email
-     * cannot sign in to it any more; the account then signs in through the provider. A verified account keeps its
-     * password and its login source, and so does an account the same provider user signed in to before, whose password
-     * was set since.
+     * The one write to an account that existed before the sign-in, made before its link is written. It applies only
+     * while the account is not blocked: a blocked account is refused, and is not enabled, changed or linked. It is
+     * made for every such link, also when it changes nothing but the time of the last change, so a block or a password
+     * that another request writes during the sign-in meets this write, and the sign-in is decided again.
+     *
+     * <ul>
+     *   <li>A password the account holder never proved the email of (the account's email is not verified) is removed,
+     *       so whoever created the account with that email cannot sign in to it any more; the account then signs in
+     *       through the provider. A link kept without that removal would send every later sign-in down the linked
+     *       path, which never removes it. A verified account keeps its password and its login source, and so does an
+     *       account the same provider user signed in to before, whose password was set since.
+     *   <li>With {@code enable}, an account that is not enabled yet is enabled.
+     * </ul>
      */
-    protected Mono<User> removeUnprovenPassword(User user, SsoSignIn signIn, LinkedVia linkedVia) {
-        if (user.getPassword() == null
-                || Boolean.TRUE.equals(user.getEmailVerified())
-                || SIGNED_IN_BEFORE.contains(linkedVia)) {
-            return Mono.just(user);
-        }
+    protected Mono<User> writeAccount(User user, SsoSignIn signIn, LinkedVia linkedVia, boolean enable) {
+        boolean removePassword = user.getPassword() != null
+                && !Boolean.TRUE.equals(user.getEmailVerified())
+                && !SIGNED_IN_BEFORE.contains(linkedVia);
+        boolean enableNow = enable && !Boolean.TRUE.equals(user.getIsEnabled());
         LoginSource source = signIn.loginSource();
-        BridgeUpdate update = Bridge.update().set(User.Fields.password, null);
-        if (source != null) {
-            update.set(User.Fields.source, source);
+        // The repository adds the time of the change to every update, so this write is never empty.
+        BridgeUpdate update = Bridge.update();
+        if (removePassword) {
+            update.set(User.Fields.password, null);
+            if (source != null) {
+                update.set(User.Fields.source, source);
+            }
         }
-        // One write that applies only while the account is not blocked, so a block set after the account was read
-        // stays, and a blocked account is not linked.
+        if (enableNow) {
+            update.set(User.Fields.isEnabled, true);
+        }
         return userRepository.updateUnlessBlocked(user.getId(), update).flatMap(updated -> {
             if (!Boolean.TRUE.equals(updated)) {
-                log.warn("SSO sign-in through {} refused: user {} is blocked", signIn.provider(), user.getId());
-                return Mono.error(new AppsmithException(AppsmithError.UNAUTHORIZED_ACCESS));
+                return blocked(user, signIn);
             }
-            user.setPassword(null);
-            if (source != null) {
-                user.setSource(source);
+            if (removePassword) {
+                user.setPassword(null);
+                if (source != null) {
+                    user.setSource(source);
+                }
+            }
+            if (enableNow) {
+                user.setIsEnabled(true);
             }
             return Mono.just(user);
         });

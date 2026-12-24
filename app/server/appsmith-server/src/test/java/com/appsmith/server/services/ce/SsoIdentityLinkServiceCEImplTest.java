@@ -158,6 +158,50 @@ class SsoIdentityLinkServiceCEImplTest {
         verify(mongoTemplate).insert(any(SsoIdentityLink.class));
     }
 
+    @Test
+    void should_enableAndRemoveThePasswordInOneWrite_when_theAccountIsNotEnabled() {
+        // Given
+        User existing = formAccount();
+        existing.setIsEnabled(false);
+        when(userRepository.updateUnlessBlocked(eq(existing.getId()), any(BridgeUpdate.class)))
+                .thenReturn(Mono.just(true));
+
+        // When
+        Mono<User> result = signIn(verifiedGoogleSignIn());
+
+        // Then
+        StepVerifier.create(result).expectNext(existing).verifyComplete();
+        assertThat(existing.getIsEnabled()).isTrue();
+        ArgumentCaptor<BridgeUpdate> update = ArgumentCaptor.forClass(BridgeUpdate.class);
+        verify(userRepository).updateUnlessBlocked(eq(existing.getId()), update.capture());
+        Document set = (Document) update.getValue().getUpdateObject().get("$set");
+        assertThat(set)
+                .containsEntry(User.Fields.password, null)
+                .containsEntry(User.Fields.source, LoginSource.GOOGLE)
+                .containsEntry(User.Fields.isEnabled, true);
+        verify(userRepository, never()).save(any(User.class));
+    }
+
+    @Test
+    void should_writeToTheAccountAndKeepItsPassword_when_theAccountNeedsNoChange() {
+        // Given: an enabled account with a verified email, which keeps its password
+        User existing = formAccount();
+        existing.setEmailVerified(true);
+        when(userRepository.updateUnlessBlocked(eq(existing.getId()), any(BridgeUpdate.class)))
+                .thenReturn(Mono.just(true));
+
+        // When
+        Mono<User> result = signIn(verifiedGoogleSignIn());
+
+        // Then: the write is made, and sets nothing of its own
+        StepVerifier.create(result).expectNext(existing).verifyComplete();
+        assertThat(existing.getPassword()).isEqualTo("hash");
+        ArgumentCaptor<BridgeUpdate> update = ArgumentCaptor.forClass(BridgeUpdate.class);
+        verify(userRepository).updateUnlessBlocked(eq(existing.getId()), update.capture());
+        assertThat(update.getValue().getUpdateObject().get("$set")).isNull();
+        verify(mongoTemplate).insert(any(SsoIdentityLink.class));
+    }
+
     /** A form account with a password and an email that was never verified, found by its email. */
     private User formAccount() {
         User user = new User();

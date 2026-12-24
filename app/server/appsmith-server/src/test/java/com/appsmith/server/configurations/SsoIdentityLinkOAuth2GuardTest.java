@@ -37,6 +37,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.web.reactive.context.ReactiveWebApplicationContext;
@@ -74,6 +76,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -474,6 +477,88 @@ class SsoIdentityLinkOAuth2GuardTest {
     }
 
     @Test
+    void should_enableTheAccountRemoveItsPasswordAndLink_when_aVerifiedEmailReachesAnAccountThatIsNotEnabled() {
+        // Given: an account that is not enabled yet and has an unproven password
+        User account = formAccount(uniqueEmail("not-enabled"), false, false);
+
+        // When
+        SignIn signIn = signIn(GOOGLE, googleClaims("not-enabled-" + UUID.randomUUID(), account.getEmail(), true));
+
+        // Then
+        assertThat(signedInEmail(signIn)).isEqualToIgnoringCase(account.getEmail());
+        StepVerifier.create(userRepository.findById(account.getId()))
+                .assertNext(after -> {
+                    assertThat(after.getIsEnabled()).isTrue();
+                    assertThat(after.getPassword()).isNull();
+                    assertThat(after.getSource()).isEqualTo(LoginSource.GOOGLE);
+                    assertThat(after.getUpdatedAt()).isAfter(account.getUpdatedAt());
+                })
+                .verifyComplete();
+        assertLinks(account, 1);
+    }
+
+    @Test
+    void should_leaveTheAccountNotEnabled_when_itsLinkIsNotWritten() {
+        // Given: an account that is not enabled yet, and a database that refuses the link of this provider user
+        User account = formAccount(uniqueEmail("stays-not-enabled"), false, false);
+        String subject = "stays-not-enabled-" + UUID.randomUUID();
+        refuseLinksOf(subject);
+
+        // When
+        WebTestClient.ResponseSpec response = callback(GOOGLE, googleClaims(subject, account.getEmail(), true))
+                .response();
+
+        // Then
+        response.expectStatus().is5xxServerError();
+        StepVerifier.create(userRepository.findById(account.getId()))
+                .assertNext(after -> assertThat(after.getIsEnabled()).isFalse())
+                .verifyComplete();
+        assertPasswordAndSourceKept(account);
+        assertLinks(account, 0);
+    }
+
+    /**
+     * The account is blocked after the admit check, the last check before it is linked. The first account needs no
+     * change to be linked, the second would be enabled and lose its unproven password.
+     */
+    @ParameterizedTest
+    @CsvSource({"true, true", "false, false"})
+    void should_refuseAndChangeNothing_when_theAccountIsBlockedAfterTheAdmitCheck(
+            boolean emailVerified, boolean enabled) {
+        // Given
+        User account = formAccount(uniqueEmail("blocked-at-link"), emailVerified, enabled);
+        SsoSignIn signIn =
+                new SsoSignIn(GOOGLE, GOOGLE_ISSUER, "blocked-at-link-" + UUID.randomUUID(), account.getEmail(), true);
+        Function<User, Mono<User>> admitThenBlock = admitted -> mongoTemplate
+                .updateFirst(
+                        Query.query(Criteria.where("id").is(admitted.getId())),
+                        Update.update(User.Fields.isBlocked, true),
+                        User.class)
+                .thenReturn(admitted);
+
+        // When
+        Mono<User> signedIn = ssoIdentityLinkService.findOrCreateUser(
+                signIn, admitThenBlock, () -> Mono.error(new IllegalStateException("no create")));
+
+        // Then
+        StepVerifier.create(signedIn)
+                .expectErrorSatisfies(
+                        error -> assertThat(error).isInstanceOfSatisfying(AppsmithException.class, refused -> {
+                            assertThat(refused.getError()).isEqualTo(AppsmithError.UNAUTHORIZED_ACCESS);
+                            assertThat(refused.getMessage()).isEqualTo(AppsmithError.UNAUTHORIZED_ACCESS.getMessage());
+                        }))
+                .verify();
+        StepVerifier.create(userRepository.findById(account.getId()))
+                .assertNext(after -> {
+                    assertThat(after.isBlocked()).isTrue();
+                    assertThat(after.getIsEnabled()).isEqualTo(enabled);
+                })
+                .verifyComplete();
+        assertPasswordAndSourceKept(account);
+        assertLinks(account, 0);
+    }
+
+    @Test
     void should_endWithOneAccountAndOneLink_when_twoFirstSignInsOfOneProviderUserOverlap() {
         // Given: two sign-ins of a provider user that no account exists for. Both wait where the account is created,
         // inside their transactions, until the other one is there too.
@@ -797,13 +882,18 @@ class SsoIdentityLinkOAuth2GuardTest {
     }
 
     private User formAccount(String email, boolean emailVerified) {
+        return formAccount(email, emailVerified, true);
+    }
+
+    /** A form account; one that is not enabled is as an invited account is before its first sign-in. */
+    private User formAccount(String email, boolean emailVerified, boolean enabled) {
         User user = new User();
         user.setEmail(email);
         user.setName(email);
         user.setPassword(passwordEncoder.encode(PASSWORD));
         user.setSource(LoginSource.FORM);
         user.setState(UserState.ACTIVATED);
-        user.setIsEnabled(true);
+        user.setIsEnabled(enabled);
         user.setEmailVerified(emailVerified);
         user.setOrganizationId(organizationId);
         return userRepository.save(user).block();
