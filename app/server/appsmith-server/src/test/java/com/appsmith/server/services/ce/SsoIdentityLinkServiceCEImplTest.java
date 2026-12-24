@@ -18,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
@@ -65,12 +66,11 @@ class SsoIdentityLinkServiceCEImplTest {
     @Mock
     private AnalyticsService analyticsService;
 
+    @InjectMocks
     private SsoIdentityLinkServiceCEImpl service;
 
     @BeforeEach
     void setUp() {
-        service = new SsoIdentityLinkServiceCEImpl(
-                mongoTemplate, userRepository, userOrganizationHelper, userUtils, commonConfig, analyticsService);
         lenient().when(userOrganizationHelper.getCurrentUserOrganizationId()).thenReturn(Mono.just(ORG_ID));
         lenient().when(commonConfig.getAdminEmails()).thenReturn(Set.of("admin@example.test"));
         lenient().when(userUtils.isSuperUser(any())).thenReturn(Mono.just(false));
