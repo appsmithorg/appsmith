@@ -1,6 +1,7 @@
-import type { Page } from "@playwright/test";
+import type { APIRequestContext, Page } from "@playwright/test";
 import { test, expect } from "../../../fixtures";
-import { getFirstPageId } from "../../../helpers/api";
+import type { AppInfo, WorkspaceInfo } from "../../../helpers/api";
+import { createJSObject, getFirstPage } from "../../../helpers/api";
 import { JSEditorPage } from "../../../page-objects/js-editor.page";
 
 const UNFORMATTED_CODE = `export default {
@@ -46,29 +47,32 @@ return 1
 const FORMAT_FAILED_MESSAGE =
   "Could not format the code. There is a syntax error near line 4.";
 
+interface Setup {
+  api: APIRequestContext;
+  app: AppInfo;
+  page: Page;
+  workspace: WorkspaceInfo;
+}
+
 /**
- * Creates a JS object in the app and replaces its code.
- * Returns when the server has saved the code.
+ * Creates a JS object with this code through the API and opens it in the
+ * editor. Returns when the editor shows the code.
  */
-async function createJSObject(
-  page: Page,
-  pageId: string,
+async function openJSObject(
+  { api, app, page, workspace }: Setup,
   code: string,
 ): Promise<JSEditorPage> {
+  const firstPage = await getFirstPage(api, app.id);
+  const jsObject = await createJSObject(api, {
+    name: "JSObject1",
+    body: code,
+    workspaceId: workspace.id,
+    appId: app.id,
+    pageId: firstPage.id,
+  });
   const jsEditor = new JSEditorPage(page);
 
-  await jsEditor.gotoJSPane(pageId);
-
-  const created = jsEditor.waitForCreate();
-
-  await jsEditor.addButton.click();
-  await created;
-  await expect(jsEditor.codeEditor).toBeVisible();
-
-  const saved = jsEditor.waitForSave();
-
-  await jsEditor.pasteCode(code);
-  await saved;
+  await jsEditor.gotoJSObject(firstPage.urlId, jsObject.urlId);
   await expect.poll(() => jsEditor.code()).toBe(code);
 
   return jsEditor;
@@ -91,9 +95,12 @@ test.describe("JS object — format code", () => {
     api,
     app,
     page,
+    workspace,
   }) => {
-    const pageId = await getFirstPageId(api, app.id);
-    const jsEditor = await createJSObject(page, pageId, UNFORMATTED_CODE);
+    const jsEditor = await openJSObject(
+      { api, app, page, workspace },
+      UNFORMATTED_CODE,
+    );
     const saved = jsEditor.waitForSave();
 
     await jsEditor.formatCodeButton.click();
@@ -102,9 +109,16 @@ test.describe("JS object — format code", () => {
     await saved;
   });
 
-  test("formats all the code from the menu", async ({ api, app, page }) => {
-    const pageId = await getFirstPageId(api, app.id);
-    const jsEditor = await createJSObject(page, pageId, UNFORMATTED_CODE);
+  test("formats all the code from the menu", async ({
+    api,
+    app,
+    page,
+    workspace,
+  }) => {
+    const jsEditor = await openJSObject(
+      { api, app, page, workspace },
+      UNFORMATTED_CODE,
+    );
     const saved = jsEditor.waitForSave();
 
     await jsEditor.moreActionsButton.click();
@@ -114,27 +128,50 @@ test.describe("JS object — format code", () => {
     await saved;
   });
 
-  test("keeps the code when it has a syntax error, and shows the line", async ({
+  test("keeps the code when it has a syntax error", async ({
     api,
     app,
     page,
+    workspace,
   }) => {
-    const pageId = await getFirstPageId(api, app.id);
-    const jsEditor = await createJSObject(page, pageId, CODE_WITH_SYNTAX_ERROR);
+    const jsEditor = await openJSObject(
+      { api, app, page, workspace },
+      CODE_WITH_SYNTAX_ERROR,
+    );
+
+    await jsEditor.formatCodeButton.click();
+
+    // The toast shows that the format has run and failed.
+    await expect(page).toShowToast(FORMAT_FAILED_MESSAGE);
+    expect(await jsEditor.code()).toBe(CODE_WITH_SYNTAX_ERROR);
+  });
+
+  test("shows the line of a syntax error", async ({
+    api,
+    app,
+    page,
+    workspace,
+  }) => {
+    const jsEditor = await openJSObject(
+      { api, app, page, workspace },
+      CODE_WITH_SYNTAX_ERROR,
+    );
 
     await jsEditor.formatCodeButton.click();
 
     await expect(page).toShowToast(FORMAT_FAILED_MESSAGE);
-    await expect.poll(() => jsEditor.code()).toBe(CODE_WITH_SYNTAX_ERROR);
   });
 
   test("the save shortcut only indents when format on save is off", async ({
     api,
     app,
     page,
+    workspace,
   }) => {
-    const pageId = await getFirstPageId(api, app.id);
-    const jsEditor = await createJSObject(page, pageId, UNFORMATTED_CODE);
+    const jsEditor = await openJSObject(
+      { api, app, page, workspace },
+      UNFORMATTED_CODE,
+    );
 
     // The setting is off by default.
     await jsEditor.pressSaveShortcut();
@@ -146,9 +183,12 @@ test.describe("JS object — format code", () => {
     api,
     app,
     page,
+    workspace,
   }) => {
-    const pageId = await getFirstPageId(api, app.id);
-    const jsEditor = await createJSObject(page, pageId, UNFORMATTED_CODE);
+    const jsEditor = await openJSObject(
+      { api, app, page, workspace },
+      UNFORMATTED_CODE,
+    );
 
     await setFormatOnSave(jsEditor, true);
 
@@ -164,9 +204,12 @@ test.describe("JS object — format code", () => {
     api,
     app,
     page,
+    workspace,
   }) => {
-    const pageId = await getFirstPageId(api, app.id);
-    const jsEditor = await createJSObject(page, pageId, FORMATTED_CODE);
+    const jsEditor = await openJSObject(
+      { api, app, page, workspace },
+      FORMATTED_CODE,
+    );
 
     // The format and the indent use the same indent, so the indent of the
     // shortcut must not change formatted code.
