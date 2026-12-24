@@ -536,6 +536,12 @@ const CORE_TOOL_LIST: { name: string; gate: CoreToolGate; summary: string }[] =
       summary: "safe page read + revision",
     },
     {
+      name: "get_page_errors",
+      gate: "always",
+      summary:
+        "check a page with no browser: lint, page-load errors, queries that are not valid, JS object errors, references to JS members that do not exist. Call it before you publish",
+    },
+    {
       name: "read_pages",
       gate: "always",
       summary: "safe page list + revision",
@@ -602,6 +608,12 @@ const CORE_TOOL_LIST: { name: string; gate: CoreToolGate; summary: string }[] =
         "delete a page with a token; prompts the user for approval via elicitation when the client supports it",
     },
     { name: "list_changes", gate: "governance", summary: "audit history" },
+    {
+      name: "list_pending_approvals",
+      gate: "governance",
+      summary:
+        "your prepared approvals that still wait for the user (publish, commit, delete, run), to finish one after a prompt timed out",
+    },
     {
       name: "list_all_changes",
       gate: "governance",
@@ -719,7 +731,8 @@ const CORE_TOOL_LIST: { name: string; gate: CoreToolGate; summary: string }[] =
     {
       name: "create_rest_api",
       gate: "data",
-      summary: "structured REST action",
+      summary:
+        "structured REST action with a JSON, form or multipart body (multipart sends files from a file picker); a request value is a literal, a widget property, a store key or a computed { expr } (nested objects and arrays, toJson)",
     },
     {
       name: "get_action",
@@ -776,7 +789,7 @@ const CORE_TOOL_LIST: { name: string; gate: CoreToolGate; summary: string }[] =
       name: "read_js_object",
       gate: "js",
       summary:
-        "JS-object metadata + revisions (compiled source for MCP-authored objects)",
+        "JS-object metadata + revisions (compiled source for MCP-authored objects); one object by collectionId or name, and only the parts in include (signatures, definition, source)",
     },
     {
       name: "create_js_object",
@@ -788,7 +801,7 @@ const CORE_TOOL_LIST: { name: string; gate: CoreToolGate; summary: string }[] =
       name: "update_js_object",
       gate: "js_governance",
       summary:
-        "update a restricted JS object from a definition: start from the `definition` read_js_object returns and send all functions back (governed)",
+        "update a restricted JS object from a definition: send all functions back, or change single functions with functionEdits { set, remove } (governed)",
     },
     {
       name: "prepare_delete_js_object",

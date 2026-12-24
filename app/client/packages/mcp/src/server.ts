@@ -8,6 +8,7 @@ import {
 } from "./app.js";
 import {
   apiBaseUrlFromEnv,
+  confirmationTtlFromEnv,
   elicitationTimeoutFromEnv,
   gateEnabled,
   gateEnabledUnlessFalse,
@@ -88,6 +89,13 @@ if (elicitationStrict) {
 // so the behavior is unit-tested).
 const elicitationTimeoutMs = elicitationTimeoutFromEnv(
   process.env.APPSMITH_MCP_ELICITATION_TIMEOUT_MS,
+  (message) => process.stderr.write(`Appsmith MCP ${message}\n`),
+);
+
+// Optional override for how long a prepared confirmation (publish, commit, delete, run) stays valid. Parsed and
+// bounded in gates.ts.
+const confirmationTtlMs = confirmationTtlFromEnv(
+  process.env.APPSMITH_MCP_CONFIRMATION_TTL_MS,
   (message) => process.stderr.write(`Appsmith MCP ${message}\n`),
 );
 
@@ -245,7 +253,10 @@ async function startActive(): Promise<void> {
 
   if (store) {
     governanceStore = store;
-    governance = new McpGovernanceCoordinator(store);
+    governance = new McpGovernanceCoordinator(
+      store,
+      confirmationTtlMs !== undefined ? { confirmationTtlMs } : {},
+    );
     process.stderr.write("Appsmith MCP governance store connected\n");
   }
 

@@ -51,8 +51,10 @@ export interface ActionContainer {
   // The governance lock and audit key for an update or duplicate of an action in this container. Optional: the
   // default is `action:<actionId>`, the key application actions use.
   entityKey?: (id: string, actionId: string) => string;
-  // Whether the container's actions can run on page load. Optional, default true. When false, update_action and
-  // duplicate_action skip the Manual run-behaviour pin they apply to an email (SMTP) query, because there is no page.
+  // Whether the container's actions can run on page load. Optional, default true. When false, there is no page, so:
+  // - update_action and duplicate_action skip the Manual run-behaviour pins (for an email query, for a rewrite into
+  //   a write, and for runBehavior "manual");
+  // - update_action refuses runBehavior "onPageLoad" and "automatic".
   hasPageLoad?: boolean;
   // The git branch gate for a write. Optional: without it, a write that names a branch is refused, because the core
   // gate checks applications only.
