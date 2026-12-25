@@ -351,6 +351,7 @@ class ActionDatasourceReferenceAuthGuardTest {
                 .isCreated();
         String publicPermissionGroupId =
                 permissionGroupService.getPublicPermissionGroupId().block();
+        String executePermission = datasourcePermission.getExecutePermission().getValue();
 
         // When
         WebTestClient.ResponseSpec response = makePublic(application);
@@ -358,11 +359,9 @@ class ActionDatasourceReferenceAuthGuardTest {
         // Then
         response.expectStatus().isOk();
         StepVerifier.create(datasourcePolicies(authorWorkspace.datasourceId()))
-                .assertNext(policies -> assertThat(policies.get(datasourcePermission
-                                        .getExecutePermission()
-                                        .getValue())
-                                .getPermissionGroups())
-                        .contains(publicPermissionGroupId))
+                .assertNext(
+                        policies -> assertThat(policies.get(executePermission).getPermissionGroups())
+                                .contains(publicPermissionGroupId))
                 .verifyComplete();
     }
 
@@ -388,6 +387,31 @@ class ActionDatasourceReferenceAuthGuardTest {
     }
 
     @Test
+    void should_keepDatasourceUnchanged_when_reimportedPublicAppActionReferencesDatasourceOfAnotherWorkspace()
+            throws IOException {
+        // Given
+        WorkspaceFixture otherWorkspace = createWorkspaceWithDatasource(otherOwner, "other");
+        WorkspaceFixture authorWorkspace = createWorkspaceWithDatasource(author, "author");
+        addAsDeveloper(otherWorkspace, author);
+        ApplicationFixture application = createApplication(authorWorkspace);
+        makePublic(application).expectStatus().isOk();
+        createApiAction(application, otherWorkspace.datasourceId())
+                .expectStatus()
+                .isCreated();
+        ObjectNode applicationJson = exportPublished(application);
+        Map<String, Policy> policiesBefore =
+                datasourcePolicies(otherWorkspace.datasourceId()).block();
+
+        // When
+        importApplication(authorWorkspace, application.applicationId(), applicationJson);
+
+        // Then
+        StepVerifier.create(datasourcePolicies(otherWorkspace.datasourceId()))
+                .assertNext(policies -> assertThat(policies).isEqualTo(policiesBefore))
+                .verifyComplete();
+    }
+
+    @Test
     void should_grantPublicExecute_when_publicAppActionReferencesDatasourceOfSameWorkspace() {
         // Given
         WorkspaceFixture authorWorkspace = createWorkspaceWithDatasource(author, "author");
@@ -395,6 +419,7 @@ class ActionDatasourceReferenceAuthGuardTest {
         makePublic(application).expectStatus().isOk();
         String publicPermissionGroupId =
                 permissionGroupService.getPublicPermissionGroupId().block();
+        String executePermission = datasourcePermission.getExecutePermission().getValue();
 
         // When
         WebTestClient.ResponseSpec response = createApiAction(application, authorWorkspace.datasourceId());
@@ -402,11 +427,9 @@ class ActionDatasourceReferenceAuthGuardTest {
         // Then
         response.expectStatus().isCreated();
         StepVerifier.create(datasourcePolicies(authorWorkspace.datasourceId()))
-                .assertNext(policies -> assertThat(policies.get(datasourcePermission
-                                        .getExecutePermission()
-                                        .getValue())
-                                .getPermissionGroups())
-                        .contains(publicPermissionGroupId))
+                .assertNext(
+                        policies -> assertThat(policies.get(executePermission).getPermissionGroups())
+                                .contains(publicPermissionGroupId))
                 .verifyComplete();
     }
 
@@ -635,7 +658,8 @@ class ActionDatasourceReferenceAuthGuardTest {
     }
 
     /**
-     * Imports the file into the workspace, as a new application or, given its id, over that application.
+     * Imports the file into the workspace, as a new application or, given its id, over that application, and
+     * returns the imported application's id.
      */
     private String importApplication(WorkspaceFixture workspace, String applicationId, ObjectNode applicationJson)
             throws IOException {
