@@ -666,8 +666,11 @@ public class NewActionServiceCEImpl extends BaseService<NewActionRepository, New
                 }
                 datasourceMono = datasourceMono
                         .map(datasource -> {
-                            // datasource is found. Update the action.
-                            newAction.setWorkspaceId(datasource.getWorkspaceId());
+                            // datasource is found. Update the action. A reference given to a dry run may carry no
+                            // workspace; the action then keeps its own.
+                            if (datasource.getWorkspaceId() != null) {
+                                newAction.setWorkspaceId(datasource.getWorkspaceId());
+                            }
                             return datasource;
                         })
                         // If the action is publicly executable, update the datasource policy
