@@ -74,6 +74,27 @@ export function isAllowedNavigationURL(value: string): boolean {
   );
 }
 
+/** URL schemes that a documentation link in the code editor may open. */
+export const ALLOWED_DOCUMENTATION_PROTOCOLS: ReadonlySet<string> = new Set([
+  "http:",
+  "https:",
+]);
+
+/**
+ * Checks a documentation link that the code editor shows for a library or a
+ * function, such as the [docs] link in an autocomplete tooltip. Library
+ * records supply these links, so only an absolute http or https URL passes.
+ */
+export function isAllowedDocumentationURL(value: unknown): value is string {
+  if (typeof value !== "string" || value.trim() === "") return false;
+
+  const url = parseURL(value);
+
+  return (
+    url !== null && hasAllowedURLProtocol(url, ALLOWED_DOCUMENTATION_PROTOCOLS)
+  );
+}
+
 export function matchesURLPattern(url: string) {
   return (
     url.match(
