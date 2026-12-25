@@ -51,6 +51,7 @@ import org.springframework.security.core.context.SecurityContextImpl;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.web.reactive.function.BodyInserters;
 import reactor.core.publisher.Mono;
+import reactor.test.StepVerifier;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -182,7 +183,9 @@ class ActionDatasourceReferenceAuthGuardTest {
 
         // Then
         expectDatasourceNotFound(response, otherWorkspace.datasourceId());
-        assertThat(datasourceIdsReferencedBy(application)).doesNotContain(otherWorkspace.datasourceId());
+        StepVerifier.create(datasourceIdsReferencedBy(application))
+                .assertNext(ids -> assertThat(ids).doesNotContain(otherWorkspace.datasourceId()))
+                .verifyComplete();
     }
 
     @Test
@@ -213,7 +216,9 @@ class ActionDatasourceReferenceAuthGuardTest {
 
         // Then
         expectDatasourceNotFound(response, otherWorkspace.datasourceId());
-        assertThat(datasourceIdsReferencedBy(application)).isEmpty();
+        StepVerifier.create(datasourceIdsReferencedBy(application))
+                .assertNext(ids -> assertThat(ids).isEmpty())
+                .verifyComplete();
     }
 
     @ParameterizedTest
@@ -234,7 +239,9 @@ class ActionDatasourceReferenceAuthGuardTest {
 
         // Then
         expectDatasourceNotFound(response, otherWorkspace.datasourceId());
-        assertThat(datasourceIdsReferencedBy(application)).doesNotContain(otherWorkspace.datasourceId());
+        StepVerifier.create(datasourceIdsReferencedBy(application))
+                .assertNext(ids -> assertThat(ids).doesNotContain(otherWorkspace.datasourceId()))
+                .verifyComplete();
     }
 
     @Test
@@ -250,14 +257,13 @@ class ActionDatasourceReferenceAuthGuardTest {
 
         // Then
         response.expectStatus().isCreated();
-        List<NewAction> storedActions = newActionRepository
-                .findByApplicationId(application.applicationId())
-                .collectList()
-                .block();
-        assertThat(storedActions).singleElement().satisfies(stored -> {
-            assertThat(stored.getPluginType()).isEqualTo(PluginType.JS);
-            assertThat(stored.getUnpublishedAction().getDatasource().getId()).isNull();
-        });
+        StepVerifier.create(newActionRepository.findByApplicationId(application.applicationId()))
+                .assertNext(stored -> {
+                    assertThat(stored.getPluginType()).isEqualTo(PluginType.JS);
+                    assertThat(stored.getUnpublishedAction().getDatasource().getId())
+                            .isNull();
+                })
+                .verifyComplete();
     }
 
     @Test
@@ -271,7 +277,9 @@ class ActionDatasourceReferenceAuthGuardTest {
 
         // Then
         response.expectStatus().isCreated();
-        assertThat(datasourceIdsReferencedBy(application)).containsExactly(authorWorkspace.datasourceId());
+        StepVerifier.create(datasourceIdsReferencedBy(application))
+                .assertNext(ids -> assertThat(ids).containsExactly(authorWorkspace.datasourceId()))
+                .verifyComplete();
     }
 
     @Test
@@ -288,7 +296,9 @@ class ActionDatasourceReferenceAuthGuardTest {
 
         // Then
         expectDatasourceNotFound(response, otherWorkspace.datasourceId());
-        assertThat(datasourceNamesIn(targetWorkspace)).doesNotContain(otherWorkspace.datasourceName());
+        StepVerifier.create(datasourceNamesIn(targetWorkspace))
+                .assertNext(names -> assertThat(names).doesNotContain(otherWorkspace.datasourceName()))
+                .verifyComplete();
     }
 
     @Test
@@ -306,7 +316,9 @@ class ActionDatasourceReferenceAuthGuardTest {
 
         // Then
         response.expectStatus().isOk();
-        assertThat(datasourceNamesIn(targetWorkspace)).contains(authorWorkspace.datasourceName());
+        StepVerifier.create(datasourceNamesIn(targetWorkspace))
+                .assertNext(names -> assertThat(names).contains(authorWorkspace.datasourceName()))
+                .verifyComplete();
     }
 
     @Test
@@ -316,14 +328,17 @@ class ActionDatasourceReferenceAuthGuardTest {
         WorkspaceFixture authorWorkspace = createWorkspaceWithDatasource(author, "author");
         ApplicationFixture application = createApplication(authorWorkspace);
         storeActionReferencing(application, authorWorkspace, otherWorkspace.datasourceId());
-        Map<String, Policy> policiesBefore = datasourcePolicies(otherWorkspace.datasourceId());
+        Map<String, Policy> policiesBefore =
+                datasourcePolicies(otherWorkspace.datasourceId()).block();
 
         // When
         WebTestClient.ResponseSpec response = makePublic(application);
 
         // Then
         response.expectStatus().isOk();
-        assertThat(datasourcePolicies(otherWorkspace.datasourceId())).isEqualTo(policiesBefore);
+        StepVerifier.create(datasourcePolicies(otherWorkspace.datasourceId()))
+                .assertNext(policies -> assertThat(policies).isEqualTo(policiesBefore))
+                .verifyComplete();
     }
 
     @Test
@@ -342,9 +357,13 @@ class ActionDatasourceReferenceAuthGuardTest {
 
         // Then
         response.expectStatus().isOk();
-        Policy executePolicy = datasourcePolicies(authorWorkspace.datasourceId())
-                .get(datasourcePermission.getExecutePermission().getValue());
-        assertThat(executePolicy.getPermissionGroups()).contains(publicPermissionGroupId);
+        StepVerifier.create(datasourcePolicies(authorWorkspace.datasourceId()))
+                .assertNext(policies -> assertThat(policies.get(datasourcePermission
+                                        .getExecutePermission()
+                                        .getValue())
+                                .getPermissionGroups())
+                        .contains(publicPermissionGroupId))
+                .verifyComplete();
     }
 
     @Test
@@ -355,14 +374,17 @@ class ActionDatasourceReferenceAuthGuardTest {
         addAsDeveloper(otherWorkspace, author);
         ApplicationFixture application = createApplication(authorWorkspace);
         makePublic(application).expectStatus().isOk();
-        Map<String, Policy> policiesBefore = datasourcePolicies(otherWorkspace.datasourceId());
+        Map<String, Policy> policiesBefore =
+                datasourcePolicies(otherWorkspace.datasourceId()).block();
 
         // When
         WebTestClient.ResponseSpec response = createApiAction(application, otherWorkspace.datasourceId());
 
         // Then
         response.expectStatus().isCreated();
-        assertThat(datasourcePolicies(otherWorkspace.datasourceId())).isEqualTo(policiesBefore);
+        StepVerifier.create(datasourcePolicies(otherWorkspace.datasourceId()))
+                .assertNext(policies -> assertThat(policies).isEqualTo(policiesBefore))
+                .verifyComplete();
     }
 
     @Test
@@ -379,9 +401,13 @@ class ActionDatasourceReferenceAuthGuardTest {
 
         // Then
         response.expectStatus().isCreated();
-        Policy executePolicy = datasourcePolicies(authorWorkspace.datasourceId())
-                .get(datasourcePermission.getExecutePermission().getValue());
-        assertThat(executePolicy.getPermissionGroups()).contains(publicPermissionGroupId);
+        StepVerifier.create(datasourcePolicies(authorWorkspace.datasourceId()))
+                .assertNext(policies -> assertThat(policies.get(datasourcePermission
+                                        .getExecutePermission()
+                                        .getValue())
+                                .getPermissionGroups())
+                        .contains(publicPermissionGroupId))
+                .verifyComplete();
     }
 
     @Test
@@ -399,12 +425,14 @@ class ActionDatasourceReferenceAuthGuardTest {
         ((ObjectNode) publishedCopy.get("datasource")).put("id", otherWorkspace.datasourceId());
 
         // When
-        List<NewAction> importedActions = importApplication(authorWorkspace, null, applicationJson);
+        String importedApplicationId = importApplication(authorWorkspace, null, applicationJson);
 
         // Then
-        assertThat(importedActions).singleElement().satisfies(action -> assertThat(
-                        action.getPublishedAction().getDatasource().getId())
-                .isNull());
+        StepVerifier.create(newActionRepository.findByApplicationId(importedApplicationId))
+                .assertNext(action -> assertThat(
+                                action.getPublishedAction().getDatasource().getId())
+                        .isNull())
+                .verifyComplete();
     }
 
     @Test
@@ -422,13 +450,14 @@ class ActionDatasourceReferenceAuthGuardTest {
         ((ObjectNode) unpublishedCopy.get("datasource")).put("id", otherWorkspace.datasourceId());
 
         // When
-        List<NewAction> importedActions =
-                importApplication(authorWorkspace, application.applicationId(), applicationJson);
+        String importedApplicationId = importApplication(authorWorkspace, application.applicationId(), applicationJson);
 
         // Then
-        assertThat(importedActions).singleElement().satisfies(action -> assertThat(
-                        action.getUnpublishedAction().getDatasource().getId())
-                .isEqualTo(authorWorkspace.datasourceId()));
+        StepVerifier.create(newActionRepository.findByApplicationId(importedApplicationId))
+                .assertNext(action -> assertThat(
+                                action.getUnpublishedAction().getDatasource().getId())
+                        .isEqualTo(authorWorkspace.datasourceId()))
+                .verifyComplete();
     }
 
     @Test
@@ -442,20 +471,21 @@ class ActionDatasourceReferenceAuthGuardTest {
         ObjectNode applicationJson = exportPublished(application);
 
         // When
-        List<NewAction> importedActions = importApplication(authorWorkspace, null, applicationJson);
+        String importedApplicationId = importApplication(authorWorkspace, null, applicationJson);
 
         // Then
-        assertThat(importedActions).singleElement().satisfies(action -> {
-            String publishedDatasourceId =
-                    action.getPublishedAction().getDatasource().getId();
-            assertThat(publishedDatasourceId)
-                    .isEqualTo(action.getUnpublishedAction().getDatasource().getId());
-            assertThat(datasourceRepository
-                            .findById(publishedDatasourceId)
-                            .block()
-                            .getWorkspaceId())
-                    .isEqualTo(authorWorkspace.workspaceId());
-        });
+        StepVerifier.create(newActionRepository.findByApplicationId(importedApplicationId))
+                .assertNext(action -> assertThat(
+                                action.getPublishedAction().getDatasource().getId())
+                        .isEqualTo(action.getUnpublishedAction().getDatasource().getId()))
+                .verifyComplete();
+        StepVerifier.create(newActionRepository
+                        .findByApplicationId(importedApplicationId)
+                        .flatMap(action -> datasourceRepository.findById(
+                                action.getPublishedAction().getDatasource().getId())))
+                .assertNext(
+                        datasource -> assertThat(datasource.getWorkspaceId()).isEqualTo(authorWorkspace.workspaceId()))
+                .verifyComplete();
     }
 
     private WorkspaceFixture createWorkspaceWithDatasource(User owner, String label) {
@@ -566,7 +596,9 @@ class ActionDatasourceReferenceAuthGuardTest {
         NewAction stored = newActionRepository.findById(actionId).block();
         stored.getUnpublishedAction().getDatasource().setId(datasourceId);
         newActionRepository.save(stored).block();
-        assertThat(datasourceIdsReferencedBy(application)).containsExactly(datasourceId);
+        StepVerifier.create(datasourceIdsReferencedBy(application))
+                .assertNext(ids -> assertThat(ids).containsExactly(datasourceId))
+                .verifyComplete();
     }
 
     private WebTestClient.ResponseSpec fork(ApplicationFixture application, WorkspaceFixture targetWorkspace) {
@@ -605,8 +637,8 @@ class ActionDatasourceReferenceAuthGuardTest {
     /**
      * Imports the file into the workspace, as a new application or, given its id, over that application.
      */
-    private List<NewAction> importApplication(
-            WorkspaceFixture workspace, String applicationId, ObjectNode applicationJson) throws IOException {
+    private String importApplication(WorkspaceFixture workspace, String applicationId, ObjectNode applicationJson)
+            throws IOException {
         MultipartBodyBuilder body = new MultipartBodyBuilder();
         body.part("file", new ByteArrayResource(objectMapper.writeValueAsBytes(applicationJson)) {
                     @Override
@@ -615,7 +647,7 @@ class ActionDatasourceReferenceAuthGuardTest {
                     }
                 })
                 .contentType(MediaType.APPLICATION_JSON);
-        String importedApplicationId = authenticatedClient(author)
+        return authenticatedClient(author)
                 .post()
                 .uri(uriBuilder -> uriBuilder
                         .path("/api/v1/applications/import/{workspaceId}")
@@ -633,10 +665,6 @@ class ActionDatasourceReferenceAuthGuardTest {
                 .path("application")
                 .path("id")
                 .asText();
-        return newActionRepository
-                .findByApplicationId(importedApplicationId)
-                .collectList()
-                .block();
     }
 
     private WebTestClient.ResponseSpec makePublic(ApplicationFixture application) {
@@ -679,29 +707,27 @@ class ActionDatasourceReferenceAuthGuardTest {
                 .asText();
     }
 
-    private List<String> datasourceIdsReferencedBy(ApplicationFixture application) {
+    private Mono<List<String>> datasourceIdsReferencedBy(ApplicationFixture application) {
         return newActionRepository
                 .findByApplicationId(application.applicationId())
                 .map(action -> action.getUnpublishedAction().getDatasource())
                 .map(datasource -> Objects.requireNonNullElse(datasource.getId(), ""))
                 .filter(id -> !id.isEmpty())
-                .collectList()
-                .block();
+                .collectList();
     }
 
-    private Set<String> datasourceNamesIn(WorkspaceFixture workspace) {
+    private Mono<Set<String>> datasourceNamesIn(WorkspaceFixture workspace) {
         return runAs(
-                        datasourceService
-                                .getAllByWorkspaceIdWithStorages(
-                                        workspace.workspaceId(), datasourcePermission.getReadPermission())
-                                .map(Datasource::getName)
-                                .collect(Collectors.toSet()),
-                        workspace.owner())
-                .block();
+                datasourceService
+                        .getAllByWorkspaceIdWithStorages(
+                                workspace.workspaceId(), datasourcePermission.getReadPermission())
+                        .map(Datasource::getName)
+                        .collect(Collectors.toSet()),
+                workspace.owner());
     }
 
-    private Map<String, Policy> datasourcePolicies(String datasourceId) {
-        return datasourceRepository.findById(datasourceId).block().getPolicyMap();
+    private Mono<Map<String, Policy>> datasourcePolicies(String datasourceId) {
+        return datasourceRepository.findById(datasourceId).map(Datasource::getPolicyMap);
     }
 
     private WebTestClient authenticatedClient(User user) {
