@@ -1,5 +1,6 @@
 package com.appsmith.server.helpers;
 
+import com.appsmith.git.helpers.RestrictedGitHostException;
 import com.appsmith.server.domains.Application;
 import com.appsmith.server.domains.AutoCommitConfig;
 import com.appsmith.server.domains.GitArtifactMetadata;
@@ -11,13 +12,16 @@ import mockwebserver3.MockWebServer;
 import net.minidev.json.JSONObject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.test.StepVerifier;
 
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static com.appsmith.server.helpers.GitUtils.isArtifactConnectedToGit;
 import static com.appsmith.server.helpers.GitUtils.isDefaultBranchedArtifact;
@@ -64,6 +68,51 @@ public class GitUtilsTest {
 
         // Then
         assertThat(host).isEqualTo(expectedHost);
+    }
+
+    @ParameterizedTest
+    @MethodSource("remoteHostErrors")
+    void should_recogniseRemoteHostRefusal_when_errorHoldsIt(Throwable error, boolean expected) {
+        // Given: error and expected come from remoteHostErrors()
+
+        // When
+        boolean refused = GitUtils.isRemoteHostNotAllowed(error);
+
+        // Then
+        assertThat(refused).isEqualTo(expected);
+    }
+
+    @ParameterizedTest
+    @MethodSource("remoteHostMappings")
+    void should_reportRemoteHostRefusalOrFallback_when_mappingAnError(Throwable error, AppsmithError expected) {
+        // Given: error and expected come from remoteHostMappings()
+
+        // When
+        AppsmithException mapped = GitUtils.remoteHostNotAllowedOr(
+                error, () -> new AppsmithException(AppsmithError.GIT_ACTION_FAILED, "push", "failed"));
+
+        // Then
+        assertThat(mapped.getError()).isEqualTo(expected);
+    }
+
+    static Stream<Arguments> remoteHostMappings() {
+        return Stream.of(
+                Arguments.of(
+                        new AppsmithException(AppsmithError.GIT_REMOTE_HOST_NOT_ALLOWED),
+                        AppsmithError.GIT_REMOTE_HOST_NOT_ALLOWED),
+                Arguments.of(
+                        new org.eclipse.jgit.api.errors.TransportException("refused", new RestrictedGitHostException()),
+                        AppsmithError.GIT_REMOTE_HOST_NOT_ALLOWED),
+                Arguments.of(new IllegalStateException("push failed"), AppsmithError.GIT_ACTION_FAILED));
+    }
+
+    static Stream<Arguments> remoteHostErrors() {
+        RestrictedGitHostException refusal = new RestrictedGitHostException();
+        return Stream.of(
+                Arguments.of(new org.eclipse.jgit.api.errors.TransportException("refused", refusal), true),
+                Arguments.of(new AppsmithException(AppsmithError.GIT_REMOTE_HOST_NOT_ALLOWED), true),
+                Arguments.of(new AppsmithException(AppsmithError.GIT_ACTION_FAILED, "push", "failed"), false),
+                Arguments.of(new org.eclipse.jgit.api.errors.TransportException("auth failed"), false));
     }
 
     @Test

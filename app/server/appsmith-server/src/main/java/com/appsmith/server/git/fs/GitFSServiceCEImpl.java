@@ -13,7 +13,6 @@ import com.appsmith.external.git.handler.FSGitHandler;
 import com.appsmith.git.configurations.GitServiceConfig;
 import com.appsmith.git.constants.CommonConstants;
 import com.appsmith.git.dto.CommitDTO;
-import com.appsmith.git.helpers.RestrictedGitHostException;
 import com.appsmith.server.constants.ArtifactType;
 import com.appsmith.server.domains.Artifact;
 import com.appsmith.server.domains.GitArtifactMetadata;
@@ -41,7 +40,6 @@ import com.appsmith.util.RestrictedHostFilter;
 import io.micrometer.observation.ObservationRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.eclipse.jgit.api.errors.CannotDeleteCurrentBranchException;
 import org.eclipse.jgit.api.errors.EmptyCommitException;
 import org.eclipse.jgit.api.errors.InvalidRemoteException;
@@ -182,11 +180,6 @@ public class GitFSServiceCEImpl implements GitHandlingServiceCE {
         return false;
     }
 
-    /** The restricted-host policy refused the remote's host when the cause chain holds the refusal. */
-    private static boolean isRemoteHostNotAllowed(Throwable error) {
-        return ExceptionUtils.indexOfType(error, RestrictedGitHostException.class) != -1;
-    }
-
     private static AppsmithException remoteHostNotAllowed() {
         return new AppsmithException(AppsmithError.GIT_REMOTE_HOST_NOT_ALLOWED);
     }
@@ -213,7 +206,7 @@ public class GitFSServiceCEImpl implements GitHandlingServiceCE {
                                     false)
                             .then(commonGitFileUtils.deleteLocalRepo(temporaryStorage))
                             .flatMap(isDeleted -> {
-                                if (isRemoteHostNotAllowed(error)) {
+                                if (GitUtils.isRemoteHostNotAllowed(error)) {
                                     return Mono.error(remoteHostNotAllowed());
                                 } else if (error instanceof TransportException) {
                                     AppsmithError transportError = isRemoteDefaultBranchMissing(error)
@@ -301,7 +294,7 @@ public class GitFSServiceCEImpl implements GitHandlingServiceCE {
 
                     AppsmithException appsmithException;
 
-                    if (isRemoteHostNotAllowed(error)) {
+                    if (GitUtils.isRemoteHostNotAllowed(error)) {
                         appsmithException = remoteHostNotAllowed();
                     } else if (error instanceof TransportException) {
                         appsmithException = isRemoteDefaultBranchMissing(error)
@@ -431,7 +424,7 @@ public class GitFSServiceCEImpl implements GitHandlingServiceCE {
 
         return fsGitHandler
                 .getRemoteDefaultBranch(repoSuffixPath, baseGitData.getRemoteUrl(), privateKey, publicKey)
-                .onErrorMap(GitFSServiceCEImpl::isRemoteHostNotAllowed, error -> remoteHostNotAllowed());
+                .onErrorMap(GitUtils::isRemoteHostNotAllowed, error -> remoteHostNotAllowed());
     }
 
     @Override
@@ -624,7 +617,7 @@ public class GitFSServiceCEImpl implements GitHandlingServiceCE {
                                     .flatMap(artifact -> {
                                         // The failure is already logged with the repo, remote and stack trace by the
                                         // git handler, so only the mapping decision is recorded here.
-                                        if (isRemoteHostNotAllowed(error)) {
+                                        if (GitUtils.isRemoteHostNotAllowed(error)) {
                                             return Mono.error(remoteHostNotAllowed());
                                         }
                                         if (error instanceof TransportException) {
@@ -765,7 +758,7 @@ public class GitFSServiceCEImpl implements GitHandlingServiceCE {
 
         Mono<String> fetchRemoteMono = fsGitHandler
                 .fetchRemote(repoSuffix, gitAuth.getPublicKey(), gitAuth.getPrivateKey(), false, refName, isFetchAll)
-                .onErrorMap(GitFSServiceCEImpl::isRemoteHostNotAllowed, error -> remoteHostNotAllowed());
+                .onErrorMap(GitUtils::isRemoteHostNotAllowed, error -> remoteHostNotAllowed());
 
         // TODO : check if we require to checkout the reference
         Mono<Boolean> checkoutBranchMono = fsGitHandler.checkoutToBranch(repoSuffix, refName);
@@ -794,7 +787,7 @@ public class GitFSServiceCEImpl implements GitHandlingServiceCE {
 
         return fsGitHandler
                 .fetchRemote(repoSuffix, false, fetchRemoteDTO, publicKey, privateKey)
-                .onErrorMap(GitFSServiceCEImpl::isRemoteHostNotAllowed, error -> remoteHostNotAllowed());
+                .onErrorMap(GitUtils::isRemoteHostNotAllowed, error -> remoteHostNotAllowed());
     }
 
     @Override
@@ -934,8 +927,7 @@ public class GitFSServiceCEImpl implements GitHandlingServiceCE {
                                         privateKey,
                                         gitRefDTO.getRefName(),
                                         incomingRefType)
-                                .onErrorMap(
-                                        GitFSServiceCEImpl::isRemoteHostNotAllowed, error -> remoteHostNotAllowed())));
+                                .onErrorMap(GitUtils::isRemoteHostNotAllowed, error -> remoteHostNotAllowed())));
     }
 
     @Override
@@ -1026,7 +1018,7 @@ public class GitFSServiceCEImpl implements GitHandlingServiceCE {
                                 baseMetadata.getGitAuth().getPublicKey(),
                                 keepWorkingDirChanges)
                         .onErrorResume(error -> {
-                            if (isRemoteHostNotAllowed(error)) {
+                            if (GitUtils.isRemoteHostNotAllowed(error)) {
                                 return Mono.error(remoteHostNotAllowed());
                             }
                             if (error.getMessage().contains("conflict")) {

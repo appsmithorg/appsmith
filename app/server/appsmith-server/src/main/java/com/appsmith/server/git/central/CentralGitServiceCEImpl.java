@@ -669,8 +669,10 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
         Mono<? extends Artifact> checkedOutRemoteArtifactMono = gitHandlingService
                 .fetchRemoteReferences(jsonTransformationDTO, fetchRemoteDTO, baseGitMetadata.getGitAuth())
                 .flatMap(ignoredFetchString -> gitHandlingService.checkoutRemoteReference(jsonTransformationDTO))
-                .onErrorResume(error -> Mono.error(
-                        new AppsmithException(AppsmithError.GIT_ACTION_FAILED, "checkout branch", error.getMessage())))
+                .onErrorResume(error -> Mono.error(GitUtils.remoteHostNotAllowedOr(
+                        error,
+                        () -> new AppsmithException(
+                                AppsmithError.GIT_ACTION_FAILED, "checkout branch", error.getMessage()))))
                 .flatMap(ignoreRemoteChanges -> {
                     return gitHandlingService
                             .reconstructArtifactJsonFromGitRepository(jsonTransformationDTO)
@@ -786,8 +788,10 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
         // surrounding Mono.usingWhen so lock lifecycle is managed in exactly one place.
         Mono<? extends Artifact> refCreationPipeline = removeDanglingLock
                 .then(fetchRemoteMono)
-                .onErrorResume(error -> Mono.error(new AppsmithException(
-                        AppsmithError.GIT_ACTION_FAILED, GitCommandConstants.FETCH_REMOTE, error)))
+                .onErrorResume(error -> Mono.error(GitUtils.remoteHostNotAllowedOr(
+                        error,
+                        () -> new AppsmithException(
+                                AppsmithError.GIT_ACTION_FAILED, GitCommandConstants.FETCH_REMOTE, error))))
                 .flatMap(ignoreFetchString -> gitHandlingService
                         .listReferences(baseRefTransformationDTO, TRUE)
                         .flatMap(gitRefDTOs -> {
@@ -827,8 +831,10 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
                     Mono<String> refCreationMono = gitHandlingService
                             .createGitReference(
                                     baseRefTransformationDTO, createRefTransformationDTO, baseGitMetadata, refDTO)
-                            .onErrorResume(error -> Mono.error(new AppsmithException(
-                                    AppsmithError.GIT_ACTION_FAILED, "ref creation", error.getMessage())));
+                            .onErrorResume(error -> Mono.error(GitUtils.remoteHostNotAllowedOr(
+                                    error,
+                                    () -> new AppsmithException(
+                                            AppsmithError.GIT_ACTION_FAILED, "ref creation", error.getMessage()))));
 
                     return refCreationMono
                             .flatMap(ignoredString -> importService.importArtifactInWorkspaceFromGit(
@@ -929,8 +935,12 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
                 })
                 .onErrorResume(error -> {
                     log.error("An error occurred while creating reference. error {}", error.getMessage(), error);
-                    return Mono.error(new AppsmithException(
-                            AppsmithError.GIT_ACTION_FAILED, GitCommandConstants.CREATE_REF, error.getMessage()));
+                    return Mono.error(GitUtils.remoteHostNotAllowedOr(
+                            error,
+                            () -> new AppsmithException(
+                                    AppsmithError.GIT_ACTION_FAILED,
+                                    GitCommandConstants.CREATE_REF,
+                                    error.getMessage())));
                 })
                 .name(GitSpan.OPS_CREATE_BRANCH)
                 .tap(Micrometer.observation(observationRegistry));
@@ -1377,6 +1387,10 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
                                             // If the push fails remove all the cloned files from local repo
                                             return this.detachRemote(baseArtifactId, artifactType, gitType, true)
                                                     .flatMap(isDeleted -> {
+                                                        if (GitUtils.isRemoteHostNotAllowed(error)) {
+                                                            return Mono.error(new AppsmithException(
+                                                                    AppsmithError.GIT_REMOTE_HOST_NOT_ALLOWED));
+                                                        }
                                                         if (error instanceof TransportException
                                                                 && isInvalidSshKeyError(error)) {
                                                             return gitAnalyticsUtils
@@ -1625,8 +1639,12 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
                                                 error.getClass().getName(),
                                                 error.getMessage(),
                                                 gitArtifactMetadata.getIsRepoPrivate()))
-                                        .then(Mono.error(new AppsmithException(
-                                                AppsmithError.GIT_ACTION_FAILED, "commit", error.getMessage())));
+                                        .then(Mono.error(GitUtils.remoteHostNotAllowedOr(
+                                                error,
+                                                () -> new AppsmithException(
+                                                        AppsmithError.GIT_ACTION_FAILED,
+                                                        "commit",
+                                                        error.getMessage()))));
                             });
                 })
                 .flatMap(tuple2 -> {
