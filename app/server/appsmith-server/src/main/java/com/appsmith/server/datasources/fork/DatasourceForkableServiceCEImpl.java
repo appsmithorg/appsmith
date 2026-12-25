@@ -5,10 +5,13 @@ import com.appsmith.external.models.BaseDomain;
 import com.appsmith.external.models.Datasource;
 import com.appsmith.external.models.DatasourceStorage;
 import com.appsmith.external.models.DatasourceStorageDTO;
+import com.appsmith.server.constants.FieldName;
 import com.appsmith.server.datasources.base.DatasourceService;
 import com.appsmith.server.datasourcestorages.base.DatasourceStorageService;
 import com.appsmith.server.domains.NewAction;
 import com.appsmith.server.dtos.ForkingMetaDTO;
+import com.appsmith.server.exceptions.AppsmithError;
+import com.appsmith.server.exceptions.AppsmithException;
 import com.appsmith.server.fork.forkable.ForkableService;
 import com.appsmith.server.fork.forkable.ForkableServiceCE;
 import com.appsmith.server.solutions.DatasourcePermission;
@@ -56,7 +59,13 @@ public class DatasourceForkableServiceCEImpl implements ForkableServiceCE<Dataso
                 .filter(datasource -> datasource.getId() != null)
                 .collect(Collectors.toSet())
                 .flatMapMany(Flux::fromIterable)
-                .flatMap(datasource -> datasourceService.findByIdWithStorages(datasource.getId()));
+                .flatMap(datasource -> datasourceService.findByIdWithStorages(datasource.getId()))
+                // Ownership, not the forking user's permission: forking a public application copies datasources
+                // that the user cannot read.
+                .flatMap(datasource -> sourceMeta.getWorkspaceId().equals(datasource.getWorkspaceId())
+                        ? Mono.just(datasource)
+                        : Mono.error(new AppsmithException(
+                                AppsmithError.NO_RESOURCE_FOUND, FieldName.DATASOURCE, datasource.getId())));
     }
 
     @Override

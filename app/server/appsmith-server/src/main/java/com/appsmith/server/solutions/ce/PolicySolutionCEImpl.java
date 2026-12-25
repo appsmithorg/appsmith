@@ -162,12 +162,22 @@ public class PolicySolutionCEImpl implements PolicySolutionCE {
 
     @Override
     public Flux<Datasource> updateWithNewPoliciesToDatasourcesByDatasourceIdsWithoutPermission(
-            Set<String> ids, Map<String, Policy> datasourcePolicyMap, boolean addPolicyToObject) {
+            Set<String> ids, String workspaceId, Map<String, Policy> datasourcePolicyMap, boolean addPolicyToObject) {
 
-        // Find all the datasources without permission to update the policies.
+        // Find all the datasources without permission to update the policies, and change only those in the workspace.
         return datasourceRepository
                 .findByIdIn(List.copyOf(ids))
                 .switchIfEmpty(Mono.empty())
+                .filter(datasource -> {
+                    if (workspaceId.equals(datasource.getWorkspaceId())) {
+                        return true;
+                    }
+                    log.warn(
+                            "Skipped a policy change on datasource {} because it is outside workspace {}",
+                            datasource.getId(),
+                            workspaceId);
+                    return false;
+                })
                 .flatMap(datasource -> {
                     Datasource updatedDatasource;
                     if (addPolicyToObject) {

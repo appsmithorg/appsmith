@@ -26,7 +26,7 @@ public interface PolicySolutionCE {
             AclPermission permission, String permissionGroupId);
 
     Flux<Datasource> updateWithNewPoliciesToDatasourcesByDatasourceIdsWithoutPermission(
-            Set<String> ids, Map<String, Policy> datasourcePolicyMap, boolean addPolicyToObject);
+            Set<String> ids, String workspaceId, Map<String, Policy> datasourcePolicyMap, boolean addPolicyToObject);
 
     Flux<NewPage> updateWithApplicationPermissionsToAllItsPages(
             String applicationId, Map<String, Policy> newPagePoliciesMap, boolean addPolicyToObject);

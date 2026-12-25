@@ -1477,6 +1477,7 @@ public class ApplicationForkingServiceTests {
                                             // just messes with our test.
                                             app.setId(originalId);
                                             app.setName(originalName);
+                                            app.setWorkspaceId(workspace.getId());
                                             return app;
                                         })
                                         .flatMap(app -> applicationForkingService.forkApplications(
@@ -1704,6 +1705,7 @@ public class ApplicationForkingServiceTests {
                                             // just messes with our test.
                                             app.setId(originalId);
                                             app.setName(originalName);
+                                            app.setWorkspaceId(workspace.getId());
                                             return app;
                                         })
                                         .flatMap(app -> applicationForkingService.forkApplications(
