@@ -13,6 +13,7 @@ import com.appsmith.external.git.handler.FSGitHandler;
 import com.appsmith.git.configurations.GitServiceConfig;
 import com.appsmith.git.constants.CommonConstants;
 import com.appsmith.git.dto.CommitDTO;
+import com.appsmith.git.helpers.RestrictedGitHostException;
 import com.appsmith.server.constants.ArtifactType;
 import com.appsmith.server.domains.Artifact;
 import com.appsmith.server.domains.GitArtifactMetadata;
@@ -36,9 +37,11 @@ import com.appsmith.server.services.AnalyticsService;
 import com.appsmith.server.services.FeatureFlagService;
 import com.appsmith.server.services.GitArtifactHelper;
 import com.appsmith.server.services.SessionUserService;
+import com.appsmith.util.RestrictedHostFilter;
 import io.micrometer.observation.ObservationRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.eclipse.jgit.api.errors.CannotDeleteCurrentBranchException;
 import org.eclipse.jgit.api.errors.EmptyCommitException;
 import org.eclipse.jgit.api.errors.InvalidRemoteException;
@@ -62,6 +65,7 @@ import java.util.concurrent.TimeoutException;
 
 import static com.appsmith.external.git.constants.ce.GitConstantsCE.EMPTY_COMMIT_ERROR_MESSAGE;
 import static com.appsmith.external.git.constants.ce.GitConstantsCE.GIT_CONFIG_ERROR;
+import static com.appsmith.external.git.constants.ce.GitConstantsCE.GIT_REMOTE_HOST_NOT_ALLOWED_ERROR;
 import static java.lang.Boolean.TRUE;
 
 @Slf4j
@@ -97,6 +101,9 @@ public class GitFSServiceCEImpl implements GitHandlingServiceCE {
 
         try {
             GitUtils.convertSshUrlToBrowserSupportedUrl(gitConnectDTO.getRemoteUrl());
+            if (RestrictedHostFilter.isLiteralBlocked(GitUtils.getSshHost(gitConnectDTO.getRemoteUrl()))) {
+                errors.add(GIT_REMOTE_HOST_NOT_ALLOWED_ERROR);
+            }
         } catch (AppsmithException error) {
             errors.add("browserSupportedRemoteUrl");
         }
@@ -175,6 +182,11 @@ public class GitFSServiceCEImpl implements GitHandlingServiceCE {
         return false;
     }
 
+    /** The restricted-host policy refused the remote's host when the cause chain holds the refusal. */
+    private static boolean isRemoteHostNotAllowed(Throwable error) {
+        return ExceptionUtils.indexOfType(error, RestrictedGitHostException.class) != -1;
+    }
+
     public Mono<String> fetchRemoteRepository(
             GitConnectDTO gitConnectDTO, GitAuth gitAuth, ArtifactJsonTransformationDTO jsonTransformationDTO) {
         String workspaceId = jsonTransformationDTO.getWorkspaceId();
@@ -197,7 +209,9 @@ public class GitFSServiceCEImpl implements GitHandlingServiceCE {
                                     false)
                             .then(commonGitFileUtils.deleteLocalRepo(temporaryStorage))
                             .flatMap(isDeleted -> {
-                                if (error instanceof TransportException) {
+                                if (isRemoteHostNotAllowed(error)) {
+                                    return Mono.error(new AppsmithException(AppsmithError.GIT_REMOTE_HOST_NOT_ALLOWED));
+                                } else if (error instanceof TransportException) {
                                     AppsmithError transportError = isRemoteDefaultBranchMissing(error)
                                             ? AppsmithError.GIT_DEFAULT_BRANCH_NOT_FOUND
                                             : AppsmithError.INVALID_GIT_SSH_CONFIGURATION;
@@ -283,7 +297,9 @@ public class GitFSServiceCEImpl implements GitHandlingServiceCE {
 
                     AppsmithException appsmithException;
 
-                    if (error instanceof TransportException) {
+                    if (isRemoteHostNotAllowed(error)) {
+                        appsmithException = new AppsmithException(AppsmithError.GIT_REMOTE_HOST_NOT_ALLOWED);
+                    } else if (error instanceof TransportException) {
                         appsmithException = isRemoteDefaultBranchMissing(error)
                                 ? new AppsmithException(AppsmithError.GIT_DEFAULT_BRANCH_NOT_FOUND)
                                 : new AppsmithException(AppsmithError.INVALID_GIT_SSH_CONFIGURATION);

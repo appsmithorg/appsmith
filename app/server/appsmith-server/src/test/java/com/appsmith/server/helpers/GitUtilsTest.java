@@ -10,6 +10,8 @@ import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import net.minidev.json.JSONObject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -20,6 +22,7 @@ import java.util.UUID;
 import static com.appsmith.server.helpers.GitUtils.isArtifactConnectedToGit;
 import static com.appsmith.server.helpers.GitUtils.isDefaultBranchedArtifact;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -44,6 +47,32 @@ public class GitUtilsTest {
             assertThat(browserUrl).isEqualTo("https://bitbucket.org/team/repo");
             assertThat(provider).isEqualTo("bitbucket");
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "git@example.com:org/repo.git, example.com",
+        "ssh://git@example.com:2222/org/repo.git, example.com",
+        "git@Git.Example.COM:org/repo.git, Git.Example.COM",
+        "ssh://git@127.0.0.1:2222/org/repo.git, 127.0.0.1"
+    })
+    void should_returnHost_when_remoteUrlIsSsh(String remoteUrl, String expectedHost) {
+        // When
+        String host = GitUtils.getSshHost(remoteUrl);
+
+        // Then
+        assertThat(host).isEqualTo(expectedHost);
+    }
+
+    @Test
+    void should_throwInvalidGitConfiguration_when_remoteUrlIsNotSsh() {
+        // When / Then
+        assertThatThrownBy(() -> GitUtils.getSshHost("https://example.com/org/repo.git"))
+                .isInstanceOf(AppsmithException.class)
+                .hasMessage("Git configuration is invalid. Details: Remote URL is incorrect. Please add a URL in"
+                        + " standard format. Example: git@example.com:username/reponame.git")
+                .extracting(error -> ((AppsmithException) error).getAppErrorCode())
+                .isEqualTo(AppsmithError.INVALID_GIT_CONFIGURATION.getAppErrorCode());
     }
 
     @Test

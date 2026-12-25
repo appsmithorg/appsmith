@@ -204,6 +204,8 @@
                     <systemPropertyVariables>
                         <pf4j.pluginsDir>../dist/plugins</pf4j.pluginsDir>
                         <!-- Specify plugin directory -->
+                        <!-- Same default as surefire above: the Git ITs connect to a Testcontainers SSH server on loopback. -->
+                        <appsmith.test.bypass.ssrf>true</appsmith.test.bypass.ssrf>
                     </systemPropertyVariables>
                     <testSourceDirectory>src/test/it</testSourceDirectory>
                     <skipITs>${skipITs}</skipITs>

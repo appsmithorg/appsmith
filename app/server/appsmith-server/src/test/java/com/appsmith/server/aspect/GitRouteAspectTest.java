@@ -1,6 +1,8 @@
 package com.appsmith.server.aspect;
 
 import com.appsmith.external.git.constants.ce.RefType;
+import com.appsmith.git.dto.BashFunctionResult;
+import com.appsmith.git.service.BashService;
 import com.appsmith.server.annotations.GitRoute;
 import com.appsmith.server.artifacts.gitRoute.GitRouteArtifact;
 import com.appsmith.server.aspect.ce.GitRouteAspectCE;
@@ -14,12 +16,18 @@ import com.appsmith.server.exceptions.AppsmithError;
 import com.appsmith.server.exceptions.AppsmithException;
 import com.appsmith.server.git.constants.GitRouteOperation;
 import com.appsmith.server.services.GitArtifactHelper;
+import com.appsmith.util.RestrictedHostFilter;
 import io.micrometer.observation.ObservationRegistry;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
+import org.mockito.MockedConstruction;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.stubbing.Answer;
@@ -31,9 +39,13 @@ import reactor.test.StepVerifier;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.net.InetAddress;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -559,5 +571,145 @@ class GitRouteAspectTest {
                     assertThat(branches).containsExactly("main", "$(whoami)");
                 })
                 .verifyComplete();
+    }
+
+    // ---------------------- clone ----------------------
+
+    @ParameterizedTest
+    @ValueSource(strings = {"git@127.0.0.1:org/repo.git", "git@git.example.invalid:org/repo.git"})
+    void should_refuseClone_when_remoteHostIsRestrictedOrUnresolved(String remoteUrl) throws Exception {
+        // Given
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        try (MockedConstruction<BashService> bash = mockBashService(new ArrayList<>())) {
+            aspect =
+                    new GitRouteAspect(redis, gitProfileUtils, gitServiceConfig, gitRouteArtifact, observationRegistry);
+            Object ctx = cloneContext(remoteUrl);
+
+            // When
+            Mono<?> result = invokeMono("clone", new Class<?>[] {contextClass()}, ctx);
+
+            // Then
+            StepVerifier.create(result)
+                    .expectErrorSatisfies(error -> {
+                        assertThat(error).isInstanceOf(AppsmithException.class);
+                        assertThat(((AppsmithException) error).getAppErrorCode())
+                                .isEqualTo(AppsmithError.GIT_REMOTE_HOST_NOT_ALLOWED.getAppErrorCode());
+                        assertThat(error.getMessage())
+                                .isEqualTo(
+                                        "Appsmith can't connect to this Git remote because its host is not allowed.");
+                    })
+                    .verify();
+            verifyNoInteractions(bash.constructed().get(0));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "git@git.example.invalid:org/repo.git, git.example.invalid",
+        "git@bitbucket.org:org/repo.git, ssh.bitbucket.org"
+    })
+    void should_passEffectiveSshHost_when_filterIsDisabled(String remoteUrl, String expectedHost) throws Exception {
+        // Given
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(true);
+        List<Object[]> calls = new ArrayList<>();
+        try (MockedConstruction<BashService> bash = mockBashService(calls)) {
+            aspect =
+                    new GitRouteAspect(redis, gitProfileUtils, gitServiceConfig, gitRouteArtifact, observationRegistry);
+            Object ctx = cloneContext(remoteUrl);
+
+            // When
+            Mono<?> result = invokeMono("clone", new Class<?>[] {contextClass()}, ctx);
+
+            // Then
+            StepVerifier.create(result).expectNextCount(1).verifyComplete();
+            assertThat(calls).hasSize(1);
+            assertThat(calls.get(0))
+                    .startsWith("git.sh", "git_clone_and_checkout")
+                    .containsSequence(remoteUrl, expectedHost, "/git-root/");
+        }
+    }
+
+    @Test
+    void should_passResolvedAddress_when_remoteHostIsName() throws Exception {
+        // Given
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        RestrictedHostFilter.setAlwaysAllowedHostsForTesting("localhost");
+        String remoteUrl = "git@localhost:org/repo.git";
+        List<String> localhostAddresses = Arrays.stream(InetAddress.getAllByName("localhost"))
+                .map(InetAddress::getHostAddress)
+                .toList();
+        List<Object[]> calls = new ArrayList<>();
+        try (MockedConstruction<BashService> bash = mockBashService(calls)) {
+            aspect =
+                    new GitRouteAspect(redis, gitProfileUtils, gitServiceConfig, gitRouteArtifact, observationRegistry);
+            Object ctx = cloneContext(remoteUrl);
+
+            // When
+            Mono<?> result = invokeMono("clone", new Class<?>[] {contextClass()}, ctx);
+
+            // Then
+            StepVerifier.create(result).expectNextCount(1).verifyComplete();
+            assertThat(calls).hasSize(1);
+            List<Object> args = Arrays.asList(calls.get(0));
+            assertThat(args).startsWith("git.sh", "git_clone_and_checkout");
+            assertThat(localhostAddresses).contains((String) args.get(args.indexOf(remoteUrl) + 1));
+        }
+    }
+
+    @Test
+    void should_passAllowedAddress_when_cloningRemote() throws Exception {
+        // Given
+        RestrictedHostFilter.setSsrfFilterDisabledForTesting(false);
+        String remoteUrl = "git@203.0.113.10:org/repo.git";
+        List<Object[]> calls = new ArrayList<>();
+        try (MockedConstruction<BashService> bash = mockBashService(calls)) {
+            aspect =
+                    new GitRouteAspect(redis, gitProfileUtils, gitServiceConfig, gitRouteArtifact, observationRegistry);
+            Object ctx = cloneContext(remoteUrl);
+
+            // When
+            Mono<?> result = invokeMono("clone", new Class<?>[] {contextClass()}, ctx);
+
+            // Then
+            StepVerifier.create(result).expectNextCount(1).verifyComplete();
+            assertThat(calls).hasSize(1);
+            assertThat(calls.get(0))
+                    .startsWith("git.sh", "git_clone_and_checkout")
+                    .containsSequence(remoteUrl, "203.0.113.10", "/git-root/");
+        }
+    }
+
+    @AfterEach
+    void resetSsrfFilter() {
+        RestrictedHostFilter.resetSsrfFilterDisabledForTesting();
+        RestrictedHostFilter.clearAlwaysAllowedHostsForTesting();
+    }
+
+    private static MockedConstruction<BashService> mockBashService(List<Object[]> calls) {
+        return Mockito.mockConstruction(
+                BashService.class, Mockito.withSettings().defaultAnswer(invocation -> {
+                    calls.add(invocation.getArguments());
+                    return Mono.just(new BashFunctionResult("", 0, ""));
+                }));
+    }
+
+    private Object cloneContext(String remoteUrl) throws Exception {
+        Field redisUrl = GitRouteAspectCE.class.getDeclaredField("redisUrl");
+        redisUrl.setAccessible(true);
+        redisUrl.set(aspect, "redis://127.0.0.1:6379");
+        Mockito.lenient().when(gitServiceConfig.getGitRootPath()).thenReturn("/git-root/");
+        GitProfile profile = new GitProfile();
+        profile.setAuthorName("Test");
+        profile.setAuthorEmail("test@appsmith.com");
+        GitArtifactMetadata meta = new GitArtifactMetadata();
+        meta.setRemoteUrl(remoteUrl);
+        Object ctx = newContext();
+        setCtx(ctx, "gitProfile", profile);
+        setCtx(ctx, "gitKey", "private-key");
+        setCtx(ctx, "gitMeta", meta);
+        setCtx(ctx, "repoPath", "/git-root/workspace/app/repo");
+        setCtx(ctx, "branchStoreKey", "branchStore=key");
+        setCtx(ctx, "localBranches", List.of("main"));
+        return ctx;
     }
 }

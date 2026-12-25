@@ -51,6 +51,13 @@ import java.util.Set;
  *     MongoDB from {@link PlatformDatastoreHosts}. The plugin skips these checks when
  *     {@code APPSMITH_DISABLE_SSRF_FILTER} or {@code APPSMITH_DISABLE_MONGODB_SSRF_FILTER} is
  *     {@code true}.</li>
+ *     <li>Git SSH connections: the JGit session factory ({@code AppsmithSshdSessionFactory}) checks
+ *     every address it is about to connect to through
+ *     {@link #firstAllowedResolvedAddress(String, InetAddress[])}, and the in-memory Git path
+ *     ({@code GitRouteAspectCE}) resolves the remote's host once and pins the SSH connection to the
+ *     allowed address. Git connect and import also refuse a remote URL whose host
+ *     {@link #isLiteralBlocked(String)} blocks. All Git checks are skipped when
+ *     {@code APPSMITH_DISABLE_SSRF_FILTER} is {@code true}.</li>
  * </ul>
  *
  * <p>Not applied to the JDBC plugins (Postgres, MySQL, MSSQL, Oracle, Redshift, Snowflake,

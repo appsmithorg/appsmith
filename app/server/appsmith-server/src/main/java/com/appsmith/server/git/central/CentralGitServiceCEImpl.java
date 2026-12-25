@@ -101,6 +101,7 @@ import java.util.concurrent.TimeoutException;
 import static com.appsmith.external.git.constants.ce.GitConstantsCE.DEFAULT_COMMIT_MESSAGE;
 import static com.appsmith.external.git.constants.ce.GitConstantsCE.GIT_CONFIG_ERROR;
 import static com.appsmith.external.git.constants.ce.GitConstantsCE.GIT_PROFILE_ERROR;
+import static com.appsmith.external.git.constants.ce.GitConstantsCE.GIT_REMOTE_HOST_NOT_ALLOWED_ERROR;
 import static com.appsmith.external.git.constants.ce.GitSpanCE.OPS_COMMIT;
 import static com.appsmith.external.git.constants.ce.GitSpanCE.OPS_STATUS;
 import static com.appsmith.external.helpers.AppsmithBeanUtils.copyNestedNonNullProperties;
@@ -208,6 +209,10 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
 
         GitHandlingService gitHandlingService = gitHandlingServiceResolver.getGitHandlingService(gitType);
         Set<String> errors = gitHandlingService.validateGitConnectDTO(gitConnectDTO);
+
+        if (errors.contains(GIT_REMOTE_HOST_NOT_ALLOWED_ERROR)) {
+            return Mono.error(new AppsmithException(AppsmithError.GIT_REMOTE_HOST_NOT_ALLOWED));
+        }
 
         if (!CollectionUtils.isEmpty(errors)) {
             return Mono.error(new AppsmithException(
@@ -1155,6 +1160,10 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
 
         GitHandlingService gitHandlingService = gitHandlingServiceResolver.getGitHandlingService(gitType);
         Set<String> validationErrors = gitHandlingService.validateGitConnectDTO(gitConnectDTO);
+
+        if (validationErrors.contains(GIT_REMOTE_HOST_NOT_ALLOWED_ERROR)) {
+            return Mono.error(new AppsmithException(AppsmithError.GIT_REMOTE_HOST_NOT_ALLOWED));
+        }
 
         if (!CollectionUtils.isEmpty(validationErrors)) {
             return Mono.error(new AppsmithException(

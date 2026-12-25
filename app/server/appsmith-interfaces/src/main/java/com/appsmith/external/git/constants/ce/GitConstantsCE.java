@@ -26,6 +26,9 @@ public class GitConstantsCE {
     public static final String GIT_PROFILE_ERROR = "Unable to find git author configuration for logged-in user. You can"
             + " set up a git profile from the user profile section.";
 
+    // Validation error key for a remote URL whose host the restricted-host policy blocks.
+    public static final String GIT_REMOTE_HOST_NOT_ALLOWED_ERROR = "remoteUrlHost";
+
     public static final String RECONSTRUCT_PAGE = "reconstruct page";
 
     public class GitMetricConstantsCE {
