@@ -2,11 +2,12 @@ package com.appsmith.server.authentication.handlers;
 
 import com.appsmith.server.domains.LoginSource;
 import com.appsmith.server.domains.User;
+import com.appsmith.server.dtos.SsoSignIn;
 import com.appsmith.server.exceptions.AppsmithError;
 import com.appsmith.server.exceptions.AppsmithOAuth2AuthenticationException;
-import com.appsmith.server.helpers.UserOrganizationHelper;
 import com.appsmith.server.helpers.ce.bridge.BridgeUpdate;
 import com.appsmith.server.repositories.UserRepository;
+import com.appsmith.server.services.SsoIdentityLinkService;
 import com.appsmith.server.services.UserService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -30,6 +31,8 @@ import reactor.test.StepVerifier;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -41,13 +44,13 @@ import static org.mockito.Mockito.when;
 
 /**
  * The OIDC sign-in (Google and an OIDC provider), from {@code checkAndCreateUser}, which runs after the provider's
- * tokens are validated. The sign-in reaches the existing account that has the email the provider sends.
+ * tokens are validated. The identity link service reaches the existing account, and admits it with the check the
+ * sign-in passes it.
  */
 @ExtendWith(MockitoExtension.class)
 class CustomOidcUserServiceImplTest {
 
     private static final String EMAIL = "oidc-user@example.com";
-    private static final String ORGANIZATION_ID = "organization-id";
 
     @Mock
     private UserRepository repository;
@@ -56,17 +59,17 @@ class CustomOidcUserServiceImplTest {
     private UserService userService;
 
     @Mock
-    private UserOrganizationHelper userOrganizationHelper;
+    private SsoIdentityLinkService ssoIdentityLinkService;
 
     @InjectMocks
     private CustomOidcUserServiceImpl service;
 
-    /** The sign-in finds {@code account} by its email. */
+    /** The identity link service reaches {@code account} and admits it as the sign-in asks. */
+    @SuppressWarnings("unchecked")
     private void reachExistingAccount(User account) {
-        when(userOrganizationHelper.getCurrentUserOrganizationId()).thenReturn(Mono.just(ORGANIZATION_ID));
-        when(repository.findByEmailAndOrganizationId(EMAIL, ORGANIZATION_ID)).thenReturn(Mono.just(account));
-        when(repository.findFirstByEmailIgnoreCaseAndOrganizationIdOrderByCreatedAtDesc(EMAIL, ORGANIZATION_ID))
-                .thenReturn(Mono.empty());
+        when(ssoIdentityLinkService.findOrCreateUser(any(SsoSignIn.class), any(Function.class), any(Supplier.class)))
+                .thenAnswer(invocation ->
+                        invocation.<Function<User, Mono<User>>>getArgument(1).apply(account));
     }
 
     /**
