@@ -472,6 +472,14 @@ public class NewActionServiceCEImpl extends BaseService<NewActionRepository, New
                                                     AppsmithError.PUBLIC_APP_NO_PERMISSION_GROUP));
                                         }
 
+                                        Datasource datasource = authorizedDatasourceById.get(entry.getKey());
+                                        // As when an action is saved, only datasources in the application's workspace
+                                        // are shared.
+                                        if (!Objects.equals(
+                                                application.getWorkspaceId(), datasource.getWorkspaceId())) {
+                                            return Mono.empty();
+                                        }
+
                                         Policy executePolicy = Policy.builder()
                                                 .permission(EXECUTE_DATASOURCES.getValue())
                                                 .permissionGroups(Set.of(publicPermissionGroupId))
@@ -480,7 +488,7 @@ public class NewActionServiceCEImpl extends BaseService<NewActionRepository, New
                                                 Map.of(EXECUTE_DATASOURCES.getValue(), executePolicy);
 
                                         Datasource updatedDatasource = policySolution.addPoliciesToExistingObject(
-                                                datasourcePolicyMap, authorizedDatasourceById.get(entry.getKey()));
+                                                datasourcePolicyMap, datasource);
 
                                         return datasourceService.save(updatedDatasource, false);
                                     }));
