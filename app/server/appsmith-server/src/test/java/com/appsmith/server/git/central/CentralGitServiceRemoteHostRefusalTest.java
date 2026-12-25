@@ -35,7 +35,9 @@ import io.micrometer.observation.ObservationRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
@@ -51,7 +53,6 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -124,6 +125,11 @@ class CentralGitServiceRemoteHostRefusalTest {
     @Mock
     private GitArtifactHelper gitArtifactHelper;
 
+    @Spy
+    private ObservationRegistry observationRegistry = ObservationRegistry.NOOP;
+
+    @Spy
+    @InjectMocks
     private CentralGitServiceCEImpl service;
 
     @BeforeEach
@@ -137,27 +143,6 @@ class CentralGitServiceRemoteHostRefusalTest {
         when(gitRedisUtils.acquireGitLock(any(), anyString(), anyString(), anyBoolean()))
                 .thenReturn(Mono.just(true));
         when(gitRedisUtils.releaseFileLock(any(), anyString(), anyBoolean())).thenReturn(Mono.just(true));
-
-        service = spy(new CentralGitServiceCEImpl(
-                gitRedisUtils,
-                gitProfileUtils,
-                gitAnalyticsUtils,
-                userDataService,
-                sessionUserService,
-                gitArtifactHelperResolver,
-                gitHandlingServiceResolver,
-                gitPrivateRepoHelper,
-                gitDeployKeysRepository,
-                datasourceService,
-                datasourcePermission,
-                workspaceService,
-                pluginService,
-                importService,
-                exportService,
-                gitAutoCommitHelper,
-                gitDiscardChangesAsyncEventManager,
-                transactionalOperator,
-                ObservationRegistry.NOOP));
     }
 
     @Test

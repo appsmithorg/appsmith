@@ -9,7 +9,6 @@ import com.appsmith.server.domains.Application;
 import com.appsmith.server.domains.GitArtifactMetadata;
 import com.appsmith.server.domains.GitAuth;
 import com.appsmith.server.domains.GitProfile;
-import com.appsmith.server.domains.User;
 import com.appsmith.server.domains.Workspace;
 import com.appsmith.server.dtos.GitConnectDTO;
 import com.appsmith.server.exceptions.AppsmithError;
@@ -42,6 +41,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 /** Commit and connect keep a refused remote host as {@link AppsmithError#GIT_REMOTE_HOST_NOT_ALLOWED}. */
 @SpringBootTest
@@ -102,36 +103,36 @@ class GitRemoteHostRefusalTests {
     @Test
     @WithUserDetails("api_user")
     void should_reportRemoteHostNotAllowed_when_commitPushIsRefused() {
-        // Given
-        doReturn(Mono.just("pushed")).when(fsGitHandler).pushArtifact(any(Path.class), any(), any(), any(), any());
-        Application application = connect(createApplicationWithDeployKey()).block();
-        doReturn(Mono.error(refusedConnection()))
+        // Given: the push during connect succeeds, the push of the next commit is refused
+        doReturn(Mono.just("pushed"), Mono.error(refusedConnection()))
                 .when(fsGitHandler)
                 .pushArtifact(any(Path.class), any(), any(), any(), any());
         CommitDTO commitDTO = new CommitDTO();
         commitDTO.setMessage("commit");
 
         // When
-        Mono<String> result = centralGitService.commitArtifact(
-                commitDTO, application.getId(), ArtifactType.APPLICATION, GitType.FILE_SYSTEM);
+        Mono<String> result = createApplicationWithDeployKey()
+                .flatMap(this::connect)
+                .flatMap(application -> centralGitService.commitArtifact(
+                        commitDTO, application.getId(), ArtifactType.APPLICATION, GitType.FILE_SYSTEM));
 
         // Then
         StepVerifier.create(result)
                 .expectErrorSatisfies(this::assertRemoteHostNotAllowed)
                 .verify();
+        verify(fsGitHandler, times(2)).pushArtifact(any(Path.class), any(), any(), any(), any());
     }
 
     @Test
     @WithUserDetails("api_user")
     void should_reportRemoteHostNotAllowed_when_connectPushIsRefused() {
         // Given
-        Application application = createApplicationWithDeployKey();
         doReturn(Mono.error(refusedConnection()))
                 .when(fsGitHandler)
                 .pushArtifact(any(Path.class), any(), any(), any(), any());
 
         // When
-        Mono<Application> result = connect(application);
+        Mono<Application> result = createApplicationWithDeployKey().flatMap(this::connect);
 
         // Then
         StepVerifier.create(result)
@@ -139,27 +140,31 @@ class GitRemoteHostRefusalTests {
                 .verify();
     }
 
-    private Application createApplicationWithDeployKey() {
-        User apiUser = userService.findByEmail("api_user").block();
-        Workspace toCreate = new Workspace();
-        toCreate.setName("Workspace_" + UUID.randomUUID());
-        Workspace workspace =
-                workspaceService.create(toCreate, apiUser, Boolean.FALSE).block();
-        Application application = new Application();
-        application.setName("Application_" + UUID.randomUUID());
-        application.setWorkspaceId(workspace.getId());
-        Application created =
-                applicationPageService.createApplication(application).block();
-
-        GitAuth gitAuth = new GitAuth();
-        gitAuth.setPublicKey("public-key");
-        gitAuth.setPrivateKey("private-key");
-        GitArtifactMetadata gitArtifactMetadata = new GitArtifactMetadata();
-        gitArtifactMetadata.setGitAuth(gitAuth);
-        gitArtifactMetadata.setDefaultApplicationId(created.getId());
-        gitArtifactMetadata.setRepoName("testRepo");
-        created.setGitApplicationMetadata(gitArtifactMetadata);
-        return applicationService.save(created).block();
+    private Mono<Application> createApplicationWithDeployKey() {
+        return userService
+                .findByEmail("api_user")
+                .flatMap(apiUser -> {
+                    Workspace toCreate = new Workspace();
+                    toCreate.setName("Workspace_" + UUID.randomUUID());
+                    return workspaceService.create(toCreate, apiUser, Boolean.FALSE);
+                })
+                .flatMap(workspace -> {
+                    Application application = new Application();
+                    application.setName("Application_" + UUID.randomUUID());
+                    application.setWorkspaceId(workspace.getId());
+                    return applicationPageService.createApplication(application);
+                })
+                .flatMap(created -> {
+                    GitAuth gitAuth = new GitAuth();
+                    gitAuth.setPublicKey("public-key");
+                    gitAuth.setPrivateKey("private-key");
+                    GitArtifactMetadata gitArtifactMetadata = new GitArtifactMetadata();
+                    gitArtifactMetadata.setGitAuth(gitAuth);
+                    gitArtifactMetadata.setDefaultApplicationId(created.getId());
+                    gitArtifactMetadata.setRepoName("testRepo");
+                    created.setGitApplicationMetadata(gitArtifactMetadata);
+                    return applicationService.save(created);
+                });
     }
 
     private Mono<Application> connect(Application application) {
