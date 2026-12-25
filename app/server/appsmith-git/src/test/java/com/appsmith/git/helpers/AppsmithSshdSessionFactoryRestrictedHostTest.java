@@ -29,8 +29,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 class AppsmithSshdSessionFactoryRestrictedHostTest {
@@ -66,7 +64,8 @@ class AppsmithSshdSessionFactoryRestrictedHostTest {
         // Then
         assertThat(error)
                 .isInstanceOf(TransportException.class)
-                .hasRootCauseInstanceOf(RestrictedGitHostException.class);
+                .hasRootCauseInstanceOf(RestrictedGitHostException.class)
+                .hasRootCauseMessage("Git remote host is not allowed.");
         assertThat(connected.getCount()).as("connections to the listener").isEqualTo(1);
     }
 
@@ -81,7 +80,8 @@ class AppsmithSshdSessionFactoryRestrictedHostTest {
         // Then
         assertThat(error)
                 .isInstanceOf(TransportException.class)
-                .hasRootCauseInstanceOf(RestrictedGitHostException.class);
+                .hasRootCauseInstanceOf(RestrictedGitHostException.class)
+                .hasRootCauseMessage("Git remote host is not allowed.");
         assertThat(connected.getCount()).as("connections to the listener").isEqualTo(1);
     }
 
@@ -106,10 +106,13 @@ class AppsmithSshdSessionFactoryRestrictedHostTest {
     @ParameterizedTest
     @MethodSource("refusedAddresses")
     void should_refuseConnectAddress_when_policyBlocksIt(InetSocketAddress address) {
-        // When / Then
-        assertThatThrownBy(() -> GitRemoteHostPolicy.checkConnectAddress(address))
-                .isInstanceOf(RestrictedGitHostException.class)
-                .hasMessage("Git remote host is not allowed.");
+        // Given: address comes from refusedAddresses()
+
+        // When
+        Throwable error = catchThrowable(() -> GitRemoteHostPolicy.checkConnectAddress(address));
+
+        // Then
+        assertThat(error).isInstanceOf(RestrictedGitHostException.class).hasMessage("Git remote host is not allowed.");
     }
 
     @Test
@@ -118,8 +121,11 @@ class AppsmithSshdSessionFactoryRestrictedHostTest {
         InetSocketAddress address =
                 new InetSocketAddress(InetAddress.getByAddress("git.internal.example", new byte[] {10, 1, 2, 3}), 22);
 
-        // When / Then
-        assertThatCode(() -> GitRemoteHostPolicy.checkConnectAddress(address)).doesNotThrowAnyException();
+        // When
+        Throwable error = catchThrowable(() -> GitRemoteHostPolicy.checkConnectAddress(address));
+
+        // Then
+        assertThat(error).isNull();
     }
 
     @Test
@@ -128,8 +134,11 @@ class AppsmithSshdSessionFactoryRestrictedHostTest {
         RestrictedHostFilter.setSsrfFilterDisabledForTesting(true);
         InetSocketAddress address = InetSocketAddress.createUnresolved("git.internal.example", 22);
 
-        // When / Then
-        assertThatCode(() -> GitRemoteHostPolicy.checkConnectAddress(address)).doesNotThrowAnyException();
+        // When
+        Throwable error = catchThrowable(() -> GitRemoteHostPolicy.checkConnectAddress(address));
+
+        // Then
+        assertThat(error).isNull();
     }
 
     static Stream<InetSocketAddress> refusedAddresses() throws IOException {

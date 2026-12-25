@@ -22,7 +22,7 @@ import java.util.UUID;
 import static com.appsmith.server.helpers.GitUtils.isArtifactConnectedToGit;
 import static com.appsmith.server.helpers.GitUtils.isDefaultBranchedArtifact;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -57,6 +57,8 @@ public class GitUtilsTest {
         "ssh://git@127.0.0.1:2222/org/repo.git, 127.0.0.1"
     })
     void should_returnHost_when_remoteUrlIsSsh(String remoteUrl, String expectedHost) {
+        // Given: remoteUrl and expectedHost come from the CSV source
+
         // When
         String host = GitUtils.getSshHost(remoteUrl);
 
@@ -66,12 +68,18 @@ public class GitUtilsTest {
 
     @Test
     void should_throwInvalidGitConfiguration_when_remoteUrlIsNotSsh() {
-        // When / Then
-        assertThatThrownBy(() -> GitUtils.getSshHost("https://example.com/org/repo.git"))
+        // Given
+        String remoteUrl = "https://example.com/org/repo.git";
+
+        // When
+        Throwable error = catchThrowable(() -> GitUtils.getSshHost(remoteUrl));
+
+        // Then
+        assertThat(error)
                 .isInstanceOf(AppsmithException.class)
                 .hasMessage("Git configuration is invalid. Details: Remote URL is incorrect. Please add a URL in"
                         + " standard format. Example: git@example.com:username/reponame.git")
-                .extracting(error -> ((AppsmithException) error).getAppErrorCode())
+                .extracting(thrown -> ((AppsmithException) thrown).getAppErrorCode())
                 .isEqualTo(AppsmithError.INVALID_GIT_CONFIGURATION.getAppErrorCode());
     }
 
