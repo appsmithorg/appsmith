@@ -23,6 +23,7 @@ import com.appsmith.server.repositories.McpKeyRepository;
 import com.appsmith.server.repositories.McpTokenRepository;
 import com.appsmith.server.repositories.UserRepository;
 import com.appsmith.server.services.ce.McpTokenServiceCEImpl;
+import org.bson.Document;
 import org.bson.types.ObjectId;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,7 +38,14 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
+import org.springframework.mock.web.server.MockServerWebExchange;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.ReactiveSecurityContextHolder;
+import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
 import org.springframework.transaction.reactive.TransactionalOperator;
+import org.springframework.web.filter.reactive.ServerWebExchangeContextFilter;
+import org.springframework.web.server.WebSession;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
@@ -47,6 +55,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -54,7 +63,9 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -88,6 +99,9 @@ class McpTokenServiceImplTest {
 
     @Mock
     private TransactionalOperator transactionalOperator;
+
+    @Mock
+    private SessionUserService sessionUserService;
 
     @Captor
     private ArgumentCaptor<McpKey> mcpKeyCaptor;
@@ -130,13 +144,16 @@ class McpTokenServiceImplTest {
                 mcpKeyRepository,
                 mcpTokenRepository,
                 mcpTokenCache,
-                transactionalOperator);
+                transactionalOperator,
+                sessionUserService);
 
         user = new User();
         user.setId("user-id");
         user.setEmail("actor@example.com");
         user.setOrganizationId("orgId");
         user.setIsEnabled(true);
+        // A token is issued for the account as it is stored when it is issued.
+        when(userRepository.findById(user.getId())).thenReturn(Mono.just(user));
     }
 
     // Detaches the log capture that captureServiceLogs attached, so it never leaks into another test.
@@ -465,7 +482,7 @@ class McpTokenServiceImplTest {
         McpTokenResponseDTO generated = createToken("Claude Desktop", 30);
         when(mcpTokenCache.get(generated.id()))
                 .thenReturn(Mono.just(new McpTokenCache.Entry(
-                        user.getId(), persistedToken.getTokenHash(), persistedToken.getExpiresAt())));
+                        user.getId(), persistedToken.getTokenHash(), persistedToken.getExpiresAt(), null)));
         when(userRepository.findById(user.getId())).thenReturn(Mono.just(user));
 
         StepVerifier.create(service.authenticate(generated.token()))
@@ -480,7 +497,7 @@ class McpTokenServiceImplTest {
         McpTokenResponseDTO generated = createToken("Claude Desktop", 30);
         when(mcpTokenCache.get(generated.id()))
                 .thenReturn(Mono.just(new McpTokenCache.Entry(
-                        user.getId(), persistedToken.getTokenHash(), persistedToken.getExpiresAt())));
+                        user.getId(), persistedToken.getTokenHash(), persistedToken.getExpiresAt(), null)));
         when(userRepository.findById(user.getId())).thenReturn(Mono.just(user));
         mcpConfig.setEnabled(false);
         when(organizationService.getCurrentUserOrganization()).thenReturn(Mono.just(organization));
@@ -516,7 +533,7 @@ class McpTokenServiceImplTest {
         McpTokenResponseDTO generated = createToken("Claude Desktop", 30);
         when(mcpTokenCache.get(generated.id()))
                 .thenReturn(Mono.just(new McpTokenCache.Entry(
-                        user.getId(), persistedToken.getTokenHash(), persistedToken.getExpiresAt())));
+                        user.getId(), persistedToken.getTokenHash(), persistedToken.getExpiresAt(), null)));
         when(userRepository.findById(user.getId())).thenReturn(Mono.just(user));
 
         StepVerifier.create(service.authenticateCached(generated.token()))
@@ -531,10 +548,10 @@ class McpTokenServiceImplTest {
     @Test
     void should_completeEmptyWithoutStoreRead_whenAuthenticateCachedCannotAccept() {
         McpTokenResponseDTO generated = createToken("Claude Desktop", 30);
-        McpTokenCache.Entry live =
-                new McpTokenCache.Entry(user.getId(), persistedToken.getTokenHash(), persistedToken.getExpiresAt());
+        McpTokenCache.Entry live = new McpTokenCache.Entry(
+                user.getId(), persistedToken.getTokenHash(), persistedToken.getExpiresAt(), null);
         McpTokenCache.Entry expired = new McpTokenCache.Entry(
-                user.getId(), persistedToken.getTokenHash(), Instant.now().minusSeconds(60));
+                user.getId(), persistedToken.getTokenHash(), Instant.now().minusSeconds(60), null);
 
         // Cache miss.
         when(mcpTokenCache.get(generated.id())).thenReturn(Mono.empty());
@@ -667,7 +684,7 @@ class McpTokenServiceImplTest {
         user.setIsBlocked(true);
         when(mcpTokenCache.get(generated.id()))
                 .thenReturn(Mono.just(new McpTokenCache.Entry(
-                        user.getId(), persistedToken.getTokenHash(), persistedToken.getExpiresAt())));
+                        user.getId(), persistedToken.getTokenHash(), persistedToken.getExpiresAt(), null)));
         when(userRepository.findById(user.getId())).thenReturn(Mono.just(user));
 
         // When
@@ -675,6 +692,327 @@ class McpTokenServiceImplTest {
 
         // Then
         StepVerifier.create(result).verifyComplete();
+    }
+
+    @Test
+    void should_completeEmpty_when_tokenIsOfAnEarlierGenerationThanItsOwner() {
+        // Given: a token issued before the owner's generation was raised
+        McpTokenResponseDTO generated = createToken("Claude Desktop", 30);
+        user.setMcpTokenGeneration(1);
+        when(mcpTokenRepository.findByMcpKeyIdAndStatus(generated.id(), McpTokenStatus.ACTIVE))
+                .thenReturn(Flux.just(persistedToken));
+
+        // When
+        Mono<User> result = service.authenticate(generated.token());
+
+        // Then
+        StepVerifier.create(result).verifyComplete();
+    }
+
+    @Test
+    void should_refuseFastPath_when_cacheEntryIsOfAnEarlierGenerationThanItsOwner() {
+        // Given: a cache entry written for a token issued before the owner's generation was raised
+        McpTokenResponseDTO generated = createToken("Claude Desktop", 30);
+        when(mcpTokenCache.get(generated.id()))
+                .thenReturn(Mono.just(new McpTokenCache.Entry(
+                        user.getId(),
+                        persistedToken.getTokenHash(),
+                        persistedToken.getExpiresAt(),
+                        persistedToken.getGeneration())));
+        user.setMcpTokenGeneration(1);
+
+        // When
+        Mono<User> result = service.authenticateCached(generated.token());
+
+        // Then
+        StepVerifier.create(result).verifyComplete();
+    }
+
+    @Test
+    void should_issueTheTokenAndItsCacheEntryWithTheOwnersGeneration_when_createSucceeds() {
+        // Given
+        user.setMcpTokenGeneration(3);
+
+        // When
+        McpTokenResponseDTO generated = createToken("Claude Desktop", 30);
+
+        // Then: the token is accepted from the cache and from the store
+        assertThat(persistedToken.getGeneration()).isEqualTo(3);
+        ArgumentCaptor<McpTokenCache.Entry> entry = ArgumentCaptor.forClass(McpTokenCache.Entry.class);
+        verify(mcpTokenCache).put(eq(generated.id()), entry.capture());
+        assertThat(entry.getValue().generation()).isEqualTo(3);
+        when(mcpTokenCache.get(generated.id())).thenReturn(Mono.just(entry.getValue()));
+        StepVerifier.create(service.authenticateCached(generated.token()))
+                .expectNext(user)
+                .verifyComplete();
+    }
+
+    @Test
+    void should_issueNoToken_when_theOwnerHasAnAccessResetPendingAtCreate() {
+        // Given
+        stubCreatePersistence();
+        user.setAccessResetPendingSince(Instant.now());
+
+        // When
+        Mono<McpTokenResponseDTO> result = service.create(user, "Claude Desktop", 30);
+
+        // Then
+        StepVerifier.create(result)
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(AppsmithException.class, refused -> assertThat(refused.getError())
+                                .isEqualTo(AppsmithError.UNAUTHORIZED_ACCESS))
+                        .hasMessage(AppsmithError.UNAUTHORIZED_ACCESS.getMessage()))
+                .verify();
+        verify(mcpKeyRepository, never()).save(any(McpKey.class));
+        verify(mcpTokenRepository, never()).save(any(McpToken.class));
+    }
+
+    @Test
+    void should_issueNoToken_when_theSessionOfTheRequestIsNoLongerStored() {
+        // Given: a request authenticated with a session that the session store no longer holds
+        stubCreatePersistence();
+        MockServerWebExchange exchange = exchangeWithStartedSession();
+        when(sessionUserService.isSessionStored(sessionIdOf(exchange))).thenReturn(Mono.just(false));
+
+        // When
+        Mono<McpTokenResponseDTO> result = service.create(user, "Claude Desktop", 30)
+                .contextWrite(
+                        context -> context.put(ServerWebExchangeContextFilter.EXCHANGE_CONTEXT_ATTRIBUTE, exchange));
+
+        // Then
+        StepVerifier.create(result)
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(AppsmithException.class, refused -> assertThat(refused.getError())
+                                .isEqualTo(AppsmithError.UNAUTHORIZED_ACCESS))
+                        .hasMessage(AppsmithError.UNAUTHORIZED_ACCESS.getMessage()))
+                .verify();
+        verify(mcpKeyRepository, never()).save(any(McpKey.class));
+        verify(mcpTokenRepository, never()).save(any(McpToken.class));
+    }
+
+    @Test
+    void should_issueTheToken_when_theSessionOfTheRequestIsStored() {
+        // Given
+        stubCreatePersistence();
+        MockServerWebExchange exchange = exchangeWithStartedSession();
+        when(sessionUserService.isSessionStored(sessionIdOf(exchange))).thenReturn(Mono.just(true));
+
+        // When
+        Mono<McpTokenResponseDTO> result = service.create(user, "Claude Desktop", 30)
+                .contextWrite(
+                        context -> context.put(ServerWebExchangeContextFilter.EXCHANGE_CONTEXT_ATTRIBUTE, exchange));
+
+        // Then
+        StepVerifier.create(result).expectNextCount(1).verifyComplete();
+        verify(mcpTokenRepository).save(any(McpToken.class));
+    }
+
+    @Test
+    void should_issueNoToken_when_theRequestWasSignedInWithAPasswordAndTheOwnerHoldsNone() {
+        // Given: a request without a session, signed in with a password that the account no longer holds
+        stubCreatePersistence();
+        user.setPassword(null);
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/api/v1/mcp/tokens"));
+
+        // When
+        Mono<McpTokenResponseDTO> result = service.create(user, "Claude Desktop", 30)
+                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(
+                        UsernamePasswordAuthenticationToken.authenticated(user, null, List.of())))
+                .contextWrite(
+                        context -> context.put(ServerWebExchangeContextFilter.EXCHANGE_CONTEXT_ATTRIBUTE, exchange));
+
+        // Then
+        StepVerifier.create(result)
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(AppsmithException.class, refused -> assertThat(refused.getError())
+                                .isEqualTo(AppsmithError.UNAUTHORIZED_ACCESS))
+                        .hasMessage(AppsmithError.UNAUTHORIZED_ACCESS.getMessage()))
+                .verify();
+        verify(mcpKeyRepository, never()).save(any(McpKey.class));
+        verify(mcpTokenRepository, never()).save(any(McpToken.class));
+    }
+
+    @Test
+    void should_issueNoToken_when_aStoredSessionWasSignedInWithAPasswordAndTheOwnerHoldsNone() {
+        // Given: a request with a session that is still stored, signed in with a password the account no longer holds
+        stubCreatePersistence();
+        user.setPassword(null);
+        MockServerWebExchange exchange = exchangeWithStartedSession();
+        lenient()
+                .when(sessionUserService.isSessionStored(sessionIdOf(exchange)))
+                .thenReturn(Mono.just(true));
+
+        // When
+        Mono<McpTokenResponseDTO> result = service.create(user, "Claude Desktop", 30)
+                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(
+                        UsernamePasswordAuthenticationToken.authenticated(user, null, List.of())))
+                .contextWrite(
+                        context -> context.put(ServerWebExchangeContextFilter.EXCHANGE_CONTEXT_ATTRIBUTE, exchange));
+
+        // Then
+        StepVerifier.create(result)
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(AppsmithException.class, refused -> assertThat(refused.getError())
+                                .isEqualTo(AppsmithError.UNAUTHORIZED_ACCESS))
+                        .hasMessage(AppsmithError.UNAUTHORIZED_ACCESS.getMessage()))
+                .verify();
+        verify(mcpTokenRepository, never()).save(any(McpToken.class));
+    }
+
+    @Test
+    void should_rotateNoToken_when_theRequestWasSignedInWithAPasswordAndTheOwnerHoldsNone() {
+        // Given
+        createToken("CI pipeline", 30);
+        stubRotatePersistence(persistedKey);
+        clearInvocations(mcpTokenRepository);
+        user.setPassword(null);
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/api/v1/mcp/tokens"));
+
+        // When
+        Mono<McpTokenResponseDTO> result = service.rotate(user, persistedKey.getId())
+                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(
+                        UsernamePasswordAuthenticationToken.authenticated(user, null, List.of())))
+                .contextWrite(
+                        context -> context.put(ServerWebExchangeContextFilter.EXCHANGE_CONTEXT_ATTRIBUTE, exchange));
+
+        // Then: the active token is not retired, and no new one is issued
+        StepVerifier.create(result)
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(AppsmithException.class, refused -> assertThat(refused.getError())
+                                .isEqualTo(AppsmithError.UNAUTHORIZED_ACCESS))
+                        .hasMessage(AppsmithError.UNAUTHORIZED_ACCESS.getMessage()))
+                .verify();
+        verify(mcpTokenRepository, never())
+                .updateByMcpKeyIdAndStatus(anyString(), any(McpTokenStatus.class), any(Update.class));
+        verify(mcpTokenRepository, never()).save(any(McpToken.class));
+    }
+
+    @Test
+    void should_issueTheToken_when_theRequestWasSignedInWithAPasswordTheOwnerHolds() {
+        // Given
+        stubCreatePersistence();
+        user.setPassword("stored-password-hash");
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/api/v1/mcp/tokens"));
+
+        // When
+        Mono<McpTokenResponseDTO> result = service.create(user, "Claude Desktop", 30)
+                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(
+                        UsernamePasswordAuthenticationToken.authenticated(user, null, List.of())))
+                .contextWrite(
+                        context -> context.put(ServerWebExchangeContextFilter.EXCHANGE_CONTEXT_ATTRIBUTE, exchange));
+
+        // Then
+        StepVerifier.create(result).expectNextCount(1).verifyComplete();
+        verify(mcpTokenRepository).save(any(McpToken.class));
+    }
+
+    @Test
+    void should_issueTheToken_when_theRequestWasSignedInThroughSsoAndTheOwnerHoldsNoPassword() {
+        // Given
+        stubCreatePersistence();
+        user.setPassword(null);
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/api/v1/mcp/tokens"));
+
+        // When
+        Mono<McpTokenResponseDTO> result = service.create(user, "Claude Desktop", 30)
+                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(
+                        new OAuth2AuthenticationToken(user, List.of(), "google")))
+                .contextWrite(
+                        context -> context.put(ServerWebExchangeContextFilter.EXCHANGE_CONTEXT_ATTRIBUTE, exchange));
+
+        // Then
+        StepVerifier.create(result).expectNextCount(1).verifyComplete();
+        verify(mcpTokenRepository).save(any(McpToken.class));
+    }
+
+    @Test
+    void should_issueTheRotatedTokenWithTheOwnersGeneration_when_rotateSucceeds() {
+        // Given
+        createToken("CI pipeline", 30);
+        stubRotatePersistence(persistedKey);
+        user.setMcpTokenGeneration(3);
+
+        // When
+        Mono<McpTokenResponseDTO> result = service.rotate(user, persistedKey.getId());
+
+        // Then
+        StepVerifier.create(result).expectNextCount(1).verifyComplete();
+        assertThat(persistedToken.getGeneration()).isEqualTo(3);
+    }
+
+    @Test
+    void should_issueNoToken_when_theOwnerHasAnAccessResetPendingAtRotate() {
+        // Given
+        createToken("CI pipeline", 30);
+        stubRotatePersistence(persistedKey);
+        clearInvocations(mcpTokenRepository);
+        user.setAccessResetPendingSince(Instant.now());
+
+        // When
+        Mono<McpTokenResponseDTO> result = service.rotate(user, persistedKey.getId());
+
+        // Then: the active token is not retired, and no new one is issued
+        StepVerifier.create(result)
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(AppsmithException.class, refused -> assertThat(refused.getError())
+                                .isEqualTo(AppsmithError.UNAUTHORIZED_ACCESS))
+                        .hasMessage(AppsmithError.UNAUTHORIZED_ACCESS.getMessage()))
+                .verify();
+        verify(mcpTokenRepository, never())
+                .updateByMcpKeyIdAndStatus(anyString(), any(McpTokenStatus.class), any(Update.class));
+        verify(mcpTokenRepository, never()).save(any(McpToken.class));
+    }
+
+    @Test
+    void should_revokeEveryKeyAndActiveTokenAndEvictThem_when_allOfAUsersKeysAreRevoked() {
+        // Given: a live key, and a key that was revoked before
+        McpKey live = liveKey("key-live", "Claude Desktop");
+        McpKey revokedBefore = liveKey("key-revoked", "CI pipeline");
+        Instant revokedAt = Instant.parse("2026-12-01T00:00:00Z");
+        revokedBefore.setRevokedAt(revokedAt);
+        when(mcpKeyRepository.findAllByUserId(user.getId())).thenReturn(Flux.just(live, revokedBefore));
+        when(mcpTokenRepository.updateByMcpKeyIdAndStatus(anyString(), eq(McpTokenStatus.ACTIVE), any(Update.class)))
+                .thenReturn(Mono.just(1));
+        when(mcpKeyRepository.save(any(McpKey.class)))
+                .thenAnswer(invocation -> Mono.just(invocation.<McpKey>getArgument(0)));
+
+        // When
+        Mono<Void> result = service.revokeAllOfUser(user.getId());
+
+        // Then: the tokens of both keys are revoked and evicted, and the key revoked before keeps its time
+        StepVerifier.create(result).verifyComplete();
+        ArgumentCaptor<Update> update = ArgumentCaptor.forClass(Update.class);
+        verify(mcpTokenRepository)
+                .updateByMcpKeyIdAndStatus(eq(live.getId()), eq(McpTokenStatus.ACTIVE), update.capture());
+        assertThat(update.getValue().getUpdateObject().get("$set", Document.class))
+                .containsEntry(McpToken.Fields.status, McpTokenStatus.REVOKED);
+        verify(mcpTokenRepository)
+                .updateByMcpKeyIdAndStatus(eq(revokedBefore.getId()), eq(McpTokenStatus.ACTIVE), any(Update.class));
+        assertThat(live.getRevokedAt()).isNotNull();
+        verify(mcpKeyRepository).save(live);
+        assertThat(revokedBefore.getRevokedAt()).isEqualTo(revokedAt);
+        verify(mcpKeyRepository, never()).save(revokedBefore);
+        verify(mcpTokenCache).evict(live.getId());
+        verify(mcpTokenCache).evict(revokedBefore.getId());
+    }
+
+    @Test
+    void should_failAndLeaveTheKeyNotRevoked_when_itsTokensCannotBeRevoked() {
+        // Given
+        McpKey live = liveKey("key-live", "Claude Desktop");
+        when(mcpKeyRepository.findAllByUserId(user.getId())).thenReturn(Flux.just(live));
+        IllegalStateException databaseDown = new IllegalStateException("the database is down");
+        when(mcpTokenRepository.updateByMcpKeyIdAndStatus(anyString(), eq(McpTokenStatus.ACTIVE), any(Update.class)))
+                .thenReturn(Mono.error(databaseDown));
+
+        // When
+        Mono<Void> result = service.revokeAllOfUser(user.getId());
+
+        // Then
+        StepVerifier.create(result)
+                .expectErrorSatisfies(error -> assertThat(error).isSameAs(databaseDown))
+                .verify();
+        verify(mcpKeyRepository, never()).save(any(McpKey.class));
     }
 
     @Test
@@ -842,7 +1180,26 @@ class McpTokenServiceImplTest {
 
     private McpTokenResponseDTO createToken(String name, Integer keySpanDays) {
         stubCreatePersistence();
-        return service.create(user, name, keySpanDays).block();
+        McpTokenResponseDTO created = service.create(user, name, keySpanDays).block();
+        // Issuing the token reads its owner. The tests below count the reads that follow.
+        clearInvocations(userRepository);
+        return created;
+    }
+
+    private static MockServerWebExchange exchangeWithStartedSession() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/api/v1/mcp/tokens"));
+        StepVerifier.create(exchange.getSession().doOnNext(WebSession::start))
+                .expectNextCount(1)
+                .verifyComplete();
+        return exchange;
+    }
+
+    private static String sessionIdOf(MockServerWebExchange exchange) {
+        AtomicReference<String> id = new AtomicReference<>();
+        StepVerifier.create(exchange.getSession())
+                .assertNext(session -> id.set(session.getId()))
+                .verifyComplete();
+        return id.get();
     }
 
     private void stubCreatePersistence() {

@@ -22,7 +22,8 @@ public class McpTokenServiceImpl extends McpTokenServiceCEImpl implements McpTok
             McpKeyRepository mcpKeyRepository,
             McpTokenRepository mcpTokenRepository,
             McpTokenCache mcpTokenCache,
-            TransactionalOperator transactionalOperator) {
+            TransactionalOperator transactionalOperator,
+            SessionUserService sessionUserService) {
         super(
                 organizationService,
                 userRepository,
@@ -30,6 +31,7 @@ public class McpTokenServiceImpl extends McpTokenServiceCEImpl implements McpTok
                 mcpKeyRepository,
                 mcpTokenRepository,
                 mcpTokenCache,
-                transactionalOperator);
+                transactionalOperator,
+                sessionUserService);
     }
 }

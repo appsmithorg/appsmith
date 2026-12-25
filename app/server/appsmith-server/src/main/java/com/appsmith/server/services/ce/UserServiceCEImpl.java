@@ -1104,18 +1104,20 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
         Mono<UserData> updatedUserDataMono;
 
         if (allUpdates.hasUserUpdates()) {
-            final User updates = new User();
             String inputName = allUpdates.getName();
             boolean isValidName = validateName(inputName);
             if (!isValidName) {
                 return Mono.error(new AppsmithException(AppsmithError.INVALID_PARAMETER, FieldName.NAME));
             }
-            updates.setName(inputName);
-            // Set policies to null to avoid overriding them.
-            updates.setPolicies(null);
+            // The write names its fields. An update built from a new User would also write the defaults of that
+            // object, such as the sign-in method, over the account.
             updatedUserMono = sessionUserService
                     .getCurrentUser()
-                    .flatMap(user -> updateWithoutPermission(user.getId(), updates)
+                    .flatMap(user -> updateWithoutPermission(
+                                    user.getId(),
+                                    Bridge.update()
+                                            .set(User.Fields.name, inputName)
+                                            .set(User.Fields.updatedAt, Instant.now()))
                             .then(
                                     exchange == null
                                             ? findByEmail(user.getEmail())

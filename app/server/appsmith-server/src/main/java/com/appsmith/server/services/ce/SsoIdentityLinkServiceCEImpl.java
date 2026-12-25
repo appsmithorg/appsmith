@@ -15,6 +15,8 @@ import com.appsmith.server.helpers.ce.bridge.Bridge;
 import com.appsmith.server.helpers.ce.bridge.BridgeUpdate;
 import com.appsmith.server.repositories.UserRepository;
 import com.appsmith.server.services.AnalyticsService;
+import com.appsmith.server.services.McpTokenService;
+import com.appsmith.server.services.SessionUserService;
 import com.mongodb.MongoException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -22,18 +24,25 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.security.core.context.SecurityContext;
 import org.springframework.transaction.reactive.TransactionalOperator;
 import org.springframework.util.StringUtils;
+import org.springframework.web.filter.reactive.ServerWebExchangeContextFilter;
+import org.springframework.web.server.WebSession;
 import reactor.core.publisher.Mono;
 import reactor.util.retry.Retry;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
+
+import static org.springframework.security.web.server.context.WebSessionServerSecurityContextRepository.DEFAULT_SPRING_SECURITY_CONTEXT_ATTR_NAME;
 
 /**
  * Decides which account an SSO sign-in reaches (GHSA-gm5p-mxj2-wgxp).
@@ -50,6 +59,12 @@ import java.util.function.Supplier;
  * <p>What a sign-in writes to its account and its link are one database transaction ({@link #inTransaction}): a
  * new account, or the write to an existing one ({@link #writeAccount}), is kept only together with the link. A
  * sign-in that is refused or fails therefore leaves the account and the links as they were.
+ *
+ * <p>A link that removes an account's unproven password also ends what was signed in to the account before. Its MCP
+ * tokens stop being accepted with the removal itself, which raises the account's token generation in the same
+ * write. Its sessions are in the session store, so the removal marks an access reset as pending, and
+ * {@link #resetAccessIfPending} ends them after the transaction is committed, and again at every later sign-in until
+ * it is done.
  */
 @Slf4j
 public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
@@ -65,6 +80,8 @@ public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
     protected final UserUtils userUtils;
     protected final CommonConfig commonConfig;
     protected final AnalyticsService analyticsService;
+    protected final SessionUserService sessionUserService;
+    protected final McpTokenService mcpTokenService;
 
     /** How often a sign-in is decided again after another sign-in wrote the same account or link first. */
     private static final int CONCURRENT_WRITE_RETRIES = 4;
@@ -80,13 +97,17 @@ public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
             UserOrganizationHelper userOrganizationHelper,
             UserUtils userUtils,
             CommonConfig commonConfig,
-            AnalyticsService analyticsService) {
+            AnalyticsService analyticsService,
+            SessionUserService sessionUserService,
+            McpTokenService mcpTokenService) {
         this.mongoTemplate = mongoTemplate;
         this.userRepository = userRepository;
         this.userOrganizationHelper = userOrganizationHelper;
         this.userUtils = userUtils;
         this.commonConfig = commonConfig;
         this.analyticsService = analyticsService;
+        this.sessionUserService = sessionUserService;
+        this.mcpTokenService = mcpTokenService;
     }
 
     @Autowired
@@ -151,7 +172,9 @@ public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
         return linkIdOf(signIn)
                 .flatMap(linkId -> mongoTemplate.findById(linkId, SsoIdentityLink.class))
                 .flatMap(this::linkedAccount)
-                .flatMap(Mono::justOrEmpty);
+                .flatMap(Mono::justOrEmpty)
+                // An access reset that an earlier sign-in left pending is done before this one goes on.
+                .flatMap(this::resetAccessIfPending);
     }
 
     @Override
@@ -175,7 +198,84 @@ public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
                 .flatMap(linked ->
                         existingAccount ? recordLinkToExistingAccount(linked, signIn, linkedVia) : Mono.just(linked))
                 // A duplicate key ends the transaction, so the link that was there first is read after the rollback.
-                .onErrorResume(DuplicateKeyException.class, taken -> linkedMeanwhile(signIn, account));
+                .onErrorResume(DuplicateKeyException.class, taken -> linkedMeanwhile(signIn, account))
+                // After the commit. A sign-in whose writes were rolled back does not get here.
+                .flatMap(this::resetAccessIfPending);
+    }
+
+    /**
+     * Ends what was signed in to the account before its unproven password was removed ({@link #writeAccount}): every
+     * session of the account, then its MCP tokens. Runs only while the account has that marked as pending
+     * ({@link User#getAccessResetPendingSince()}), and clears the mark last. The password holder's sessions and
+     * tokens would otherwise outlive the password.
+     *
+     * <p>It runs after the transaction that removed the password is committed, never inside it: ending a session
+     * cannot be rolled back. When any step fails, the sign-in fails and the mark stays, and the next SSO sign-in to
+     * the account runs this again ({@link #findLinkedAccount}). Every step is safe to repeat. The MCP tokens issued
+     * before the removal are not accepted in the meantime, whatever happens here: the removal raised the account's
+     * token generation. Revoking them here makes the keys read as revoked. No token is issued while the mark is set.
+     *
+     * <p>The session of the request in progress is kept, because the sign-in stores its result in it, but it is
+     * signed out of the account first ({@link #sessionInProgress}): the browser may hold it from a sign-in with the
+     * removed password, and a sign-in that fails after this must not leave it signed in.
+     */
+    private Mono<User> resetAccessIfPending(User account) {
+        Instant pendingSince = account.getAccessResetPendingSince();
+        if (pendingSince == null) {
+            return Mono.just(account);
+        }
+        return sessionInProgress(account)
+                .flatMap(kept -> sessionUserService.logoutSessionsOfUser(account.getId(), kept.orElse(null)))
+                // Sessions first: the token service gives a session that is no longer stored no new token.
+                .then(Mono.defer(() -> mcpTokenService.revokeAllOfUser(account.getId())))
+                .then(Mono.defer(() -> clearPendingAccessReset(account, pendingSince)))
+                .onErrorMap(error -> {
+                    log.error("Could not end the earlier sessions and MCP tokens of user {}", account.getId(), error);
+                    return new AppsmithException(AppsmithError.INTERNAL_SERVER_ERROR);
+                })
+                .thenReturn(account);
+    }
+
+    /**
+     * The ID of the session of the request this sign-in runs in, after that session is signed out of the account;
+     * empty outside a request.
+     */
+    private static Mono<Optional<String>> sessionInProgress(User account) {
+        return Mono.deferContextual(context -> ServerWebExchangeContextFilter.getExchange(context)
+                .map(exchange -> exchange.getSession()
+                        .flatMap(session -> signedOut(session, account))
+                        .map(Optional::of)
+                        .defaultIfEmpty(Optional.empty()))
+                .orElseGet(() -> Mono.just(Optional.empty())));
+    }
+
+    /**
+     * Removes the account's sign-in from the session, when it holds one, and stores that. The session stays, as a
+     * session that is not signed in, until the sign-in in progress stores its own result in it.
+     */
+    private static Mono<String> signedOut(WebSession session, User account) {
+        Object stored = session.getAttribute(DEFAULT_SPRING_SECURITY_CONTEXT_ATTR_NAME);
+        boolean signedInToAccount = stored instanceof SecurityContext securityContext
+                && securityContext.getAuthentication() != null
+                && securityContext.getAuthentication().getPrincipal() instanceof User signedIn
+                && account.getId().equals(signedIn.getId());
+        if (!signedInToAccount) {
+            return Mono.just(session.getId());
+        }
+        session.getAttributes().remove(DEFAULT_SPRING_SECURITY_CONTEXT_ATTR_NAME);
+        return session.save().thenReturn(session.getId());
+    }
+
+    /** Clears the mark only while it is the one this access reset ran for, so a later removal keeps its own. */
+    private Mono<Void> clearPendingAccessReset(User account, Instant pendingSince) {
+        Query sameReset = Query.query(Criteria.where(User.Fields.id)
+                .is(account.getId())
+                .and(User.Fields.accessResetPendingSince)
+                .is(pendingSince));
+        return mongoTemplate
+                .updateFirst(sameReset, new Update().unset(User.Fields.accessResetPendingSince), User.class)
+                .doOnNext(cleared -> account.setAccessResetPendingSince(null))
+                .then();
     }
 
     /**
@@ -404,6 +504,11 @@ public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
      *       through the provider. A link kept without that removal would send every later sign-in down the linked
      *       path, which never removes it. A verified account keeps its password and its login source, and so does an
      *       account the same provider user signed in to before, whose password was set since.
+     *   <li>The same write that removes the password raises the account's MCP token generation
+     *       ({@link User#getMcpTokenGeneration()}), so no token issued before it is accepted once the transaction is
+     *       committed, and marks an access reset as pending ({@link User#getAccessResetPendingSince()}), which
+     *       {@link #resetAccessIfPending} runs then. The write is rolled back with the link, so a sign-in that is
+     *       refused ends nothing.
      *   <li>With {@code enable}, an account that is not enabled yet is enabled.
      * </ul>
      */
@@ -413,10 +518,14 @@ public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
                 && !SIGNED_IN_BEFORE.contains(linkedVia);
         boolean enableNow = enable && !Boolean.TRUE.equals(user.getIsEnabled());
         LoginSource source = signIn.loginSource();
+        // Stored with millisecond precision, so the value read back equals the one written.
+        Instant resetPendingSince = Instant.now().truncatedTo(ChronoUnit.MILLIS);
         // The repository adds the time of the change to every update, so this write is never empty.
         BridgeUpdate update = Bridge.update();
         if (removePassword) {
             update.set(User.Fields.password, null);
+            update.set(User.Fields.accessResetPendingSince, resetPendingSince);
+            update.inc(User.Fields.mcpTokenGeneration);
             if (source != null) {
                 update.set(User.Fields.source, source);
             }
@@ -430,6 +539,8 @@ public class SsoIdentityLinkServiceCEImpl implements SsoIdentityLinkServiceCE {
             }
             if (removePassword) {
                 user.setPassword(null);
+                user.setAccessResetPendingSince(resetPendingSince);
+                user.setMcpTokenGeneration(user.getMcpTokenGeneration() == null ? 1 : user.getMcpTokenGeneration() + 1);
                 if (source != null) {
                     user.setSource(source);
                 }

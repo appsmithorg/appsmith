@@ -1,5 +1,6 @@
 package com.appsmith.server.services.ce;
 
+import com.appsmith.server.constants.FieldName;
 import com.appsmith.server.domains.User;
 import com.appsmith.server.exceptions.AppsmithError;
 import com.appsmith.server.exceptions.AppsmithException;
@@ -33,7 +34,10 @@ public class SessionUserServiceCEImpl implements SessionUserServiceCE {
     private final UserRepository userRepository;
     private final ReactiveRedisOperations<String, Object> redisOperations;
 
-    public static final String SPRING_SESSION_PATTERN = "spring:session:sessions:*";
+    /** What Spring Session puts before a session's ID to name its key. */
+    private static final String SPRING_SESSION_KEY_PREFIX = "spring:session:sessions:";
+
+    public static final String SPRING_SESSION_PATTERN = SPRING_SESSION_KEY_PREFIX + "*";
     private static final String SESSION_ATTRIBUTE = "sessionAttr:";
 
     @Override
@@ -82,6 +86,26 @@ public class SessionUserServiceCEImpl implements SessionUserServiceCE {
         return getSessionKeysByUserEmail(email)
                 .flatMap(this::deleteSessionsByKeys)
                 .then();
+    }
+
+    @Override
+    public Mono<Void> logoutSessionsOfUser(String userId, String keptSessionId) {
+        if (StringUtils.isEmpty(userId)) {
+            return Mono.error(new AppsmithException(AppsmithError.INVALID_PARAMETER, FieldName.ID));
+        }
+        String keptKey = SPRING_SESSION_KEY_PREFIX + keptSessionId;
+        return getSessionKeysWithUserSessions()
+                .filter(tuple -> userId.equals(tuple.getT2().getId()))
+                .map(Tuple2::getT1)
+                .filter(key -> !key.equals(keptKey))
+                .collectList()
+                .flatMap(this::deleteSessionsByKeys)
+                .then();
+    }
+
+    @Override
+    public Mono<Boolean> isSessionStored(String sessionId) {
+        return redisOperations.hasKey(SPRING_SESSION_KEY_PREFIX + sessionId);
     }
 
     /**
