@@ -34,6 +34,23 @@ describe("TernDocToolTip", () => {
     );
   });
 
+  it("opens the [docs] link with rel noopener noreferrer", () => {
+    const { container } = render(
+      <TernDocToolTip
+        completion={makeCompletion(
+          "Returns a number",
+          "testFn",
+          "https://docs.example.com/testFn",
+        )}
+      />,
+    );
+
+    expect(container.querySelector("a.doc-link")).toHaveAttribute(
+      "rel",
+      "noopener noreferrer",
+    );
+  });
+
   it("renders safe HTML tags like <code> as actual elements, not literal text", () => {
     const docWithCode =
       "Returns a number that can be used to clear the timeout with <code>clearTimeout()</code>.";

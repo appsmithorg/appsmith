@@ -36,6 +36,7 @@ export function TernDocToolTip(props: {
           <Link
             className="text-xs doc-link"
             kind="primary"
+            rel="noopener noreferrer"
             target="_blank"
             to={url}
           >
