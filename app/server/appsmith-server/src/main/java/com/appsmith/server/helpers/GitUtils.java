@@ -1,20 +1,17 @@
 package com.appsmith.server.helpers;
 
 import com.appsmith.external.models.RefAwareDomain;
-import com.appsmith.git.helpers.RestrictedGitHostException;
 import com.appsmith.server.domains.GitArtifactMetadata;
 import com.appsmith.server.exceptions.AppsmithError;
 import com.appsmith.server.exceptions.AppsmithException;
 import com.appsmith.util.WebClientUtils;
 import net.minidev.json.JSONObject;
-import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.eclipse.jgit.util.StringUtils;
 import reactor.core.publisher.Mono;
 import reactor.netty.http.client.HttpClientRequest;
 
 import java.io.IOException;
 import java.time.Duration;
-import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -44,28 +41,6 @@ public class GitUtils {
      */
     public static final Pattern URL_PATTERN_WITHOUT_SCHEME =
             Pattern.compile("^[a-z_][\\w-]*@(?<host>[\\w-.]+):/*(?<path>.+?)(\\.git)?$");
-
-    /**
-     * Returns true when the restricted-host policy refused the Git remote's host: the cause chain holds the refusal,
-     * or the error already reports it as {@link AppsmithError#GIT_REMOTE_HOST_NOT_ALLOWED}.
-     */
-    public static boolean isRemoteHostNotAllowed(Throwable error) {
-        if (error instanceof AppsmithException appsmithException
-                && appsmithException.getError() == AppsmithError.GIT_REMOTE_HOST_NOT_ALLOWED) {
-            return true;
-        }
-        return ExceptionUtils.indexOfType(error, RestrictedGitHostException.class) != -1;
-    }
-
-    /**
-     * Reports a refused Git remote host as {@link AppsmithError#GIT_REMOTE_HOST_NOT_ALLOWED}, and any other error as
-     * {@code otherwise} builds it.
-     */
-    public static AppsmithException remoteHostNotAllowedOr(Throwable error, Supplier<AppsmithException> otherwise) {
-        return isRemoteHostNotAllowed(error)
-                ? new AppsmithException(AppsmithError.GIT_REMOTE_HOST_NOT_ALLOWED)
-                : otherwise.get();
-    }
 
     /**
      * Returns the host of an SSH remote URL, as the URL writes it.
