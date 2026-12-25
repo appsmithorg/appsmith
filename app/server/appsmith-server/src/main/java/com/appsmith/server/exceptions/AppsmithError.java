@@ -466,6 +466,14 @@ public enum AppsmithError {
             "No default branch found",
             ErrorType.GIT_CONFIGURATION_ERROR,
             null),
+    GIT_REMOTE_HOST_NOT_ALLOWED(
+            400,
+            AppsmithErrorCode.GIT_REMOTE_HOST_NOT_ALLOWED.getCode(),
+            "Appsmith can''t connect to this Git remote because its host is not allowed.",
+            AppsmithErrorAction.DEFAULT,
+            "Git remote host not allowed",
+            ErrorType.GIT_CONFIGURATION_ERROR,
+            null),
     INVALID_GIT_REPO(
             400,
             AppsmithErrorCode.INVALID_GIT_REPO.getCode(),

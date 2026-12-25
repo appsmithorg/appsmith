@@ -29,12 +29,19 @@ get_lock_key() {
     echo "lock:${redis_key}"
 }
 
-# Clones git repo using SSH key
+# Clones git repo using SSH key. The SSH connection goes to host_address, the host or address the caller
+# allowed; the stored remote URL stays unchanged.
 git_clone() {
     local private_key="$1"
     local remote_url="$2"
-    local target_folder="$3"
-    local git_root="$4"
+    local host_address="$3"
+    local target_folder="$4"
+    local git_root="$5"
+
+    if [[ -z "$host_address" ]]; then
+        log_error "git_clone: missing host address"
+        return 1
+    fi
 
     local temp_private_key=$(mktemp ${git_root}tmp.XXXXXX)
     trap 'rm -rf "'"$temp_private_key"'"' EXIT ERR
@@ -43,13 +50,7 @@ git_clone() {
 
     git -C "$target_folder" init --initial-branch=none
     git -C "$target_folder" remote add origin "$remote_url"
-    # Keep the stored remote intact; only redirect Bitbucket Cloud's SSH connection.
-    local hostname_option=""
-    if [[ "$remote_url" =~ ^([^@/:]+@)?[Bb][Ii][Tt][Bb][Uu][Cc][Kk][Ee][Tt]\.[Oo][Rr][Gg]: ]] ||
-       [[ "$remote_url" =~ ^ssh://([^@/]+@)?[Bb][Ii][Tt][Bb][Uu][Cc][Kk][Ee][Tt]\.[Oo][Rr][Gg]([/:]|$) ]]; then
-        hostname_option="-o HostName=ssh.bitbucket.org"
-    fi
-    GIT_SSH_COMMAND="ssh -i $temp_private_key -o StrictHostKeyChecking=no $hostname_option" git -C "$target_folder" fetch origin
+    GIT_SSH_COMMAND="ssh -i $temp_private_key -o StrictHostKeyChecking=no -o HostName=$host_address" git -C "$target_folder" fetch origin
 }
 
 git_clean_up() {
@@ -244,12 +245,13 @@ git_clone_and_checkout() {
         local author_name="$2"
         local private_key="$3"
         local remote_url="$4"
-        local git_root="$5"
-        local target_folder="$6"
-        local redis_url="$7"
-        local key_value_pair_key="$8"
+        local host_address="$5"
+        local git_root="$6"
+        local target_folder="$7"
+        local redis_url="$8"
+        local key_value_pair_key="$9"
 
-        ## branches are after argument 8
+        ## branches are after argument 9
 
         trap 'rm -rf "'"$target_folder"'"' ERR
 
@@ -260,7 +262,7 @@ git_clone_and_checkout() {
         ## create the same directory
         mkdir -p "$target_folder"
 
-        git_clone "$private_key" "$remote_url" "$target_folder" "$git_root"
+        git_clone "$private_key" "$remote_url" "$host_address" "$target_folder" "$git_root"
         git -C "$target_folder" config core.symlinks false
         git -C "$target_folder" config user.name "$author_name"
         git -C "$target_folder" config user.email "$author_email"
@@ -268,9 +270,9 @@ git_clone_and_checkout() {
         git -C "$target_folder" reflog expire --expire=now --all
         git -C "$target_folder" gc --prune=now --aggressive
 
-        # This provides all the arguments from arg 6 onwards to the function git_co_from_redis.
+        # This provides all the arguments from arg 7 onwards to the function git_co_from_redis.
         # This includes the target folder, redis url, key value pair key, and all branch names from db.
-        git_checkout_from_branch_store ${@:6}
+        git_checkout_from_branch_store ${@:7}
 }
 
 git_checkout_from_branch_store() {
