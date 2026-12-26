@@ -556,8 +556,13 @@ export function* handleDatasourceCreatedSaga(
 
     // we need to wait for action to be updated with respective datasource,
     // before redirecting back to action page, hence added take operator to
-    // wait for update action to be complete.
-    yield take(ReduxActionTypes.UPDATE_ACTION_SUCCESS);
+    // wait for update action to be complete. Saves of other actions can finish
+    // in the meantime, so match the action being updated.
+    yield take(
+      (saveResult: { type: string; payload?: { data?: { id: string } } }) =>
+        saveResult.type === ReduxActionTypes.UPDATE_ACTION_SUCCESS &&
+        saveResult.payload?.data?.id === action?.id,
+    );
 
     yield put({
       type: ReduxActionTypes.STORE_AS_DATASOURCE_COMPLETE,

@@ -137,6 +137,14 @@ describe("handleDatasourceCreatedSaga", () => {
       },
     ).toPromise();
 
+    // A save of another action must not end the wait
+    channel.put({
+      type: ReduxActionTypes.UPDATE_ACTION_SUCCESS,
+      payload: { data: { id: "other-action" } },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(history.push).not.toHaveBeenCalled();
+
     // Simulate the dispatch of UPDATE_ACTION_SUCCESS action with delay
     setTimeout(() => {
       channel.put({ type: ReduxActionTypes.UPDATE_ACTION_SUCCESS });

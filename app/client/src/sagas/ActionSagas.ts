@@ -112,9 +112,11 @@ import { DEFAULT_API_ACTION_CONFIG } from "PluginActionEditor/constants/ApiEdito
 import { DEFAULT_GRAPHQL_ACTION_CONFIG } from "PluginActionEditor/constants/GraphQLEditorConstants";
 import { transformRestAction } from "PluginActionEditor/transformers/RestActionTransformer";
 import { getFormValues } from "redux-form";
+import type { Task } from "redux-saga";
 import {
   all,
   call,
+  cancel,
   delay,
   fork,
   put,
@@ -567,6 +569,27 @@ export function* updateActionSaga(actionPayload: ReduxAction<{ id: string }>) {
       type: ReduxActionErrorTypes.UPDATE_ACTION_ERROR,
       payload: { error, id: actionPayload.payload.id, show: false },
     });
+  }
+}
+
+// Like takeLatest, but per action: a new save replaces only an earlier save of
+// the same action. A save cancelled by another action's save would never report
+// a result, which leaves the action marked as saving and blocks its next run.
+export function* watchUpdateActionSaga() {
+  const saveTasks = new Map<string, Task>();
+
+  while (true) {
+    const saveRequest: ReduxAction<{ id: string }> = yield take(
+      ReduxActionTypes.UPDATE_ACTION_INIT,
+    );
+    const { id } = saveRequest.payload;
+    const previousSave = saveTasks.get(id);
+
+    if (previousSave) yield cancel(previousSave);
+
+    const saveTask: Task = yield fork(updateActionSaga, saveRequest);
+
+    saveTasks.set(id, saveTask);
   }
 }
 
@@ -1248,7 +1271,7 @@ export function* watchActionSagas() {
     ),
     takeEvery(ReduxActionTypes.CREATE_ACTION_REQUEST, createActionRequestSaga),
     takeEvery(ReduxActionTypes.CREATE_ACTION_INIT, createActionSaga),
-    takeLatest(ReduxActionTypes.UPDATE_ACTION_INIT, updateActionSaga),
+    call(watchUpdateActionSaga),
     takeLatest(ReduxActionTypes.DELETE_ACTION_INIT, deleteActionSaga),
     takeLatest(ReduxActionTypes.CLOSE_QUERY_ACTION_TAB, closeActionTabSaga),
     takeLatest(ReduxActionTypes.BIND_DATA_ON_CANVAS, bindDataOnCanvasSaga),
