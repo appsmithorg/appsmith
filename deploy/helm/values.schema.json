@@ -564,7 +564,7 @@
             "type": "object",
             "properties": {
                 "enabled": {
-                    "description": "Deploy the bundled Bitnami postgresql subchart (used by Keycloak). Disable to use an external PostgreSQL.",
+                    "description": "Deploy the bundled Bitnami postgresql subchart (used by the real-time server, and by Keycloak in v2.8.x and older). Disable to use an external PostgreSQL.",
                     "type": "boolean"
                 }
             },

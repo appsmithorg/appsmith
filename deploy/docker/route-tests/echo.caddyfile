@@ -19,10 +19,10 @@ handle /api/v1/users/photo/* {
 	respond "svg"
 }
 
-# Stands in for Keycloak, which sends its own CSP.
-handle /auth/* {
+# Stands in for a page outside /api/* that sends its own CSP.
+handle /login/own-csp {
 	header Content-Security-Policy "frame-src 'self'; frame-ancestors 'self'; object-src 'none';"
-	respond "keycloak"
+	respond "own-csp"
 }
 
 respond "Scheme = '{scheme}'

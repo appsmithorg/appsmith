@@ -117,6 +117,8 @@ assignments use the last value. LF and CRLF line endings are accepted.
 
 Supported names start with `APPSMITH_`, `MONGO_`, `KEYCLOAK_`, or `OTEL_` and contain
 only letters, digits, and underscores. The prefixes remain case-sensitive.
+Appsmith v2.9.0 and later read no `KEYCLOAK_*` value. The prefix stays supported
+because v2.8.x stored the Keycloak password in this file and needs it after a rollback.
 `OTEL_*` values reach every service; the Java server honors only the normalized
 trace endpoint and sampling probability from them.
 `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and their lowercase equivalents are supported,

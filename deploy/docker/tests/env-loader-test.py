@@ -246,6 +246,31 @@ tlog() { :; }
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, f"{name}=literal value\0".encode())
 
+    def test_keycloak_names_from_v28x_are_accepted_at_startup_and_restore(self):
+        # EE v2.8.x wrote these lines. A docker.env or a backup that has them must load on every later version.
+        content = ("APPSMITH_INSTANCE_NAME=kept\n\nKEYCLOAK_ADMIN_USERNAME=admin\n"
+                   "KEYCLOAK_ADMIN_PASSWORD=Abc123Def456G\nJGROUPS_DISCOVERY_PROTOCOL=dns.DNS_PING\n")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "docker.env"
+            path.write_text(content)
+            validated = subprocess.run(["/usr/bin/python3", str(APP / "env-file.py"), "validate", str(path)],
+                                       capture_output=True)
+            self.assertEqual(validated.returncode, 0, validated.stderr)
+            self.assertEqual(path.read_text(), content)
+        loaded = self.parse(content)
+        self.assertEqual(loaded.returncode, 0, loaded.stderr)
+        self.assertIn(b"KEYCLOAK_ADMIN_PASSWORD=Abc123Def456G\0", loaded.stdout)
+        merged = subprocess.run(
+            ["/usr/bin/python3", str(APP / "env-file.py"), "merge", "-"],
+            input=json.dumps({"content": content, "values": {"KEYCLOAK_ADMIN_USERNAME": "keeper"}}).encode(),
+            capture_output=True,
+        )
+        self.assertEqual(merged.returncode, 0, merged.stderr)
+        self.assertEqual(merged.stdout.decode().splitlines(), [
+            "APPSMITH_INSTANCE_NAME=kept", "KEYCLOAK_ADMIN_USERNAME=keeper",
+            "KEYCLOAK_ADMIN_PASSWORD=Abc123Def456G", "JGROUPS_DISCOVERY_PROTOCOL=dns.DNS_PING",
+        ])
+
     def test_otel_names_are_accepted_and_external_values_override_file(self):
         for name in ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT"]:
             with self.subTest(name=name):
