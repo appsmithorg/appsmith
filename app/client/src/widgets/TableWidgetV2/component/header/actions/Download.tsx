@@ -10,6 +10,7 @@ import { IconWrapper } from "constants/IconConstants";
 import { ENTITY_TYPE } from "ee/entities/AppsmithConsole/utils";
 import React, { memo } from "react";
 import styled, { createGlobalStyle } from "styled-components";
+import { serializeCsvData } from "./Utilities";
 import AppsmithConsole from "utils/AppsmithConsole";
 import { getExportCellValue } from "widgets/TableWidgetV2/utilities/getExportCellValue";
 import type { ReactTableColumnProps } from "../../Constants";
@@ -100,13 +101,11 @@ const downloadDataAsCSV = (props: {
   delimiter: string;
   fileName: string;
 }) => {
-  let csvContent = "";
-
-  props.csvData.forEach((infoArray: Array<unknown>, index: number) => {
-    const dataString = infoArray.join(props.delimiter);
-
-    csvContent += index < props.csvData.length ? dataString + "\n" : dataString;
+  const csvContent = serializeCsvData({
+    csvData: props.csvData,
+    delimiter: props.delimiter,
   });
+
   const anchor = document.createElement("a");
   const mimeType = "application/octet-stream";
 
