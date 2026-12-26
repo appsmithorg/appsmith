@@ -1481,7 +1481,7 @@ export const ONBOARDING_CHECKLIST_FOOTER = () =>
   "Not sure where to start? Take the welcome tour";
 
 export const ONBOARDING_TELEMETRY_POPUP = () =>
-  "We only collect usage data to make Appsmith better for everyone. Visit admin settings to toggle this off.";
+  "We collect usage data to make Appsmith better for everyone, and the email addresses of instance admins to send them security updates. Visit admin settings to toggle this off.";
 
 //Introduction modal
 export const HOW_APPSMITH_WORKS = () =>
