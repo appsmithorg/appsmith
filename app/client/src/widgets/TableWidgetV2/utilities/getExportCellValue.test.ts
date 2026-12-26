@@ -66,11 +66,38 @@ describe("getExportCellValue", () => {
     expect(
       getExportCellValue(ColumnTypes.NUMBER, "12.5", { asNumber: true }),
     ).toBe(12.5);
+  });
+
+  it("converts comma-separated number strings when asNumber is set", () => {
+    expect(
+      getExportCellValue(ColumnTypes.NUMBER, "1,337.00", { asNumber: true }),
+    ).toBe(1337);
+    expect(
+      getExportCellValue(ColumnTypes.NUMBER, " -12,000 ", { asNumber: true }),
+    ).toBe(-12000);
+  });
+
+  it("keeps empty strings empty when asNumber is set", () => {
+    expect(getExportCellValue(ColumnTypes.NUMBER, "", { asNumber: true })).toBe(
+      "",
+    );
+    expect(
+      getExportCellValue(ColumnTypes.NUMBER, "  ", { asNumber: true }),
+    ).toBe("  ");
+  });
+
+  it("keeps non-numeric text as is when asNumber is set", () => {
     expect(
       getExportCellValue(ColumnTypes.NUMBER, "not-a-number", {
         asNumber: true,
       }),
-    ).toBe(0);
+    ).toBe("not-a-number");
+    expect(
+      getExportCellValue(ColumnTypes.NUMBER, "1,23,4", { asNumber: true }),
+    ).toBe("1,23,4");
+    expect(
+      getExportCellValue(ColumnTypes.NUMBER, "Infinity", { asNumber: true }),
+    ).toBe("Infinity");
   });
 
   it("skips formula neutralization when neutralizeFormulas is false", () => {
