@@ -22,8 +22,6 @@ import reactor.core.Exceptions;
 import reactor.core.publisher.Mono;
 
 import java.io.IOException;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -216,8 +214,7 @@ public class RowsUpdateMethod implements ExecutionMethod, TemplateMethod {
                 this.BASE_SHEETS_API_URL,
                 methodConfig.getSpreadsheetId() /* spreadsheet Id */
                         + "/values/"
-                        + URLEncoder.encode(
-                                methodConfig.getSpreadsheetRange(), StandardCharsets.UTF_8), /* spreadsheet Range */
+                        + encodeSheetsPathSegment(methodConfig.getSpreadsheetRange()), /* spreadsheet Range */
                 true);
 
         uriBuilder.queryParam("valueInputOption", "USER_ENTERED");

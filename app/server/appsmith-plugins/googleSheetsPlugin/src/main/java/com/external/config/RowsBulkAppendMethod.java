@@ -22,8 +22,6 @@ import reactor.core.Exceptions;
 import reactor.core.publisher.Mono;
 
 import java.io.IOException;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -237,7 +235,7 @@ public class RowsBulkAppendMethod implements ExecutionMethod {
                 this.BASE_SHEETS_API_URL,
                 methodConfig.getSpreadsheetId() /* spreadsheet Id */
                         + "/values/"
-                        + URLEncoder.encode(range, StandardCharsets.UTF_8)
+                        + encodeSheetsPathSegment(range)
                         + ":append",
                 true);
 
