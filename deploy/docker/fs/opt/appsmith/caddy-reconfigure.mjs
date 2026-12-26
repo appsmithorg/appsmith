@@ -9,6 +9,9 @@ const CUSTOM_DOMAIN = (process.env.APPSMITH_CUSTOM_DOMAIN || "").replace(/^https
 const CaddyfilePath = process.env.TMP + "/Caddyfile"
 const CaddyAdminSocketPath = process.env.TMP + "/caddy.sock"
 const AppsmithCaddy = process.env._APPSMITH_CADDY
+// Destination for Caddy's access logs. Defaults to stdout for compatibility;
+// set `file /proc/1/fd/1` under supervisord to bypass its stdout prefix.
+const caddyLogOutput = (process.env.APPSMITH_CADDY_LOG_OUTPUT || "").trim() || "stdout"
 
 // Rate limit environment.
 const isRateLimitingEnabled = process.env.APPSMITH_RATE_LIMIT !== "disabled"
@@ -132,7 +135,7 @@ parts.push(`
 
 (all-config) {
   log {
-    output stdout
+    output ${caddyLogOutput}
     # A link to set a password carries a one-time token in its query. Hide the
     # value of every \`token\` query key so the access log never holds the token:
     # - in the request URL,
