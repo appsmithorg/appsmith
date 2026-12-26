@@ -76,7 +76,15 @@ public class GitAnalyticsUtils {
                 ? null
                 : artifact.getGitArtifactMetadata().getRefName();
         return addAnalyticsForGitOperation(
-                event, artifact, errorType, errorMessage, isRepoPrivate, isSystemGenerated, isMergeable, branchName);
+                event,
+                artifact,
+                errorType,
+                errorMessage,
+                isRepoPrivate,
+                isSystemGenerated,
+                isMergeable,
+                branchName,
+                null);
     }
 
     public Mono<Void> addAnalyticsForGitOperation(
@@ -121,6 +129,32 @@ public class GitAnalyticsUtils {
             Boolean isSystemGenerated,
             Boolean isMergeable,
             String branchName) {
+        return addAnalyticsForGitOperation(
+                event,
+                artifact,
+                errorType,
+                errorMessage,
+                isRepoPrivate,
+                isSystemGenerated,
+                isMergeable,
+                branchName,
+                null);
+    }
+
+    /**
+     * @param commitCreated for {@link AnalyticsEvents#GIT_COMMIT}: false when the working tree was clean
+     *     (no new commit). Null means the call path did not decide (non-commit events).
+     */
+    public Mono<? extends Artifact> addAnalyticsForGitOperation(
+            AnalyticsEvents event,
+            Artifact artifact,
+            String errorType,
+            String errorMessage,
+            Boolean isRepoPrivate,
+            Boolean isSystemGenerated,
+            Boolean isMergeable,
+            String branchName,
+            Boolean commitCreated) {
 
         Map<String, Object> analyticsProps = new HashMap<>();
         if (artifact != null && artifact.getGitArtifactMetadata() != null) {
@@ -144,6 +178,9 @@ public class GitAnalyticsUtils {
         // Do not include the isMergeable for all the events
         if (isMergeable != null) {
             analyticsProps.put(FieldName.IS_MERGEABLE, isMergeable);
+        }
+        if (commitCreated != null) {
+            analyticsProps.put("commitCreated", commitCreated);
         }
         analyticsProps.putAll(Map.of(
                 "workspaceId",
