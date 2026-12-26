@@ -12,6 +12,7 @@ export const API = {
   gitStatus: "/api/v1/git/status",
   gitDeployKey: "/api/v1/git/deploy-key",
   actionsExecute: "/api/v1/actions/execute",
+  jsCollections: "/api/v1/collections/actions",
   users: "/api/v1/users",
   login: "/api/v1/login",
 } as const;
