@@ -1,6 +1,8 @@
 package com.external.config;
 
 import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginException;
+import com.appsmith.external.helpers.PluginUtils;
+import com.appsmith.external.models.Condition;
 import com.appsmith.external.models.TriggerRequestDTO;
 import com.external.constants.ErrorMessages;
 import com.external.constants.FieldName;
@@ -15,9 +17,11 @@ import reactor.core.publisher.Mono;
 
 import java.net.URI;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -338,5 +342,62 @@ public class RowsGetMethodTest {
         assertTrue(
                 rawQuery.contains("ranges='My%20Sheet'!A2:ZZZ"),
                 "Expected range parameter to be URL-encoded with %20 for spaces, but got: " + rawQuery);
+    }
+
+    private static JsonNode mixedColumnSheetResponse(ObjectMapper objectMapper) throws JsonProcessingException {
+        String jsonString = "{\"valueRanges\":["
+                + "{\"range\":\"Sheet1!A1:B1\",\"majorDimension\":\"ROWS\",\"values\":[[\"Key\",\"Name\"]]},"
+                + "{\"range\":\"Sheet1!A2:B4\",\"majorDimension\":\"ROWS\",\"values\":["
+                + "[\"123\",\"Alice\"],"
+                + "[\"abc456\",\"Bob\"],"
+                + "[\"789\",\"Charlie\"]"
+                + "]}"
+                + "]}";
+        return objectMapper.readTree(jsonString);
+    }
+
+    @Test
+    void should_preserveAlphanumericValues_when_firstRowIsNumeric() throws JsonProcessingException {
+        // Given
+        ObjectMapper objectMapper = new ObjectMapper();
+        JsonNode jsonNode = mixedColumnSheetResponse(objectMapper);
+        MethodConfig methodConfig = MethodConfig.builder()
+                .tableHeaderIndex("1")
+                .queryFormat("ROWS")
+                .whereConditions(new Condition())
+                .build();
+        RowsGetMethod rowsGetMethod = new RowsGetMethod(objectMapper);
+
+        // When
+        JsonNode result = rowsGetMethod.transformExecutionResponse(jsonNode, methodConfig, null);
+
+        // Then
+        assertThat(result).hasSize(3);
+        assertThat(result.get(0).get("Key").asText()).isEqualTo("123");
+        assertThat(result.get(1).get("Key").asText()).isEqualTo("abc456");
+        assertThat(result.get(2).get("Key").asText()).isEqualTo("789");
+    }
+
+    @Test
+    void should_filterAlphanumericValue_when_columnContainsMixedNumericAndText() throws JsonProcessingException {
+        // Given
+        ObjectMapper objectMapper = new ObjectMapper();
+        JsonNode jsonNode = mixedColumnSheetResponse(objectMapper);
+        Condition filterAlpha = PluginUtils.parseWhereClause(Map.of(
+                "condition", "AND", "children", List.of(Map.of("condition", "EQ", "key", "Key", "value", "abc456"))));
+        MethodConfig filteredConfig = MethodConfig.builder()
+                .tableHeaderIndex("1")
+                .queryFormat("ROWS")
+                .whereConditions(filterAlpha)
+                .build();
+        RowsGetMethod rowsGetMethod = new RowsGetMethod(objectMapper);
+
+        // When
+        JsonNode filteredResult = rowsGetMethod.transformExecutionResponse(jsonNode, filteredConfig, null);
+
+        // Then
+        assertThat(filteredResult).hasSize(1);
+        assertThat(filteredResult.get(0).get("Key").asText()).isEqualTo("abc456");
+        assertThat(filteredResult.get(0).get("Name").asText()).isEqualTo("Bob");
     }
 }

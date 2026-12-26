@@ -1569,4 +1569,94 @@ public class FilterDataServiceTest {
 
         assertThat(expression).isEqualTo(" ( \"na\"\"me\" = ? ) ");
     }
+
+    private static final Map<DataType, DataType> NUMERIC_AS_DOUBLE = Map.of(
+            DataType.INTEGER, DataType.DOUBLE,
+            DataType.LONG, DataType.DOUBLE,
+            DataType.FLOAT, DataType.DOUBLE);
+
+    private ArrayNode mixedNumericAlphanumericItems() throws IOException {
+        String data = "["
+                + "{\"code\": \"101\", \"note\": \"\", \"amount\": \"10\"},"
+                + "{\"code\": \"A102\", \"note\": \"42\", \"amount\": \"20.5\"},"
+                + "{\"code\": \"103B\", \"note\": \"B7\", \"amount\": \"30\"},"
+                + "{\"code\": \"\", \"note\": \"\", \"amount\": \"\"}"
+                + "]";
+        return (ArrayNode) objectMapper.readTree(data);
+    }
+
+    @Test
+    void should_preserveAlphanumericAndArrayValues_when_columnHasNumericFirstRow() throws IOException {
+        // Given
+        String data = "["
+                + "{\"code\": \"101\", \"note\": \"\", \"tags\": \"100\"},"
+                + "{\"code\": \"A102\", \"note\": \"42\", \"tags\": \"[1,2]\"},"
+                + "{\"code\": \"103B\", \"note\": \"B7\", \"tags\": \"200\"},"
+                + "{\"code\": \"\", \"note\": \"\", \"tags\": \"\"}"
+                + "]";
+        ArrayNode items = (ArrayNode) objectMapper.readTree(data);
+
+        // When
+        ArrayNode allRows = filterDataService.filterDataNew(
+                items, new UQIDataFilterParams(new Condition(), null, null, null), NUMERIC_AS_DOUBLE);
+
+        // Then
+        assertThat(allRows).hasSize(4);
+        assertThat(allRows.get(0).get("code").asText()).isEqualTo("101");
+        assertThat(allRows.get(1).get("code").asText()).isEqualTo("A102");
+        assertThat(allRows.get(2).get("code").asText()).isEqualTo("103B");
+        assertThat(allRows.get(3).get("code").asText()).isEmpty();
+        assertThat(allRows.get(2).get("note").asText()).isEqualTo("B7");
+        assertThat(allRows.get(1).get("tags").asText()).isEqualTo("[1,2]");
+    }
+
+    @Test
+    void should_matchAlphanumericRow_when_equalityFilterTargetsMixedColumn() throws IOException {
+        // Given
+        ArrayNode items = mixedNumericAlphanumericItems();
+        Condition eqAlpha = whereClause(Map.of("condition", "EQ", "key", "code", "value", "A102"));
+
+        // When
+        ArrayNode matched = filterDataService.filterDataNew(
+                items, new UQIDataFilterParams(eqAlpha, null, null, null), NUMERIC_AS_DOUBLE);
+
+        // Then
+        assertThat(matched).hasSize(1);
+        assertThat(matched.get(0).get("code").asText()).isEqualTo("A102");
+    }
+
+    @Test
+    void should_preserveNumericComparison_when_allColumnValuesAreNumeric() throws IOException {
+        // Given
+        ArrayNode items = mixedNumericAlphanumericItems();
+        Condition gtFifteen = whereClause(Map.of("condition", "GT", "key", "amount", "value", "15"));
+
+        // When
+        ArrayNode numericFiltered = filterDataService.filterDataNew(
+                items, new UQIDataFilterParams(gtFifteen, null, null, null), NUMERIC_AS_DOUBLE);
+
+        // Then
+        assertThat(numericFiltered).hasSize(2);
+    }
+
+    @Test
+    void should_preserveObjectAndBsonValues_when_columnWidensToString() throws IOException {
+        // Given
+        String data = "["
+                + "{\"payload\": \"{\\\"a\\\":1}\", \"bsonCol\": \"{a: 1}\"},"
+                + "{\"payload\": \"123\", \"bsonCol\": \"456\"}"
+                + "]";
+        ArrayNode items = (ArrayNode) objectMapper.readTree(data);
+
+        // When
+        ArrayNode allRows = filterDataService.filterDataNew(
+                items, new UQIDataFilterParams(new Condition(), null, null, null), NUMERIC_AS_DOUBLE);
+
+        // Then
+        assertThat(allRows).hasSize(2);
+        assertThat(allRows.get(0).get("payload").asText()).isEqualTo("{\"a\":1}");
+        assertThat(allRows.get(1).get("payload").asText()).isEqualTo("123");
+        assertThat(allRows.get(0).get("bsonCol").asText()).isEqualTo("{a: 1}");
+        assertThat(allRows.get(1).get("bsonCol").asText()).isEqualTo("456");
+    }
 }

@@ -29,16 +29,13 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import static com.appsmith.external.helpers.DataTypeStringUtils.stringToKnownDataTypeConverter;
 import static com.appsmith.external.models.Condition.addValueDataType;
@@ -99,7 +96,10 @@ public class FilterDataServiceCE implements IFilterDataServiceCE {
                             DataType.BOOLEAN,
                             DataType.DATE,
                             DataType.TIME,
-                            DataType.TIMESTAMP),
+                            DataType.TIMESTAMP,
+                            DataType.ARRAY,
+                            DataType.JSON_OBJECT,
+                            DataType.BSON),
             DataType.DATE, Set.of(),
             DataType.TIMESTAMP, Set.of());
 
@@ -656,87 +656,62 @@ public class FilterDataServiceCE implements IFilterDataServiceCE {
     public Map<String, DataType> generateSchema(ArrayNode items, Map<DataType, DataType> dataTypeConversionMap) {
 
         JsonNode item = items.get(0);
-
         Iterator<String> fieldNamesIterator = item.fieldNames();
+        Map<String, DataType> schema = new LinkedHashMap<>();
 
-        Set<String> missingColumnDataTypes = new HashSet<>();
-        /*
-         * For an object of the following type :
-         * {
-         *      "field1" : "stringValue",
-         *      "field2" : "true",
-         *      "field3" : "12"
-         * }
-         *
-         * The schema generated would be a Map as follows :
-         * {
-         *      field1 : DataType.STRING
-         *      field2 : DataType.BOOLEAN
-         *      field3 : DataType.INTEGER
-         * }
-         */
-        Map<String, DataType> schema = Stream.generate(() -> null)
-                .takeWhile(x -> fieldNamesIterator.hasNext())
-                .map(n -> fieldNamesIterator.next())
-                .map(name -> {
-                    if (name.contains("\"") || name.contains("\'") || name.contains("`")) {
-                        throw new AppsmithPluginException(
-                                AppsmithPluginError.PLUGIN_EXECUTE_ARGUMENT_ERROR,
-                                "', \" or ` are unsupported symbols in column names for filtering. Caused by column name : "
-                                        + name);
-                    }
-                    return name;
-                })
-                .collect(Collectors.toMap(
-                        Function.identity(),
-                        name -> {
-                            String value = item.get(name).asText();
-                            if (StringUtils.isEmpty(value)) {
-                                missingColumnDataTypes.add(name);
-                                // Default to string
-                                return DataType.STRING;
-                            } else {
-                                DataType foundDataType = stringToKnownDataTypeConverter(value);
-                                DataType convertedDataType = foundDataType;
-                                if (!"rowIndex".equals(name) && dataTypeConversionMap != null) {
-                                    convertedDataType =
-                                            dataTypeConversionMap.getOrDefault(foundDataType, foundDataType);
-                                }
-                                return convertedDataType;
-                            }
-                        },
-                        (u, v) -> {
-                            // This is not possible.
-                            throw new IllegalStateException(String.format("Duplicate key %s", u));
-                        },
-                        LinkedHashMap::new));
+        while (fieldNamesIterator.hasNext()) {
+            String name = fieldNamesIterator.next();
+            if (name.contains("\"") || name.contains("'") || name.contains("`")) {
+                throw new AppsmithPluginException(
+                        AppsmithPluginError.PLUGIN_EXECUTE_ARGUMENT_ERROR,
+                        "', \" or ` are unsupported symbols in column names for filtering. Caused by column name : "
+                                + name);
+            }
 
-        // Try to find the missing data type which has been initialized to String
-        Set<String> columns = new HashSet();
-        columns.addAll(missingColumnDataTypes);
-
-        for (String columnName : columns) {
+            DataType inferredType = null;
             for (JsonNode entry : items) {
-                String value = entry.get(columnName).asText();
-                if (!StringUtils.isEmpty(value)) {
-                    DataType foundDataType = stringToKnownDataTypeConverter(value);
-                    DataType dataType = foundDataType;
-                    if (dataTypeConversionMap != null) {
-                        dataType = dataTypeConversionMap.getOrDefault(foundDataType, foundDataType);
-                    }
-                    schema.put(columnName, dataType);
-                    missingColumnDataTypes.remove(columnName);
+                JsonNode cell = entry.get(name);
+                if (cell == null) {
+                    continue;
+                }
+                String value = cell.asText();
+                if (StringUtils.isEmpty(value)) {
+                    continue;
+                }
+
+                DataType foundDataType = stringToKnownDataTypeConverter(value);
+                if (DataType.NULL.equals(foundDataType)) {
+                    continue;
+                }
+
+                DataType resolvedType = (!"rowIndex".equals(name) && dataTypeConversionMap != null)
+                        ? dataTypeConversionMap.getOrDefault(foundDataType, foundDataType)
+                        : foundDataType;
+                inferredType = widenDataType(inferredType, resolvedType);
+                if (DataType.STRING.equals(inferredType)) {
+                    // STRING already accepts every value type in datatypeCompatibilityMap, so stop scanning.
+                    break;
                 }
             }
-        }
 
-        // We could not assert a data type for a column because no data exists in any of the rows
-        if (!missingColumnDataTypes.isEmpty()) {
-            // TODO : Decide on the interaction expected here. Currently we are defaulting to String and hence no
-            // error would be shown to the user and filtering on other columns should continue as is.
+            // Default to STRING when no non-empty/non-null data exists in any row.
+            schema.put(name, inferredType != null ? inferredType : DataType.STRING);
         }
 
         return schema;
+    }
+
+    private static DataType widenDataType(DataType existing, DataType incoming) {
+        if (existing == null || existing.equals(incoming)) {
+            return incoming;
+        }
+        if (datatypeCompatibilityMap.getOrDefault(existing, Set.of()).contains(incoming)) {
+            return existing;
+        }
+        if (datatypeCompatibilityMap.getOrDefault(incoming, Set.of()).contains(existing)) {
+            return incoming;
+        }
+        return DataType.STRING;
     }
 
     private void setValueInStatement(PreparedStatement preparedStatement, int index, String value, DataType dataType) {
