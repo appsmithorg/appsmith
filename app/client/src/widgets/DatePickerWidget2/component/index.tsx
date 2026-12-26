@@ -418,6 +418,7 @@ class DatePickerComponent extends React.Component<
         <PopoverStyles
           accentColor={this.props.accentColor}
           borderRadius={this.props.borderRadius}
+          hideDatePickerClearButton={this.props.hideClearButton}
           portalClassName={`${DATEPICKER_POPUP_CLASSNAME}-${this.props.widgetId}`}
         />
       </StyledControlGroup>
@@ -536,6 +537,7 @@ interface DatePickerComponentProps extends ComponentProps {
   isPopoverOpen?: boolean;
   onDateOutOfRange?: () => void;
   isRequired?: boolean;
+  hideClearButton?: boolean;
 }
 
 interface DatePickerComponentState {
