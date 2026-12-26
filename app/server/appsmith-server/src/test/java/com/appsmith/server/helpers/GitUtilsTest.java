@@ -124,7 +124,11 @@ public class GitUtilsTest {
         assertThat(GitUtils.convertSshUrlToBrowserSupportedUrl(
                         "ssh://git@tim.tam.example.com:9876/v3/sladeping/pyhe/SpaceJunk"))
                 .isEqualTo("https://tim.tam.example.com/v3/sladeping/pyhe/SpaceJunk");
-
+        assertThat(GitUtils.convertSshUrlToBrowserSupportedUrl("ssh://git@git.mycompany.com:2222/user/repo.git"))
+                .isEqualTo("https://git.mycompany.com/user/repo");
+        // SCP syntax without scheme treats numeric-leading segments after ':' as path, not port:
+        assertThat(GitUtils.convertSshUrlToBrowserSupportedUrl("git@example.com:2024/repo.git"))
+                .isEqualTo("https://example.com/2024/repo");
         // custom ssh username:
         assertThat(GitUtils.convertSshUrlToBrowserSupportedUrl("abc-xy@vs-ssh.visualstudio.com:v3/newJet/ai/zilla"))
                 .isEqualTo("https://vs-ssh.visualstudio.com/v3/newJet/ai/zilla");
