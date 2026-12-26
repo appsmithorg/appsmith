@@ -1,4 +1,6 @@
+import type { Channel } from "redux-saga";
 import {
+  actionChannel,
   all,
   call,
   delay,
@@ -85,7 +87,6 @@ import {
   getCurrentApplicationId,
   getCurrentBasePageId,
   getCurrentPageId,
-  getIsSavingEntity,
   getLayoutOnLoadActions,
   getLayoutOnLoadIssues,
   getLayoutOnUnloadActions,
@@ -749,12 +750,47 @@ export function* runActionSaga(
   const actionId = reduxAction.payload.id;
   const isSaving: boolean = yield select(isActionSaving(actionId));
   const isDirty: boolean = yield select(isActionDirty(actionId));
-  const isSavingEntity: boolean = yield select(getIsSavingEntity);
 
-  if (isSaving || isDirty || isSavingEntity) {
-    if (isDirty && !isSaving) {
-      yield put(updateAction({ id: actionId }));
-      yield take(ReduxActionTypes.UPDATE_ACTION_SUCCESS);
+  if (isSaving || isDirty) {
+    // Subscribe before requesting a save so even an immediate completion is
+    // buffered. Executions use persisted configuration, including during autosave.
+    const saveChannel: Channel<ReduxAction<unknown>> = yield actionChannel(
+      (action: {
+        type: string;
+        payload?: { data?: { id: string }; id?: string };
+      }) =>
+        (action.type === ReduxActionTypes.UPDATE_ACTION_SUCCESS &&
+          action.payload?.data?.id === actionId) ||
+        (action.type === ReduxActionErrorTypes.UPDATE_ACTION_ERROR &&
+          action.payload?.id === actionId),
+    );
+    let saveResult: ReduxAction<unknown>;
+
+    try {
+      if (isDirty && !isSaving) {
+        yield put(updateAction({ id: actionId }));
+      }
+
+      saveResult = yield take(saveChannel);
+    } finally {
+      saveChannel.close();
+    }
+
+    if (saveResult.type === ReduxActionErrorTypes.UPDATE_ACTION_ERROR) {
+      yield put({
+        type: ReduxActionErrorTypes.RUN_ACTION_ERROR,
+        payload: {
+          id: actionId,
+          error: {
+            name: "ActionSaveError",
+            message: "Unable to execute action because saving failed.",
+          },
+          show: false,
+        },
+      });
+      endSpan(span);
+
+      return;
     }
   }
 
