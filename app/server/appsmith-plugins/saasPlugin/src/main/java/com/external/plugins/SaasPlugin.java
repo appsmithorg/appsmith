@@ -61,7 +61,7 @@ public class SaasPlugin extends BasePlugin {
     public static class SaasPluginExecutor implements PluginExecutor<ExecutePluginDTO>, SmartSubstitutionInterface {
 
         private final SharedConfig sharedConfig;
-        // Setting max content length. This would've been coming from `spring.codec.max-in-memory-size` property if the
+        // Setting max content length. This would've been coming from `spring.http.codecs.max-in-memory-size` if the
         // `WebClient` instance was loaded as an auto-wired bean.
         private final ExchangeStrategies EXCHANGE_STRATEGIES;
         private final ObjectMapper saasObjectMapper = SerializationUtils.getObjectMapperWithSourceInLocationEnabled();

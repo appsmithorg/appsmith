@@ -268,7 +268,10 @@ public class RowsGetMethodTest {
                 .build();
 
         RowsGetMethod rowsGetMethod = new RowsGetMethod(new ObjectMapper());
-        rowsGetMethod.getExecutionClient(webClient, methodConfig).exchange().block();
+        rowsGetMethod
+                .getExecutionClient(webClient, methodConfig)
+                .exchangeToMono(ClientResponse::releaseBody)
+                .block();
 
         assertNotNull(capturedUri.get());
         String rawQuery = capturedUri.get().getRawQuery();
@@ -298,7 +301,10 @@ public class RowsGetMethodTest {
                 .build();
 
         RowsGetMethod rowsGetMethod = new RowsGetMethod(new ObjectMapper());
-        rowsGetMethod.getExecutionClient(webClient, methodConfig).exchange().block();
+        rowsGetMethod
+                .getExecutionClient(webClient, methodConfig)
+                .exchangeToMono(ClientResponse::releaseBody)
+                .block();
 
         assertNotNull(capturedUri.get());
         String rawQuery = capturedUri.get().getRawQuery();
@@ -328,7 +334,10 @@ public class RowsGetMethodTest {
                 .build();
 
         RowsGetMethod rowsGetMethod = new RowsGetMethod(new ObjectMapper());
-        rowsGetMethod.getExecutionClient(webClient, methodConfig).exchange().block();
+        rowsGetMethod
+                .getExecutionClient(webClient, methodConfig)
+                .exchangeToMono(ClientResponse::releaseBody)
+                .block();
 
         assertNotNull(capturedUri.get());
         String rawQuery = capturedUri.get().getRawQuery();

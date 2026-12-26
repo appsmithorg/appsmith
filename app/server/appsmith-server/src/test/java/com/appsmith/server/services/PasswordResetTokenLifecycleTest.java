@@ -32,7 +32,6 @@ import org.mockito.Mockito;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
@@ -40,6 +39,7 @@ import org.springframework.data.redis.connection.ReactiveRedisConnectionFactory;
 import org.springframework.data.redis.core.ReactiveRedisOperations;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Signal;
@@ -83,13 +83,13 @@ class PasswordResetTokenLifecycleTest {
     @Autowired
     private UserService userService;
 
-    @SpyBean
+    @MockitoSpyBean
     private UserRepository userRepository;
 
     @Autowired
     private OrganizationService organizationService;
 
-    @SpyBean
+    @MockitoSpyBean
     private PasswordResetTokenRepository passwordResetTokenRepository;
 
     @Autowired
@@ -98,13 +98,13 @@ class PasswordResetTokenLifecycleTest {
     @Autowired
     private ReactiveMongoTemplate mongoTemplate;
 
-    @SpyBean
+    @MockitoSpyBean
     private EmailService emailService;
 
-    @SpyBean
+    @MockitoSpyBean
     private SecureBaseUrlResolver secureBaseUrlResolver;
 
-    @SpyBean
+    @MockitoSpyBean
     private SessionUserService sessionUserService;
 
     @Autowired

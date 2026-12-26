@@ -121,7 +121,7 @@ class AssetServiceCEImplTest {
 
         // Then
         assertThat(headers.getFirst("X-Content-Type-Options")).isEqualTo("nosniff");
-        assertThat(headers.containsKey("Content-Security-Policy")).isFalse();
-        assertThat(headers.containsKey("Content-Disposition")).isFalse();
+        assertThat(headers.containsHeader("Content-Security-Policy")).isFalse();
+        assertThat(headers.containsHeader("Content-Disposition")).isFalse();
     }
 }
