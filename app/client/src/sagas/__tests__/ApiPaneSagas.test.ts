@@ -1,6 +1,6 @@
 import { ReduxActionTypes } from "ee/constants/ReduxActionConstants";
 import urlBuilder from "ee/entities/URLRedirect/URLAssembly";
-import type { CreateApiActionDefaultsParams } from "entities/Action";
+import type { Action, CreateApiActionDefaultsParams } from "entities/Action";
 import type { Saga } from "redux-saga";
 import { runSaga, stdChannel } from "redux-saga";
 import {
@@ -81,6 +81,12 @@ describe("handleDatasourceCreatedSaga", () => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         ...({} as any),
         plugins: MockPluginsState,
+        actions: [
+          {
+            isLoading: false,
+            config: { id: "target-action", baseId: "api-id" } as Action,
+          },
+        ],
       },
       ui: {
         // TODO: Fix this the next time the file is edited
@@ -117,7 +123,7 @@ describe("handleDatasourceCreatedSaga", () => {
 
     urlBuilder.updateURLParams(appParams, pageParams);
 
-    runSaga(
+    const task = runSaga(
       {
         // TODO: Fix this the next time the file is edited
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -135,7 +141,7 @@ describe("handleDatasourceCreatedSaga", () => {
           pluginId: PluginIDs["restapi-plugin"],
         },
       },
-    ).toPromise();
+    );
 
     // A save of another action must not end the wait
     channel.put({
@@ -145,13 +151,11 @@ describe("handleDatasourceCreatedSaga", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(history.push).not.toHaveBeenCalled();
 
-    // Simulate the dispatch of UPDATE_ACTION_SUCCESS action with delay
-    setTimeout(() => {
-      channel.put({ type: ReduxActionTypes.UPDATE_ACTION_SUCCESS });
-    }, 2000);
-
-    // Wait for saga to process the action
-    await new Promise((resolve) => setTimeout(resolve, 3000));
+    channel.put({
+      type: ReduxActionTypes.UPDATE_ACTION_SUCCESS,
+      payload: { data: { id: "target-action" } },
+    });
+    await task.toPromise();
 
     expect(history.push).toHaveBeenCalledWith(
       `/app/app-slug/page-slug-${basePageId}/edit/api/api-id`,

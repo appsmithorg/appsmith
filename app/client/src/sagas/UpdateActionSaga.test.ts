@@ -4,6 +4,7 @@ import type { Task } from "redux-saga";
 import { all, call, takeLatest } from "redux-saga/effects";
 import type { ReduxAction } from "actions/ReduxActionTypes";
 import { runAction } from "actions/pluginActionActions";
+import { AXIOS_CONNECTION_ABORTED_CODE } from "ee/constants/ApiConstants";
 import {
   ReduxActionErrorTypes,
   ReduxActionTypes,
@@ -29,6 +30,7 @@ interface PendingSave {
   id: string;
   succeed: () => void;
   fail: () => void;
+  abort: () => void;
 }
 
 describe("action saves", () => {
@@ -79,6 +81,13 @@ describe("action saves", () => {
                             responseMeta: { status: 200, success: true },
                           }),
                         fail: () => reject(new Error("Save failed")),
+                        // The failure interceptor resolves with the error when
+                        // the browser aborts a request.
+                        abort: () =>
+                          resolve({
+                            code: AXIOS_CONNECTION_ABORTED_CODE,
+                            message: "Request aborted",
+                          }),
                       });
                     }),
                 ),
@@ -132,6 +141,7 @@ describe("action saves", () => {
             [
               ReduxActionTypes.UPDATE_ACTION_SUCCESS,
               ReduxActionErrorTypes.UPDATE_ACTION_ERROR,
+              ReduxActionErrorTypes.RUN_ACTION_ERROR,
             ].includes(type),
           )
           .map(({ type }) => type),
@@ -170,6 +180,22 @@ describe("action saves", () => {
     expect(isSaving("action-a")).toBe(false);
     expect(isSaving("action-b")).toBe(true);
     expect(results()).toEqual([ReduxActionErrorTypes.UPDATE_ACTION_ERROR]);
+  });
+
+  it("ends a waiting run when the browser aborts the save", async () => {
+    const { executed, isSaving, results, run, save, saves } = setup();
+
+    save("action-a");
+    run("action-a");
+    saves[0].abort();
+    await flush();
+
+    expect(isSaving("action-a")).toBe(false);
+    expect(executed).toEqual([]);
+    expect(results()).toEqual([
+      ReduxActionErrorTypes.UPDATE_ACTION_ERROR,
+      ReduxActionErrorTypes.RUN_ACTION_ERROR,
+    ]);
   });
 
   it("uses only the latest save of the same action", async () => {

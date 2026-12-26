@@ -548,22 +548,22 @@ export function* updateActionSaga(actionPayload: ReduxAction<{ id: string }>) {
 
     const isValidResponse: boolean = yield validateResponse(response);
 
-    if (isValidResponse) {
-      const pageName: string = yield select(
-        getCurrentPageNameByActionId,
-        response.data.id,
-      );
+    // validateResponse returns false when the browser aborts the request. Report
+    // it as a failed save, because a run may be waiting for the result.
+    if (!isValidResponse) throw new Error("The save request was aborted");
 
-      yield sendAnalyticsEventSaga(actionPayload.type, {
-        action,
-        pageName,
-      });
+    const pageName: string = yield select(
+      getCurrentPageNameByActionId,
+      response.data.id,
+    );
 
-      yield put(updateActionSuccess({ data: response.data }));
-      checkAndLogErrorsIfCyclicDependency(
-        (response.data as Action).errorReports,
-      );
-    }
+    yield sendAnalyticsEventSaga(actionPayload.type, {
+      action,
+      pageName,
+    });
+
+    yield put(updateActionSuccess({ data: response.data }));
+    checkAndLogErrorsIfCyclicDependency((response.data as Action).errorReports);
   } catch (error) {
     yield put({
       type: ReduxActionErrorTypes.UPDATE_ACTION_ERROR,
