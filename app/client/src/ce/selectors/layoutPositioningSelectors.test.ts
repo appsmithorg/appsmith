@@ -1,4 +1,5 @@
 import type { DefaultRootState } from "react-redux";
+import { LayoutSystemTypes } from "layoutSystems/types";
 import { getPersistedPositioningType } from "./layoutPositioningSelectors";
 
 const buildState = (currentApplication?: unknown) =>
@@ -15,12 +16,12 @@ describe("getPersistedPositioningType", () => {
     const state = buildState({
       applicationDetail: {
         appPositioning: {
-          type: "AUTO",
+          type: LayoutSystemTypes.AUTO,
         },
       },
     });
 
-    expect(getPersistedPositioningType(state)).toBe("AUTO");
+    expect(getPersistedPositioningType(state)).toBe(LayoutSystemTypes.AUTO);
   });
 
   it("returns undefined when there is no current application", () => {
