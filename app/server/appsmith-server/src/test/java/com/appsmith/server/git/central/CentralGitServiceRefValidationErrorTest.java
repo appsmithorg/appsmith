@@ -3,6 +3,7 @@ package com.appsmith.server.git.central;
 import com.appsmith.external.dtos.GitRefDTO;
 import com.appsmith.external.git.constants.ce.RefType;
 import com.appsmith.external.git.dtos.FetchRemoteDTO;
+import com.appsmith.git.helpers.RestrictedGitHostException;
 import com.appsmith.server.acl.AclPermission;
 import com.appsmith.server.constants.ArtifactType;
 import com.appsmith.server.datasources.base.DatasourceService;
@@ -53,15 +54,17 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Reference creation reports a validation failure in one of two ways:
+ * Reference creation reports a failure in one of three ways:
  * <ul>
  *   <li>A tag whose validation fails with an {@link AppsmithException} keeps that error.</li>
- *   <li>Every other validation failure is {@link AppsmithError#GIT_ACTION_FAILED}.</li>
+ *   <li>A refused remote host is {@link AppsmithError#GIT_REMOTE_HOST_NOT_ALLOWED}.</li>
+ *   <li>Every other failure is {@link AppsmithError#GIT_ACTION_FAILED}.</li>
  * </ul>
  */
 @ExtendWith(MockitoExtension.class)
@@ -181,7 +184,105 @@ class CentralGitServiceRefValidationErrorTest {
                     assertThat(error.getMessage()).isEqualTo("Please enter a valid parameter refName.");
                 })
                 .verify();
+        verify(service, never()).generateArtifactForRefCreation(any(), anyString(), any());
         verify(gitHandlingService, never()).createGitReference(any(), any(), any(), any());
+        verify(gitRedisUtils).releaseFileLock(ArtifactType.APPLICATION, BASE_ARTIFACT_ID, true);
+    }
+
+    @Test
+    void should_keepValidationErrorCode_when_tagValidationThrowsAppsmithException() {
+        // Given
+        AppsmithException validationError = new AppsmithException(AppsmithError.INVALID_PARAMETER, "refName");
+        doThrow(validationError)
+                .when(service)
+                .isValidationForRefCreationComplete(any(), any(), any(), any(), any(), any());
+
+        // When
+        Mono<? extends Artifact> result = service.createReference(
+                BASE_ARTIFACT_ID, ArtifactType.APPLICATION, gitRef("v1.0.0", RefType.tag), GitType.FILE_SYSTEM);
+
+        // Then
+        StepVerifier.create(result)
+                .expectErrorSatisfies(error -> {
+                    assertThat(error).isSameAs(validationError);
+                    assertThat(((AppsmithException) error).getError()).isEqualTo(AppsmithError.INVALID_PARAMETER);
+                    assertThat(error.getMessage()).isEqualTo("Please enter a valid parameter refName.");
+                })
+                .verify();
+        verify(gitHandlingService, never()).createGitReference(any(), any(), any(), any());
+        verify(gitRedisUtils).releaseFileLock(ArtifactType.APPLICATION, BASE_ARTIFACT_ID, true);
+    }
+
+    @Test
+    void should_reportRemoteHostNotAllowed_when_tagValidationFailsWithRefusedRemoteHost() {
+        // Given
+        stubValidationFailure(new AppsmithException(
+                new RestrictedGitHostException(), AppsmithError.GIT_ACTION_FAILED, "fetch", "refused"));
+
+        // When
+        Mono<? extends Artifact> result = service.createReference(
+                BASE_ARTIFACT_ID, ArtifactType.APPLICATION, gitRef("v1.0.0", RefType.tag), GitType.FILE_SYSTEM);
+
+        // Then
+        StepVerifier.create(result)
+                .expectErrorSatisfies(error -> {
+                    assertThat(error).isInstanceOf(AppsmithException.class);
+                    assertThat(((AppsmithException) error).getError())
+                            .isEqualTo(AppsmithError.GIT_REMOTE_HOST_NOT_ALLOWED);
+                    assertThat(error.getMessage())
+                            .isEqualTo("Appsmith can't connect to this Git remote because its host is not allowed.");
+                })
+                .verify();
+        verify(gitHandlingService, never()).createGitReference(any(), any(), any(), any());
+        verify(gitRedisUtils).releaseFileLock(ArtifactType.APPLICATION, BASE_ARTIFACT_ID, true);
+    }
+
+    @Test
+    void should_reportGitActionFailed_when_tagValidationReturnsFalse() {
+        // Given
+        doReturn(Mono.just(false))
+                .when(service)
+                .isValidationForRefCreationComplete(any(), any(), any(), any(), any(), any());
+
+        // When
+        Mono<? extends Artifact> result = service.createReference(
+                BASE_ARTIFACT_ID, ArtifactType.APPLICATION, gitRef("v1.0.0", RefType.tag), GitType.FILE_SYSTEM);
+
+        // Then
+        StepVerifier.create(result)
+                .expectErrorSatisfies(error -> assertGitActionFailed(
+                        error,
+                        "git ref creation failed. \nDetails: either ref name already exists or it doesn't meet naming"
+                                + " criteria, or the artifact is not in a publishable state"))
+                .verify();
+        verify(gitHandlingService, never()).createGitReference(any(), any(), any(), any());
+        verify(gitRedisUtils).releaseFileLock(ArtifactType.APPLICATION, BASE_ARTIFACT_ID, true);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void should_reportGitActionFailed_when_tagCreationFailsAfterValidation() {
+        // Given
+        Application newTagArtifact = connectedApplication();
+        newTagArtifact.setId("new-tag-app-id");
+        doReturn(Mono.just(true))
+                .when(service)
+                .isValidationForRefCreationComplete(any(), any(), any(), any(), any(), any());
+        doReturn(Mono.just(newTagArtifact)).when(service).generateArtifactForRefCreation(any(), anyString(), any());
+        when(gitHandlingService.createGitReference(any(), any(), any(), any()))
+                .thenReturn(Mono.error(new AppsmithException(AppsmithError.INVALID_PARAMETER, "refName")));
+        when(gitArtifactHelper.deleteArtifactByResource(newTagArtifact)).thenReturn(Mono.just(newTagArtifact));
+
+        // When
+        Mono<? extends Artifact> result = service.createReference(
+                BASE_ARTIFACT_ID, ArtifactType.APPLICATION, gitRef("v1.0.0", RefType.tag), GitType.FILE_SYSTEM);
+
+        // Then
+        StepVerifier.create(result)
+                .expectErrorSatisfies(error -> assertGitActionFailed(
+                        error, "git ref creation failed. \nDetails: Please enter a valid parameter refName."))
+                .verify();
+        verify(gitArtifactHelper).deleteArtifactByResource(newTagArtifact);
         verify(gitRedisUtils).releaseFileLock(ArtifactType.APPLICATION, BASE_ARTIFACT_ID, true);
     }
 
