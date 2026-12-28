@@ -1,21 +1,30 @@
 package com.appsmith.server.configurations;
 
+import com.appsmith.server.authentication.handlers.CustomFormLoginServiceImpl;
 import com.appsmith.server.constants.FieldName;
+import com.appsmith.server.constants.Url;
 import com.appsmith.server.domains.LoginSource;
+import com.appsmith.server.domains.McpConfig;
+import com.appsmith.server.domains.Organization;
 import com.appsmith.server.domains.PermissionGroup;
 import com.appsmith.server.domains.SsoIdentityLink;
 import com.appsmith.server.domains.SsoIdentityLink.LinkedVia;
 import com.appsmith.server.domains.User;
 import com.appsmith.server.domains.UserState;
 import com.appsmith.server.domains.Workspace;
+import com.appsmith.server.dtos.McpTokenResponseDTO;
 import com.appsmith.server.dtos.SsoSignIn;
 import com.appsmith.server.exceptions.AppsmithError;
 import com.appsmith.server.exceptions.AppsmithException;
+import com.appsmith.server.repositories.McpKeyRepository;
 import com.appsmith.server.repositories.UserRepository;
+import com.appsmith.server.services.McpTokenService;
 import com.appsmith.server.services.OrganizationService;
+import com.appsmith.server.services.SessionUserService;
 import com.appsmith.server.services.SsoIdentityLinkService;
 import com.appsmith.server.services.UserService;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mongodb.MongoException;
 import com.nimbusds.jose.JOSEException;
@@ -49,12 +58,21 @@ import org.springframework.data.mongodb.core.index.ReactiveIndexOperations;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseCookie;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.ReactiveSecurityContextHolder;
+import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.reactive.server.EntityExchangeResult;
 import org.springframework.test.web.reactive.server.WebTestClient;
+import org.springframework.web.reactive.function.BodyInserters;
 import org.springframework.web.util.UriComponentsBuilder;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Signal;
@@ -73,13 +91,21 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doReturn;
 import static org.springframework.security.test.web.reactive.server.SecurityMockServerConfigurers.springSecurity;
 
 /**
@@ -107,6 +133,7 @@ class SsoIdentityLinkOAuth2GuardTest {
     private static final String LINKS = "ssoIdentityLink";
     private static final String ACCESS_TOKEN_PREFIX = "access-";
     private static final String SUBJECT_INDEX = "test_subject_unique";
+    private static final String MCP_INTERNAL_SECRET = "sso-link-test-mcp-secret";
     private static final Duration OVERLAP_TIMEOUT = Duration.ofSeconds(30);
 
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -138,10 +165,17 @@ class SsoIdentityLinkOAuth2GuardTest {
         registry.add("spring.security.oauth2.client.registration.github.client-id", () -> "sso-link-test-github");
         registry.add("spring.security.oauth2.client.registration.github.client-secret", () -> "github-secret");
         registry.add("admin.emails", () -> ADMIN_EMAIL + "," + ADMIN_GITHUB_LOGIN);
+        registry.add("appsmith.mcp.internal-secret", () -> MCP_INTERNAL_SECRET);
     }
 
     @Autowired
     private UserRepository userRepository;
+
+    @Autowired
+    private McpKeyRepository mcpKeyRepository;
+
+    @MockitoSpyBean
+    private McpTokenService mcpTokenService;
 
     @Autowired
     private OrganizationService organizationService;
@@ -158,9 +192,20 @@ class SsoIdentityLinkOAuth2GuardTest {
     @Autowired
     private UserService userService;
 
+    /** A test makes the session store fail through it; otherwise it is the real service. */
+    @MockitoSpyBean
+    private SessionUserService sessionUserService;
+
+    /** A test changes the account between the password check and the end of a form login through it. */
+    @MockitoSpyBean
+    private CustomFormLoginServiceImpl formLoginService;
+
     private WebTestClient webTestClient;
 
     private String organizationId;
+
+    /** The organization's MCP setting before a test turned MCP on; null while no test did. */
+    private Optional<McpConfig> mcpConfigBefore;
 
     @BeforeEach
     void setUp(ReactiveWebApplicationContext context) {
@@ -174,6 +219,7 @@ class SsoIdentityLinkOAuth2GuardTest {
 
     @AfterEach
     void tearDown() {
+        restoreMcp();
         acceptEveryLink();
         dropSubjectIndex();
         clearLinks();
@@ -405,6 +451,334 @@ class SsoIdentityLinkOAuth2GuardTest {
                 })
                 .verifyComplete();
         assertLinks(account, 1);
+    }
+
+    @Test
+    void should_endTheSessionOpenedWithThePassword_when_aFirstSsoSignInRemovesThatPassword() {
+        // Given: an account someone signed up for with the form and never verified the email of, and the session
+        // that sign-up opened
+        // The sign-up form takes no address under the reserved "test" domain.
+        String email = "earlier-session." + UUID.randomUUID().toString().substring(0, 8) + "@example.com";
+        String earlierSession = formSignUp(email);
+        assertThat(signedInEmail(earlierSession)).isEqualToIgnoringCase(email);
+
+        // When: a first SSO sign-in links the account and removes the password
+        SignIn signIn = signIn(GOOGLE, googleClaims("earlier-session-" + UUID.randomUUID(), email, true));
+
+        // Then
+        assertThat(signedInEmail(signIn)).isEqualToIgnoringCase(email);
+        StepVerifier.create(userRepository.findByEmailAndOrganizationId(email, organizationId))
+                .assertNext(after -> {
+                    assertThat(after.getPassword()).isNull();
+                    assertThat(after.getAccessResetPendingSince()).isNull();
+                })
+                .verifyComplete();
+        assertThat(signedInEmail(earlierSession)).isNotEqualToIgnoringCase(email);
+    }
+
+    @Test
+    void should_refuseTheMcpTokenCreatedBefore_when_aFirstSsoSignInRemovesThePassword() {
+        // Given: an account with an unproven password, and an MCP token created in a session opened with it
+        enableMcp();
+        User account = formAccount(uniqueEmail("earlier-token"), false);
+        String mcpToken = createMcpToken(formLogin(account.getEmail()));
+        assertThat(mcpSignedInEmail(mcpToken))
+                .hasValueSatisfying(email -> assertThat(email).isEqualToIgnoringCase(account.getEmail()));
+
+        // When: a first SSO sign-in links the account and removes the password
+        SignIn signIn = signIn(GOOGLE, googleClaims("earlier-token-" + UUID.randomUUID(), account.getEmail(), true));
+
+        // Then: the earlier token is refused, and a token created in the SSO session is accepted
+        assertThat(signedInEmail(signIn)).isEqualToIgnoringCase(account.getEmail());
+        assertThat(mcpSignedInEmail(mcpToken)).isEmpty();
+        assertThat(mcpSignedInEmail(createMcpToken(signIn.session())))
+                .hasValueSatisfying(email -> assertThat(email).isEqualToIgnoringCase(account.getEmail()));
+    }
+
+    @Test
+    void should_issueNoMcpToken_when_theRequestWasAuthenticatedBeforeTheAccessResetEndedItsSession() {
+        // Given: a session opened with the unproven password, and a request of that session that is authenticated
+        // first and reaches the token service only after a first SSO sign-in removed the password and ended the
+        // sessions
+        enableMcp();
+        User account = formAccount(uniqueEmail("held-open"), false);
+        String earlierSession = formLogin(account.getEmail());
+        Map<String, Object> claims = googleClaims("held-open-" + UUID.randomUUID(), account.getEmail(), true);
+        AtomicReference<SignIn> signIn = new AtomicReference<>();
+        doAnswer(invocation -> {
+                    @SuppressWarnings("unchecked")
+                    Mono<McpTokenResponseDTO> issued = (Mono<McpTokenResponseDTO>) invocation.callRealMethod();
+                    return Mono.fromRunnable(() -> signIn.set(signIn(GOOGLE, claims)))
+                            .subscribeOn(Schedulers.boundedElastic())
+                            .then(issued);
+                })
+                .when(mcpTokenService)
+                .create(argThat(user -> user != null && account.getId().equals(user.getId())), any(), any());
+
+        // When
+        WebTestClient.ResponseSpec response = mcpTokenRequest(earlierSession);
+
+        // Then: no key and no token are stored. The answer is an error, not the refusal itself: the session of the
+        // request is no longer stored, so the response cannot save it.
+        response.expectStatus()
+                .value(status ->
+                        assertThat(HttpStatus.valueOf(status).isError()).isTrue());
+        assertThat(signedInEmail(signIn.get())).isEqualToIgnoringCase(account.getEmail());
+        StepVerifier.create(mcpKeyRepository.findAllByUserId(account.getId())).verifyComplete();
+    }
+
+    @Test
+    void should_issueNoMcpToken_when_aRequestSignedInWithThePasswordRunsAfterThePasswordIsRemoved() {
+        // Given: a request that carries the unproven password itself, with no session, which is authenticated first
+        // and reaches the token service only after a first SSO sign-in removed the password
+        enableMcp();
+        User account = formAccount(uniqueEmail("password-request"), false);
+        Map<String, Object> claims = googleClaims("password-request-" + UUID.randomUUID(), account.getEmail(), true);
+        AtomicReference<SignIn> signIn = new AtomicReference<>();
+        doAnswer(invocation -> {
+                    @SuppressWarnings("unchecked")
+                    Mono<McpTokenResponseDTO> issued = (Mono<McpTokenResponseDTO>) invocation.callRealMethod();
+                    return Mono.fromRunnable(() -> signIn.set(signIn(GOOGLE, claims)))
+                            .subscribeOn(Schedulers.boundedElastic())
+                            .then(issued);
+                })
+                .when(mcpTokenService)
+                .create(argThat(user -> user != null && account.getId().equals(user.getId())), any(), any());
+
+        // When
+        WebTestClient.ResponseSpec response = webTestClient
+                .post()
+                .uri(Url.MCP_TOKEN_URL)
+                .headers(headers -> headers.setBasicAuth(account.getEmail(), PASSWORD))
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("name", "sso-link-test"))
+                .exchange();
+
+        // Then: the request reached the token service, and was refused there
+        response.expectStatus()
+                .isForbidden()
+                .expectBody()
+                .jsonPath("$.responseMeta.error.code")
+                .isEqualTo(AppsmithError.UNAUTHORIZED_ACCESS.getAppErrorCode());
+        assertThat(signedInEmail(signIn.get())).isEqualToIgnoringCase(account.getEmail());
+        StepVerifier.create(mcpKeyRepository.findAllByUserId(account.getId())).verifyComplete();
+    }
+
+    @Test
+    void should_issueNoMcpToken_when_theAccessResetOfTheAccountIsPending() {
+        // Given: a session opened with the unproven password, and a first SSO sign-in that removed the password and
+        // could not end the sessions
+        enableMcp();
+        User account = formAccount(uniqueEmail("reset-pending"), false);
+        String earlierSession = formLogin(account.getEmail());
+        doReturn(Mono.error(new IllegalStateException("the session store is down")))
+                .when(sessionUserService)
+                .logoutSessionsOfUser(eq(account.getId()), any());
+        SignIn signIn = signIn(GOOGLE, googleClaims("reset-pending-" + UUID.randomUUID(), account.getEmail(), true));
+        assertThat(signIn.location()).startsWith("/user/login?error=true");
+        assertThat(signedInEmail(earlierSession)).isEqualToIgnoringCase(account.getEmail());
+
+        // When: the session that is still open asks for an MCP token
+        WebTestClient.ResponseSpec response = mcpTokenRequest(earlierSession);
+
+        // Then
+        response.expectStatus()
+                .isForbidden()
+                .expectBody()
+                .jsonPath("$.responseMeta.error.code")
+                .isEqualTo(AppsmithError.UNAUTHORIZED_ACCESS.getAppErrorCode());
+        StepVerifier.create(mcpKeyRepository.findAllByUserId(account.getId())).verifyComplete();
+    }
+
+    @Test
+    void should_signInWithSso_when_theBrowserIsAlreadySignedInWithTheUnprovenPassword() {
+        // Given: a browser signed in to the account with its unproven password
+        User account = formAccount(uniqueEmail("same-browser"), false);
+        String browserSession = formLogin(account.getEmail());
+        assertThat(signedInEmail(browserSession)).isEqualToIgnoringCase(account.getEmail());
+
+        // When: the first SSO sign-in runs in that browser
+        SignIn signIn = signIn(
+                GOOGLE, googleClaims("same-browser-" + UUID.randomUUID(), account.getEmail(), true), browserSession);
+
+        // Then: the browser is signed in through SSO in a session with a new ID, and the earlier ID is signed out
+        assertThat(signIn.session()).isNotEqualTo(browserSession);
+        assertThat(signedInEmail(signIn)).isEqualToIgnoringCase(account.getEmail());
+        assertThat(signedInEmail(browserSession)).isNotEqualToIgnoringCase(account.getEmail());
+        StepVerifier.create(userRepository.findById(account.getId()))
+                .assertNext(after -> {
+                    assertThat(after.getPassword()).isNull();
+                    assertThat(after.getAccessResetPendingSince()).isNull();
+                })
+                .verifyComplete();
+    }
+
+    @Test
+    void should_keepTheEarlierSsoSession_when_aLinkedUserSignsInAgain() {
+        // Given: a user who signed in with SSO, which linked the account and removed its unproven password
+        User account = formAccount(uniqueEmail("signs-in-again"), false);
+        Map<String, Object> claims = googleClaims("signs-in-again-" + UUID.randomUUID(), account.getEmail(), true);
+        SignIn first = signIn(GOOGLE, claims);
+        assertThat(signedInEmail(first)).isEqualToIgnoringCase(account.getEmail());
+
+        // When: the same provider user signs in again, in another browser
+        SignIn second = signIn(GOOGLE, claims);
+
+        // Then: both sessions are signed in
+        assertThat(signedInEmail(second)).isEqualToIgnoringCase(account.getEmail());
+        assertThat(signedInEmail(first)).isEqualToIgnoringCase(account.getEmail());
+    }
+
+    @Test
+    void should_keepTheSessionAndTheMcpToken_when_theLinkedAccountKeepsItsProvenPassword() {
+        // Given: an account with a verified email, a session opened with its password, and an MCP token
+        enableMcp();
+        User account = formAccount(uniqueEmail("proven"), true);
+        String earlierSession = formLogin(account.getEmail());
+        String mcpToken = createMcpToken(earlierSession);
+
+        // When: a first SSO sign-in links the account
+        SignIn signIn = signIn(GOOGLE, googleClaims("proven-" + UUID.randomUUID(), account.getEmail(), true));
+
+        // Then
+        assertThat(signedInEmail(signIn)).isEqualToIgnoringCase(account.getEmail());
+        assertPasswordAndSourceKept(account);
+        assertThat(signedInEmail(earlierSession)).isEqualToIgnoringCase(account.getEmail());
+        assertThat(mcpSignedInEmail(mcpToken))
+                .hasValueSatisfying(email -> assertThat(email).isEqualToIgnoringCase(account.getEmail()));
+    }
+
+    @Test
+    void should_keepTheSessionAndTheMcpToken_when_theLinkIsNotWritten() {
+        // Given: an account with an unproven password, a session opened with it, an MCP token, and a database that
+        // refuses the link of this provider user
+        enableMcp();
+        User account = formAccount(uniqueEmail("not-linked"), false);
+        String earlierSession = formLogin(account.getEmail());
+        String mcpToken = createMcpToken(earlierSession);
+        String subject = "not-linked-" + UUID.randomUUID();
+        refuseLinksOf(subject);
+
+        // When
+        WebTestClient.ResponseSpec response = callback(GOOGLE, googleClaims(subject, account.getEmail(), true))
+                .response();
+
+        // Then: the sign-in failed, and nothing that was signed in to the account ended
+        response.expectStatus().is5xxServerError();
+        assertPasswordAndSourceKept(account);
+        assertThat(signedInEmail(earlierSession)).isEqualToIgnoringCase(account.getEmail());
+        assertThat(mcpSignedInEmail(mcpToken))
+                .hasValueSatisfying(email -> assertThat(email).isEqualToIgnoringCase(account.getEmail()));
+    }
+
+    @Test
+    void should_refuseTheSignInAndTheMcpToken_when_theEarlierSessionsCannotBeEnded() {
+        // Given: an account with an unproven password, a session opened with it, an MCP token, and a session store
+        // that fails when the sessions are to be ended
+        enableMcp();
+        User account = formAccount(uniqueEmail("store-down"), false);
+        String mcpToken = createMcpToken(formLogin(account.getEmail()));
+        doReturn(Mono.error(new IllegalStateException("the session store is down")))
+                .when(sessionUserService)
+                .logoutSessionsOfUser(eq(account.getId()), any());
+
+        // When: a first SSO sign-in links the account and removes the password
+        SignIn signIn = signIn(GOOGLE, googleClaims("store-down-" + UUID.randomUUID(), account.getEmail(), true));
+
+        // Then: the sign-in failed, the removal is kept, and the token is refused although it is not revoked yet
+        assertThat(signIn.location()).startsWith("/user/login?error=true");
+        assertThat(signedInEmail(signIn)).isNotEqualToIgnoringCase(account.getEmail());
+        StepVerifier.create(userRepository.findById(account.getId()))
+                .assertNext(after -> {
+                    assertThat(after.getPassword()).isNull();
+                    assertThat(after.getAccessResetPendingSince()).isNotNull();
+                })
+                .verifyComplete();
+        assertThat(mcpSignedInEmail(mcpToken)).isEmpty();
+    }
+
+    @Test
+    void should_endTheEarlierSession_when_theNextSignInFollowsOneThatCouldNotEndIt() {
+        // Given: a first SSO sign-in that removed the password and failed because the sessions could not be ended
+        User account = formAccount(uniqueEmail("ended-later"), false);
+        String earlierSession = formLogin(account.getEmail());
+        Map<String, Object> claims = googleClaims("ended-later-" + UUID.randomUUID(), account.getEmail(), true);
+        doReturn(Mono.error(new IllegalStateException("the session store is down")))
+                .when(sessionUserService)
+                .logoutSessionsOfUser(eq(account.getId()), any());
+        assertThat(signIn(GOOGLE, claims).location()).startsWith("/user/login?error=true");
+        assertThat(signedInEmail(earlierSession)).isEqualToIgnoringCase(account.getEmail());
+        doCallRealMethod().when(sessionUserService).logoutSessionsOfUser(eq(account.getId()), any());
+
+        // When: the provider user signs in again
+        SignIn signIn = signIn(GOOGLE, claims);
+
+        // Then
+        assertThat(signedInEmail(signIn)).isEqualToIgnoringCase(account.getEmail());
+        assertThat(signedInEmail(earlierSession)).isNotEqualToIgnoringCase(account.getEmail());
+        StepVerifier.create(userRepository.findById(account.getId()))
+                .assertNext(
+                        after -> assertThat(after.getAccessResetPendingSince()).isNull())
+                .verifyComplete();
+    }
+
+    @Test
+    void should_signTheBrowserOut_when_theSignInIsRefusedAfterItRanThePendingAccessReset() {
+        // Given: a browser signed in with the unproven password, a first SSO sign-in from another browser that
+        // removed the password and could not end the sessions, and a block set on the account since
+        User account = formAccount(uniqueEmail("refused-after-reset"), false);
+        String browserSession = formLogin(account.getEmail());
+        Map<String, Object> claims = googleClaims("refused-after-reset-" + UUID.randomUUID(), account.getEmail(), true);
+        doReturn(Mono.error(new IllegalStateException("the session store is down")))
+                .when(sessionUserService)
+                .logoutSessionsOfUser(eq(account.getId()), any());
+        assertThat(signIn(GOOGLE, claims).location()).startsWith("/user/login?error=true");
+        doCallRealMethod().when(sessionUserService).logoutSessionsOfUser(eq(account.getId()), any());
+        StepVerifier.create(mongoTemplate.updateFirst(
+                        Query.query(Criteria.where("_id").is(account.getId())),
+                        new Update().set("isBlocked", true),
+                        User.class))
+                .assertNext(result -> assertThat(result.getModifiedCount()).isEqualTo(1))
+                .verifyComplete();
+        assertThat(signedInEmail(browserSession)).isEqualToIgnoringCase(account.getEmail());
+
+        // When: the provider user signs in again in that browser, and is refused after the access reset ran
+        SignIn signIn = signIn(GOOGLE, claims, browserSession);
+
+        // Then: the browser's session, which the access reset kept, is signed out
+        assertThat(signIn.location()).startsWith("/user/login?error=true");
+        assertThat(signedInEmail(browserSession)).isNotEqualToIgnoringCase(account.getEmail());
+        assertThat(signedInEmail(signIn)).isNotEqualToIgnoringCase(account.getEmail());
+        StepVerifier.create(userRepository.findById(account.getId()))
+                .assertNext(
+                        after -> assertThat(after.getAccessResetPendingSince()).isNull())
+                .verifyComplete();
+    }
+
+    @Test
+    void should_refuseTheFormLogin_when_thePasswordIsRemovedAfterItWasChecked() {
+        // Given: a form login that reads the account with its password, and a removal of that password, as a first
+        // SSO sign-in makes it, before the login ends
+        User account = formAccount(uniqueEmail("login-in-flight"), false);
+        doAnswer(invocation -> {
+                    @SuppressWarnings("unchecked")
+                    Mono<UserDetails> read = (Mono<UserDetails>) invocation.callRealMethod();
+                    return read.delayUntil(details -> mongoTemplate.updateFirst(
+                            Query.query(Criteria.where("_id").is(account.getId())),
+                            new Update().unset("password"),
+                            User.class));
+                })
+                .when(formLoginService)
+                .findByUsername(account.getEmail());
+
+        // When
+        EntityExchangeResult<byte[]> answer = formLoginAnswer(account.getEmail());
+
+        // Then: the login is answered as a failed one, and its session is not signed in
+        assertThat(answer.getResponseHeaders().getLocation()).hasToString("/user/login?error=true");
+        ResponseCookie session = answer.getResponseCookies().getFirst("SESSION");
+        assertThat(session == null || session.getValue().isEmpty() ? "" : signedInEmail(session.getValue()))
+                .isNotEqualToIgnoringCase(account.getEmail());
     }
 
     @Test
@@ -755,7 +1129,12 @@ class SsoIdentityLinkOAuth2GuardTest {
     private record SignIn(String location, String session) {}
 
     private SignIn signIn(String registration, Map<String, Object> claims) {
-        Callback callback = callback(registration, claims);
+        return signIn(registration, claims, null);
+    }
+
+    /** A sign-in in a browser that already holds {@code browserSession}; null for a browser with no session. */
+    private SignIn signIn(String registration, Map<String, Object> claims, String browserSession) {
+        Callback callback = callback(registration, claims, browserSession);
         EntityExchangeResult<byte[]> answer = callback.response()
                 .expectStatus()
                 .is3xxRedirection()
@@ -769,11 +1148,18 @@ class SsoIdentityLinkOAuth2GuardTest {
     /** The answer to the provider's callback, and the session the login started with. */
     private record Callback(WebTestClient.ResponseSpec response, String startSession) {}
 
-    /** Starts the login and answers the provider's callback. */
     private Callback callback(String registration, Map<String, Object> claims) {
-        EntityExchangeResult<byte[]> start = webTestClient
-                .get()
-                .uri("/oauth2/authorization/" + registration)
+        return callback(registration, claims, null);
+    }
+
+    /** Starts the login and answers the provider's callback. */
+    private Callback callback(String registration, Map<String, Object> claims, String browserSession) {
+        WebTestClient.RequestHeadersSpec<?> startRequest =
+                webTestClient.get().uri("/oauth2/authorization/" + registration);
+        if (browserSession != null) {
+            startRequest.cookie("SESSION", browserSession);
+        }
+        EntityExchangeResult<byte[]> start = startRequest
                 .exchange()
                 .expectStatus()
                 .is3xxRedirection()
@@ -786,7 +1172,7 @@ class SsoIdentityLinkOAuth2GuardTest {
         List<String> nonce = query.get("nonce");
         String code = "code-" + UUID.randomUUID();
         IDP_USERS.put(code, new IdpUser(claims, nonce == null ? null : decoded(nonce.get(0))));
-        String startSession = sessionOf(start, null);
+        String startSession = sessionOf(start, browserSession);
 
         WebTestClient.ResponseSpec response = webTestClient
                 .get()
@@ -843,10 +1229,15 @@ class SsoIdentityLinkOAuth2GuardTest {
     }
 
     private String signedInEmail(SignIn signIn) {
+        return signedInEmail(signIn.session());
+    }
+
+    /** Who the session is signed in as: the account's email, or the anonymous user's. */
+    private String signedInEmail(String session) {
         byte[] body = webTestClient
                 .get()
                 .uri("/api/v1/users/me")
-                .cookie("SESSION", signIn.session())
+                .cookie("SESSION", session)
                 .exchange()
                 .expectStatus()
                 .isOk()
@@ -859,6 +1250,127 @@ class SsoIdentityLinkOAuth2GuardTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /** Signs in with the account's password through the login form and returns the session. */
+    private String formLogin(String email) {
+        return sessionOf(formLoginAnswer(email), null);
+    }
+
+    private EntityExchangeResult<byte[]> formLoginAnswer(String email) {
+        return postForm(Url.LOGIN_URL, "username", email);
+    }
+
+    /** Signs up through the sign-up form, with the email as the form takes it, and returns the session. */
+    private String formSignUp(String email) {
+        EntityExchangeResult<byte[]> answer = postForm(Url.USER_URL, "email", email);
+        assertThat(answer.getResponseHeaders().getLocation().toString()).doesNotContain("error");
+        return sessionOf(answer, null);
+    }
+
+    /** Posts the email and the password as a browser's form does, and returns the redirect that answers it. */
+    private EntityExchangeResult<byte[]> postForm(String url, String emailField, String email) {
+        String csrfToken = UUID.randomUUID().toString();
+        return webTestClient
+                .post()
+                .uri(url)
+                .header(HttpHeaders.ORIGIN, "localhost")
+                .cookie("XSRF-TOKEN", csrfToken)
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .body(BodyInserters.fromFormData(emailField, email)
+                        .with("password", PASSWORD)
+                        .with("_csrf", csrfToken))
+                .exchange()
+                .expectStatus()
+                .is3xxRedirection()
+                .expectBody()
+                .returnResult();
+    }
+
+    /** Creates an MCP token through its endpoint, as the user of the session, and returns the token. */
+    private String createMcpToken(String session) {
+        byte[] body = mcpTokenRequest(session)
+                .expectStatus()
+                .is2xxSuccessful()
+                .expectBody()
+                .returnResult()
+                .getResponseBody();
+        return dataOf(body).path("token").asText();
+    }
+
+    private WebTestClient.ResponseSpec mcpTokenRequest(String session) {
+        return webTestClient
+                .post()
+                .uri(Url.MCP_TOKEN_URL)
+                .cookie("SESSION", session)
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("name", "sso-link-test"))
+                .exchange();
+    }
+
+    /**
+     * Who a request with the MCP token is signed in as; empty when the token is refused. Any answer other than the
+     * account or the refusal fails the test.
+     */
+    private Optional<String> mcpSignedInEmail(String mcpToken) {
+        EntityExchangeResult<byte[]> answer = webTestClient
+                .get()
+                .uri("/api/v1/users/me")
+                .headers(headers -> {
+                    headers.setBearerAuth(mcpToken);
+                    headers.set(FieldName.INTERNAL_MARKER, MCP_INTERNAL_SECRET);
+                })
+                .exchange()
+                .expectBody()
+                .returnResult();
+        if (answer.getStatus().value() == HttpStatus.UNAUTHORIZED.value()) {
+            return Optional.empty();
+        }
+        assertThat(answer.getStatus().value()).isEqualTo(HttpStatus.OK.value());
+        return Optional.of(dataOf(answer.getResponseBody()).path("email").asText());
+    }
+
+    private static JsonNode dataOf(byte[] body) {
+        try {
+            return JSON.readTree(new String(body, StandardCharsets.UTF_8)).path("data");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** Turns MCP on for the organization: MCP tokens are created and accepted only then. */
+    private void enableMcp() {
+        Mono<Organization> saved = asApiUser(organizationService.getCurrentUserOrganization())
+                .flatMap(organization -> {
+                    mcpConfigBefore = Optional.ofNullable(
+                            organization.getOrganizationConfiguration().getMcpConfig());
+                    McpConfig enabled = new McpConfig();
+                    enabled.setEnabled(true);
+                    organization.getOrganizationConfiguration().setMcpConfig(enabled);
+                    return organizationService.save(organization);
+                });
+        StepVerifier.create(saved).expectNextCount(1).verifyComplete();
+    }
+
+    private void restoreMcp() {
+        if (mcpConfigBefore == null) {
+            return;
+        }
+        Mono<Organization> saved = asApiUser(organizationService.getCurrentUserOrganization())
+                .flatMap(organization -> {
+                    organization.getOrganizationConfiguration().setMcpConfig(mcpConfigBefore.orElse(null));
+                    return organizationService.save(organization);
+                });
+        StepVerifier.create(saved).expectNextCount(1).verifyComplete();
+        mcpConfigBefore = null;
+    }
+
+    private <T> Mono<T> asApiUser(Mono<T> mono) {
+        return userRepository.findByEmail("api_user").flatMap(apiUser -> {
+            Authentication authentication =
+                    UsernamePasswordAuthenticationToken.authenticated(apiUser, null, apiUser.getAuthorities());
+            return mono.contextWrite(ReactiveSecurityContextHolder.withAuthentication(authentication));
+        });
     }
 
     private static String sessionOf(EntityExchangeResult<byte[]> result, String fallback) {

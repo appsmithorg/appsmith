@@ -50,6 +50,13 @@ import static org.springframework.security.web.server.context.WebSessionServerSe
 @RequiredArgsConstructor
 public class AuthenticationSuccessHandlerCE implements ServerAuthenticationSuccessHandler {
 
+    /** Where a failed form login is sent. */
+    private static final String FORM_LOGIN_REFUSED_URL = "/user/login?error=true";
+
+    /** The exchange attribute that keeps the answer of {@link #formLoginStands} for the request. */
+    private static final String FORM_LOGIN_STANDS_ATTRIBUTE =
+            AuthenticationSuccessHandlerCE.class.getName() + ".formLoginStands";
+
     private final ServerRedirectStrategy redirectStrategy = new DefaultServerRedirectStrategy();
     private final RedirectHelper redirectHelper;
     private final SessionUserService sessionUserService;
@@ -237,7 +244,74 @@ public class AuthenticationSuccessHandlerCE implements ServerAuthenticationSucce
         return redirectionMono;
     }
 
+    /**
+     * Whether the sign-in may go on. It may not for a form login whose account no longer holds a password: the login
+     * was checked against the password before its session was stored, and a first SSO sign-in can remove an unproven
+     * password in between ({@code SsoIdentityLinkService}). The session, already stored, is then ended and the
+     * browser is sent where a failed login goes. The session is ended too when the account cannot be read. A removal
+     * after this read finds the stored session and ends it.
+     *
+     * <p>Every entry of the handler asks this before any other step, so a refused login resets no counter, sends no
+     * event and ends no other session. The answer is kept on the exchange, so the account is read once per request.
+     */
+    protected Mono<Boolean> formLoginStands(
+            WebFilterExchange webFilterExchange, Authentication authentication, boolean isFromSignup) {
+        if (authentication instanceof OAuth2AuthenticationToken || isFromSignup) {
+            return Mono.just(TRUE);
+        }
+        ServerWebExchange exchange = webFilterExchange.getExchange();
+        Boolean answered = exchange.getAttribute(FORM_LOGIN_STANDS_ATTRIBUTE);
+        if (answered != null) {
+            return Mono.just(answered);
+        }
+        User user = (User) authentication.getPrincipal();
+        return userRepository
+                .findById(user.getId())
+                .map(stored -> stored.getPassword() != null)
+                .defaultIfEmpty(FALSE)
+                // The stored session is not kept for a login that could not be checked.
+                .onErrorResume(error -> endSession(webFilterExchange).then(Mono.error(error)))
+                .flatMap(stands -> {
+                    exchange.getAttributes().put(FORM_LOGIN_STANDS_ATTRIBUTE, stands);
+                    return TRUE.equals(stands)
+                            ? Mono.just(TRUE)
+                            : refuseFormLogin(webFilterExchange, user).thenReturn(FALSE);
+                });
+    }
+
+    /** Ends the session the form login stored and answers as a failed login does. */
+    private Mono<Void> refuseFormLogin(WebFilterExchange webFilterExchange, User user) {
+        log.warn("Form login refused: the password of user {} was removed during the login", user.getId());
+        return endSession(webFilterExchange)
+                .then(redirectStrategy.sendRedirect(
+                        webFilterExchange.getExchange(), URI.create(FORM_LOGIN_REFUSED_URL)));
+    }
+
+    private static Mono<Void> endSession(WebFilterExchange webFilterExchange) {
+        return webFilterExchange.getExchange().getSession().flatMap(webSession -> {
+            webSession.getAttributes().remove(DEFAULT_SPRING_SECURITY_CONTEXT_ATTR_NAME);
+            return webSession.invalidate();
+        });
+    }
+
     public Mono<Void> onAuthenticationSuccess(
+            WebFilterExchange webFilterExchange,
+            Authentication authentication,
+            boolean createDefaultApplication,
+            boolean isFromSignup,
+            String defaultWorkspaceId) {
+        return formLoginStands(webFilterExchange, authentication, isFromSignup)
+                .flatMap(stands -> TRUE.equals(stands)
+                        ? completeSignIn(
+                                webFilterExchange,
+                                authentication,
+                                createDefaultApplication,
+                                isFromSignup,
+                                defaultWorkspaceId)
+                        : Mono.<Void>empty());
+    }
+
+    private Mono<Void> completeSignIn(
             WebFilterExchange webFilterExchange,
             Authentication authentication,
             boolean createDefaultApplication,

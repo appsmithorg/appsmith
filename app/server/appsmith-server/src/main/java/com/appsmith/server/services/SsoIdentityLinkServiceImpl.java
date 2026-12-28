@@ -17,7 +17,17 @@ public class SsoIdentityLinkServiceImpl extends SsoIdentityLinkServiceCEImpl imp
             UserOrganizationHelper userOrganizationHelper,
             UserUtils userUtils,
             CommonConfig commonConfig,
-            AnalyticsService analyticsService) {
-        super(mongoTemplate, userRepository, userOrganizationHelper, userUtils, commonConfig, analyticsService);
+            AnalyticsService analyticsService,
+            SessionUserService sessionUserService,
+            McpTokenService mcpTokenService) {
+        super(
+                mongoTemplate,
+                userRepository,
+                userOrganizationHelper,
+                userUtils,
+                commonConfig,
+                analyticsService,
+                sessionUserService,
+                mcpTokenService);
     }
 }
