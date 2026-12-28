@@ -809,6 +809,13 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
                                         refDTO,
                                         artifactExchangeJson);
 
+                                // Mark an AppsmithException from tag validation. The last error
+                                // handler of this method then returns it with its own error code.
+                                if (RefType.tag.equals(refType)) {
+                                    refCreationValidationMono = refCreationValidationMono.onErrorMap(
+                                            AppsmithException.class, TagValidationFailure::new);
+                                }
+
                                 return refCreationValidationMono.flatMap(isOkayToProceed -> {
                                     if (!TRUE.equals(isOkayToProceed)) {
                                         return Mono.error(
@@ -934,8 +941,18 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
                             })
                             .thenReturn(newImportedArtifact);
                 })
-                .onErrorResume(error -> {
+                .onErrorResume(thrown -> {
+                    boolean isTagValidationFailure = thrown instanceof TagValidationFailure;
+                    Throwable error = isTagValidationFailure ? thrown.getCause() : thrown;
                     log.error("An error occurred while creating reference. error {}", error.getMessage(), error);
+
+                    // When tag validation fails with an AppsmithException, return that error
+                    // unchanged, so the caller gets its error code and message.
+                    // Every other error is reported as GIT_ACTION_FAILED, or as a refused remote host.
+                    if (isTagValidationFailure) {
+                        return Mono.error(error);
+                    }
+
                     return Mono.error(GitRemoteHostErrors.remoteHostNotAllowedOr(
                             error,
                             () -> new AppsmithException(
@@ -948,6 +965,16 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
 
         return Mono.create(sink -> GitRehydrateAudit.suppress(createBranchMono)
                 .subscribe(sink::success, sink::error, null, sink.currentContext()));
+    }
+
+    /**
+     * Carries an {@link AppsmithException} from tag validation to the last error handler of
+     * {@code createReference}. It never leaves that method.
+     */
+    private static final class TagValidationFailure extends RuntimeException {
+        private TagValidationFailure(AppsmithException cause) {
+            super(cause.getMessage(), cause, false, false);
+        }
     }
 
     protected Mono<? extends ArtifactExchangeJson> getArtifactExchangeJsonForRefCreation(
