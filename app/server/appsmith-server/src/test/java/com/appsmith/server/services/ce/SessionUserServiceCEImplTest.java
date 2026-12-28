@@ -5,10 +5,12 @@ import com.appsmith.server.repositories.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.ReactiveHashOperations;
 import org.springframework.data.redis.core.ReactiveRedisOperations;
+import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextImpl;
 import reactor.core.publisher.Flux;
@@ -22,8 +24,9 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.RETURNS_DEFAULTS;
-import static org.mockito.Mockito.mock;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.web.server.context.WebSessionServerSecurityContextRepository.DEFAULT_SPRING_SECURITY_CONTEXT_ATTR_NAME;
 
@@ -41,6 +44,7 @@ class SessionUserServiceCEImplTest {
     private ReactiveHashOperations<String, Object, Object> hashOperations;
 
     /** The session store: what a scan of it answers, and the keys it was asked to delete. */
+    @Mock
     private ReactiveRedisOperations<String, Object> redisOperations;
 
     private Flux<String> scanned = Flux.empty();
@@ -49,26 +53,22 @@ class SessionUserServiceCEImplTest {
 
     private final Set<String> storedKeys = new HashSet<>();
 
+    @InjectMocks
     private SessionUserServiceCEImpl service;
 
     @BeforeEach
-    @SuppressWarnings("unchecked")
     void setUp() {
-        // The delete method takes its keys as varargs of a generic type, which argument matchers do not match; the
-        // store therefore answers by method name.
-        redisOperations = mock(
-                ReactiveRedisOperations.class,
-                invocation -> switch (invocation.getMethod().getName()) {
-                    case "scan" -> scanned;
-                    case "opsForHash" -> hashOperations;
-                    case "hasKey" -> Mono.just(storedKeys.contains(invocation.getArgument(0)));
-                    case "delete" -> {
-                        deletedKeys.addAll(List.of(invocation.getArguments()));
-                        yield Mono.just((long) invocation.getArguments().length);
-                    }
-                    default -> RETURNS_DEFAULTS.answer(invocation);
-                });
-        service = new SessionUserServiceCEImpl(userRepository, redisOperations);
+        // No test reaches every call of the session store, so the answers are lenient. They read the fields above
+        // when the call is made, so a test can fill those fields after this method.
+        lenient().when(redisOperations.scan(any(ScanOptions.class))).thenAnswer(invocation -> scanned);
+        lenient().when(redisOperations.opsForHash()).thenReturn(hashOperations);
+        lenient()
+                .when(redisOperations.hasKey(anyString()))
+                .thenAnswer(invocation -> Mono.just(storedKeys.contains(invocation.<String>getArgument(0))));
+        lenient().when(redisOperations.delete((String[]) any())).thenAnswer(invocation -> {
+            deletedKeys.addAll(List.of(invocation.getArguments()));
+            return Mono.just((long) invocation.getArguments().length);
+        });
     }
 
     @Test
