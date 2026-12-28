@@ -3022,6 +3022,9 @@ export const AUTH_ACCOUNT_LOCKED = () =>
   "Account temporarily locked due to multiple failed attempts. Please try again later.";
 export const AUTH_SESSION_INVALID = () =>
   "User session is invalid. Please log out and log in again.";
+// The server's text (AppsmithError.SSO_ACCOUNT_LINK_REFUSED): the login page shows it only while the two match.
+export const SSO_ACCOUNT_LINK_REFUSED = () =>
+  "An account with this email already exists. Sign in the way you usually do, or ask your administrator to allow this sign-in method for existing accounts.";
 
 // Signup & Email verification
 export const EMAIL_VERIFICATION_NOT_ENABLED = () =>

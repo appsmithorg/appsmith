@@ -702,7 +702,7 @@ public class ApplicationServiceCEImpl extends BaseService<ApplicationRepository,
         Mono<Void> updatedDatasourcesMono = datasourceIdsMono
                 .flatMapMany(datasourceIds ->
                         policySolution.updateWithNewPoliciesToDatasourcesByDatasourceIdsWithoutPermission(
-                                datasourceIds, datasourcePolicyMap, addViewAccess))
+                                datasourceIds, application.getWorkspaceId(), datasourcePolicyMap, addViewAccess))
                 .then();
 
         list.add(updatedDatasourcesMono);

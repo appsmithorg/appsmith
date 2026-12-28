@@ -1,12 +1,14 @@
 package com.appsmith.server.authentication.handlers.ce;
 
 import com.appsmith.server.domains.LoginSource;
+import com.appsmith.server.domains.SsoIdentityLink;
 import com.appsmith.server.domains.User;
 import com.appsmith.server.domains.UserState;
+import com.appsmith.server.dtos.SsoSignIn;
 import com.appsmith.server.exceptions.AppsmithException;
 import com.appsmith.server.exceptions.AppsmithOAuth2AuthenticationException;
-import com.appsmith.server.helpers.UserOrganizationHelper;
 import com.appsmith.server.repositories.UserRepository;
+import com.appsmith.server.services.SsoIdentityLinkService;
 import com.appsmith.server.services.UserService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,16 +27,19 @@ import reactor.core.publisher.Mono;
 @Slf4j
 public class CustomOAuth2UserServiceCEImpl extends DefaultReactiveOAuth2UserService {
 
+    /** GitHub's numeric user ID, which a user keeps when they change their login. */
+    private static final String PROVIDER_USER_ID_ATTRIBUTE = "id";
+
     private UserRepository repository;
     private UserService userService;
-    private UserOrganizationHelper userOrganizationHelper;
+    private SsoIdentityLinkService ssoIdentityLinkService;
 
     @Autowired
     public CustomOAuth2UserServiceCEImpl(
-            UserRepository repository, UserService userService, UserOrganizationHelper userOrganizationHelper) {
+            UserRepository repository, UserService userService, SsoIdentityLinkService ssoIdentityLinkService) {
         this.repository = repository;
         this.userService = userService;
-        this.userOrganizationHelper = userOrganizationHelper;
+        this.ssoIdentityLinkService = ssoIdentityLinkService;
     }
 
     @Override
@@ -45,27 +50,39 @@ public class CustomOAuth2UserServiceCEImpl extends DefaultReactiveOAuth2UserServ
     }
 
     /**
-     * In case the user doesn't exist, create and save the user.
+     * The account this sign-in reaches, created when no account has its login ({@link SsoIdentityLinkService}). The
+     * provider's numeric user ID names the user, so a login another user takes over later reaches nothing they did not
+     * create.
      */
     private Mono<User> checkAndCreateUser(OAuth2User oAuth2User, OAuth2UserRequest userRequest) {
 
         String username = oAuth2User.getName();
+        String registrationId = userRequest.getClientRegistration().getRegistrationId();
+        Object userId = oAuth2User.getAttribute(PROVIDER_USER_ID_ATTRIBUTE);
+        SsoSignIn signIn = new SsoSignIn(
+                registrationId,
+                issuerOf(registrationId),
+                userId == null ? null : String.valueOf(userId),
+                username,
+                null);
 
-        return this.findByUsername(username)
-                // A blocked account is refused before it is enabled or signed in.
-                .flatMap(BlockedUserSignIn::refuseBlocked)
-                .switchIfEmpty(Mono.defer(() -> {
-                    User newUser = new User();
-                    newUser.setName(oAuth2User.getName());
-                    newUser.setEmail(username);
-                    LoginSource loginSource = LoginSource.fromString(
-                            userRequest.getClientRegistration().getRegistrationId());
-                    newUser.setSource(loginSource);
-                    newUser.setState(UserState.ACTIVATED);
-                    newUser.setIsEnabled(true);
+        return ssoIdentityLinkService
+                .findOrCreateUser(
+                        signIn,
+                        // A blocked account is refused before any check an override adds, such as the EE seat check,
+                        // and before the sign-in is linked to it.
+                        user -> BlockedUserSignIn.refuseBlocked(user).flatMap(this::admitExistingUser),
+                        () -> Mono.defer(() -> {
+                            User newUser = new User();
+                            newUser.setName(oAuth2User.getName());
+                            newUser.setEmail(username);
+                            LoginSource loginSource = LoginSource.fromString(registrationId);
+                            newUser.setSource(loginSource);
+                            newUser.setState(UserState.ACTIVATED);
+                            newUser.setIsEnabled(true);
 
-                    return userService.create(newUser);
-                }))
+                            return userService.create(newUser);
+                        }))
                 .flatMap(user -> {
                     if (!user.getIsEnabled()) {
                         return BlockedUserSignIn.enableUnlessBlocked(repository, user);
@@ -80,13 +97,14 @@ public class CustomOAuth2UserServiceCEImpl extends DefaultReactiveOAuth2UserServ
                                 new OAuth2Error(error.getAppErrorCode().toString(), error.getMessage(), "")));
     }
 
-    protected Mono<User> findByUsername(String email) {
+    private static String issuerOf(String registrationId) {
+        return LoginSource.GITHUB.equals(LoginSource.fromString(registrationId))
+                ? SsoIdentityLink.GITHUB_ISSUER
+                : registrationId;
+    }
 
-        return userOrganizationHelper.getCurrentUserOrganizationId().flatMap(organizationId -> {
-            return repository
-                    .findByEmailAndOrganizationId(email, organizationId)
-                    .switchIfEmpty(repository.findFirstByEmailIgnoreCaseAndOrganizationIdOrderByCreatedAtDesc(
-                            email, organizationId));
-        });
+    /** Whether an existing account may sign in; runs before the sign-in is linked to it. */
+    protected Mono<User> admitExistingUser(User user) {
+        return Mono.just(user);
     }
 }

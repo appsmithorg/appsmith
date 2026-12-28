@@ -497,7 +497,7 @@ describe("GitGateCache — the binding per-session caching rules", () => {
     let now = 1_000;
     const cache = new GitGateCache(() => now);
 
-    cache.set("app1", { connected: true, branchName: "feature/x" });
+    cache.set("app1", { connected: true, branchName: "feature/x" }, true);
     now += 10 * GIT_GATE_NOT_CONNECTED_TTL_MS;
 
     expect(cache.get("app1")).toEqual({
@@ -510,7 +510,7 @@ describe("GitGateCache — the binding per-session caching rules", () => {
     let now = 1_000;
     const cache = new GitGateCache(() => now);
 
-    cache.set("app1", { connected: false });
+    cache.set("app1", { connected: false }, false);
     now += GIT_GATE_NOT_CONNECTED_TTL_MS - 1;
     expect(cache.get("app1")).toEqual({ connected: false });
 
@@ -521,7 +521,7 @@ describe("GitGateCache — the binding per-session caching rules", () => {
   it("never caches a connected-but-branchless stub", () => {
     const cache = new GitGateCache(() => 1_000);
 
-    cache.set("app1", { connected: true });
+    cache.set("app1", { connected: true }, true);
 
     expect(cache.get("app1")).toBeUndefined();
   });

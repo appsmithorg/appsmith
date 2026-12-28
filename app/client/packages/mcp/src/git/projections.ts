@@ -186,7 +186,7 @@ export const GIT_GATE_NOT_CONNECTED_TTL_MS = 30_000;
 export class GitGateCache {
   private readonly entries = new Map<
     string,
-    { state: GitState; expiresAt?: number }
+    { state: GitState; currentEvaluation: boolean; expiresAt?: number }
   >();
 
   constructor(private readonly now: () => number = Date.now) {}
@@ -205,12 +205,27 @@ export class GitGateCache {
     return entry.state;
   }
 
-  set(applicationId: string, state: GitState): void {
+  // Whether the cached application runs in current evaluation. Undefined when get() has no answer for it, so the
+  // two answers always come from the same read.
+  currentEvaluationOf(applicationId: string): boolean | undefined {
+    return this.get(applicationId) === undefined
+      ? undefined
+      : this.entries.get(applicationId)?.currentEvaluation;
+  }
+
+  // `currentEvaluation` is required, so no caller can cache a git state without the evaluation mode of the same
+  // application.
+  set(
+    applicationId: string,
+    state: GitState,
+    currentEvaluation: boolean,
+  ): void {
     if (state.connected && state.branchName !== undefined) {
-      this.entries.set(applicationId, { state });
+      this.entries.set(applicationId, { state, currentEvaluation });
     } else if (!state.connected) {
       this.entries.set(applicationId, {
         state,
+        currentEvaluation,
         expiresAt: this.now() + GIT_GATE_NOT_CONNECTED_TTL_MS,
       });
     }

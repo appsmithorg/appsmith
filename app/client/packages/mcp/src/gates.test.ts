@@ -1,6 +1,9 @@
 import {
   ELICITATION_TIMEOUT_CEILING_MS,
   apiBaseUrlFromEnv,
+  CONFIRMATION_TTL_CEILING_MS,
+  CONFIRMATION_TTL_FLOOR_MS,
+  confirmationTtlFromEnv,
   elicitationTimeoutFromEnv,
   gateEnabled,
   gateEnabledUnlessFalse,
@@ -308,5 +311,45 @@ describe("sessionLimitsFromEnv — session cap/TTL resolution", () => {
     });
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toContain("the global cap applies first");
+  });
+});
+
+describe("confirmationTtlFromEnv", () => {
+  it("returns undefined, with no warning, when unset or empty", () => {
+    const warn = jest.fn();
+
+    expect(confirmationTtlFromEnv(undefined, warn)).toBeUndefined();
+    expect(confirmationTtlFromEnv("  ", warn)).toBeUndefined();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("warns and uses the default for a value that is not a positive integer", () => {
+    const warn = jest.fn();
+
+    expect(confirmationTtlFromEnv("soon", warn)).toBeUndefined();
+    expect(confirmationTtlFromEnv("-5", warn)).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a value inside the bounds", () => {
+    expect(confirmationTtlFromEnv("1800000")).toBe(1_800_000);
+  });
+
+  it("has a floor of 1 minute and a ceiling of 60 minutes", () => {
+    expect(CONFIRMATION_TTL_FLOOR_MS).toBe(60_000);
+    expect(confirmationTtlFromEnv("1000", jest.fn())).toBe(60_000);
+    expect(confirmationTtlFromEnv("999999999", jest.fn())).toBe(3_600_000);
+  });
+
+  it("warns and uses the nearest bound outside them", () => {
+    const warn = jest.fn();
+
+    expect(confirmationTtlFromEnv("1000", warn)).toBe(
+      CONFIRMATION_TTL_FLOOR_MS,
+    );
+    expect(confirmationTtlFromEnv("999999999", warn)).toBe(
+      CONFIRMATION_TTL_CEILING_MS,
+    );
+    expect(warn).toHaveBeenCalledTimes(2);
   });
 });

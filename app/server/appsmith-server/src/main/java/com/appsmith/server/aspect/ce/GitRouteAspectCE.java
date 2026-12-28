@@ -4,6 +4,8 @@ import com.appsmith.external.dtos.GitRefDTO;
 import com.appsmith.external.git.constants.GitSpan;
 import com.appsmith.external.git.constants.ce.RefType;
 import com.appsmith.git.configurations.GitServiceConfig;
+import com.appsmith.git.helpers.GitRemoteHostPolicy;
+import com.appsmith.git.helpers.RestrictedGitHostException;
 import com.appsmith.git.service.BashService;
 import com.appsmith.server.annotations.GitRoute;
 import com.appsmith.server.artifacts.gitRoute.GitRouteArtifact;
@@ -18,6 +20,7 @@ import com.appsmith.server.exceptions.AppsmithException;
 import com.appsmith.server.git.constants.GitRouteOperation;
 import com.appsmith.server.git.utils.GitProfileUtils;
 import com.appsmith.server.git.utils.McpCheckoutRefGuard;
+import com.appsmith.server.helpers.GitUtils;
 import com.appsmith.server.services.GitArtifactHelper;
 import io.micrometer.observation.ObservationRegistry;
 import lombok.AllArgsConstructor;
@@ -37,6 +40,7 @@ import org.springframework.data.redis.core.ReactiveRedisTemplate;
 import org.springframework.util.StringUtils;
 import reactor.core.observability.micrometer.Micrometer;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 import reactor.util.retry.Retry;
 
 import java.io.StringReader;
@@ -639,33 +643,49 @@ public class GitRouteAspectCE {
 
     /**
      * FSM state: fallback clone and checkout flow when download fails; clones remote and checks out known branches.
+     * The SSH connection goes to the address of the remote's host that the restricted-host policy allowed, or to the
+     * host name when {@code APPSMITH_DISABLE_SSRF_FILTER} is {@code true}.
      *
      * @param ctx the FSM execution context
      * @return Mono signaling completion of clone script execution
      */
     protected Mono<?> clone(Context ctx) {
-        List<String> metaArgs = List.of(
-                ctx.getGitProfile().getAuthorEmail(),
-                ctx.getGitProfile().getAuthorName(),
-                ctx.getGitKey(),
-                ctx.getGitMeta().getRemoteUrl(),
-                gitServiceConfig.getGitRootPath(),
-                ctx.getRepoPath(),
-                redisUrl,
-                ctx.getBranchStoreKey());
+        String remoteUrl = ctx.getGitMeta().getRemoteUrl();
 
-        List<String> completeArgs = new ArrayList<>(metaArgs);
-        completeArgs.addAll(ctx.localBranches);
+        return Mono.fromCallable(() -> GitRemoteHostPolicy.resolveAllowedAddress(
+                        GitRemoteHostPolicy.effectiveSshHost(GitUtils.getSshHost(remoteUrl))))
+                .subscribeOn(Schedulers.boundedElastic())
+                .onErrorMap(
+                        RestrictedGitHostException.class,
+                        error -> new AppsmithException(AppsmithError.GIT_REMOTE_HOST_NOT_ALLOWED))
+                .flatMap(hostAddress -> {
+                    List<String> metaArgs = List.of(
+                            ctx.getGitProfile().getAuthorEmail(),
+                            ctx.getGitProfile().getAuthorName(),
+                            ctx.getGitKey(),
+                            remoteUrl,
+                            hostAddress,
+                            gitServiceConfig.getGitRootPath(),
+                            ctx.getRepoPath(),
+                            redisUrl,
+                            ctx.getBranchStoreKey());
 
-        String[] varArgs = completeArgs.toArray(new String[0]);
+                    List<String> completeArgs = new ArrayList<>(metaArgs);
+                    completeArgs.addAll(ctx.localBranches);
 
-        return bashService.callFunction(BASH_COMMAND_FILE, GIT_CLONE, varArgs).onErrorResume(error -> {
-            if (isInvalidSshKeyError(error)) {
-                return Mono.error(new AppsmithException(AppsmithError.INVALID_GIT_SSH_CONFIGURATION));
-            }
+                    String[] varArgs = completeArgs.toArray(new String[0]);
 
-            return Mono.error(error);
-        });
+                    return bashService
+                            .callFunction(BASH_COMMAND_FILE, GIT_CLONE, varArgs)
+                            .onErrorResume(error -> {
+                                if (isInvalidSshKeyError(error)) {
+                                    return Mono.error(
+                                            new AppsmithException(AppsmithError.INVALID_GIT_SSH_CONFIGURATION));
+                                }
+
+                                return Mono.error(error);
+                            });
+                });
     }
 
     /**

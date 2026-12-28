@@ -223,6 +223,15 @@ evaluated as code in a viewer's browser.
   text) in \`date\` before comparing it with \`lt\` / \`gt\`. Base a date default on
   \`startOfDay\` of \`now\`, so it does not move while the user is on the page. See
   appsmith://recipe/conditional-form for a full example.
+- When a query runs, and for how long: each query tool and \`update_action\` take two optional
+  settings in the spec. \`get_action\` returns both.
+  - \`runBehavior\`: \`"manual"\`, \`"onPageLoad"\` or \`"automatic"\`. With no value, a new read runs
+    on page load and anything else is manual. \`update_action\` with no value keeps a manual read
+    manual. Use \`"manual"\` for a query that a JS object function runs, for example one page of a
+    list at a time.
+  - \`"onPageLoad"\` and \`"automatic"\` are only allowed for a read. A write, an email, or a query
+    that reads param values is refused and stays manual. Run those from a widget event.
+  - \`timeoutMs\`: 100 to 60000. The server default is 10000. Raise it for a slow API.
 - Reading several tables in one SQL query (from + joins): a \`create_query\` or \`update_action\`
   SELECT names its first table with \`from: { "table": "orders", "as": "o" }\` instead of \`table\`,
   and adds up to 7 \`joins\`: \`{ "type": "inner" | "left", "table": "customers", "as": "c",
@@ -818,6 +827,8 @@ Git-connected applications: call read_git_status BEFORE mutating one — every m
 If the user shows you a screenshot or mockup to recreate: read the appsmith://guide/screenshot resource (or get_guide with slug "screenshot") BEFORE building — decode the layout skeleton first, map regions to widgets with the guide's approximation table (view-switcher / status-board / timeline presets), extract the accent color into theme.primaryColor, and tell the user what was approximated.
 
 CLOSE THE LOOP before you call an app done — an app that shows stale data or dead-end selections is broken, not minimal: (1) EVERY wiring that runs a write query (INSERT/UPDATE/DELETE, non-GET REST) must chain onSuccess: [{ run: '<read query>' }] to re-run the reads it invalidates — otherwise tables/charts show stale data until the user reloads the page. (2) EVERY table whose rows users act on must feed something: a detail/edit panel bound to the selected row (source/defaultValue { table, column }), a visibleWhen { rowSelected } panel, or an onRowSelected event — a bare table whose selection does nothing is a dead end (display-only dashboards are the exception; say so if that's the intent). (3) After a Submit/Add wiring, reset the inputs (reset) and confirm with showAlert so the user sees it worked. inspect_page flags (1) as 'write-no-refresh' and (2) as 'selection-unused', and wire_event returns a refreshHint when you wire a write with no follow-up read — treat these as defects to fix, not noise.
+
+Older applications: a write can be refused because the application runs in legacy evaluation, which rewrites backslash escapes in code. The error names the place of the value. Follow the causes the error lists: for example text with a double quote, backslash, tab or line break, or split with newline or commaOrNewline. An application created now does not have this limit.
 
 Read the appsmith://reference/widgets resource and appsmith://recipe/* walkthroughs for details. Prefer editing an existing app iteratively (read -> patch -> re-read) over rebuilding.`;
 

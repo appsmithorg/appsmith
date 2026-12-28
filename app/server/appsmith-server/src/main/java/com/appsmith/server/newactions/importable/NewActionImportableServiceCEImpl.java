@@ -479,12 +479,6 @@ public class NewActionImportableServiceCEImpl implements ImportableServiceCE<New
                     .getActionResultDTO()
                     .getActionIdMap()
                     .put(unpublishedAction.getValidName() + parentContext.getId(), unpublishedAction.getId());
-            sanitizeDatasourceInActionDTO(
-                    unpublishedAction,
-                    mappedImportableResourcesDTO.getDatasourceNameToIdMap(),
-                    mappedImportableResourcesDTO.getPluginMap(),
-                    workspaceId,
-                    false);
         }
 
         if (publishedAction != null && publishedAction.getValidName() != null) {
@@ -501,13 +495,22 @@ public class NewActionImportableServiceCEImpl implements ImportableServiceCE<New
             }
 
             parentContext = parentContext == null ? publishedActionContext : parentContext;
-            sanitizeDatasourceInActionDTO(
-                    publishedAction,
-                    mappedImportableResourcesDTO.getDatasourceNameToIdMap(),
-                    mappedImportableResourcesDTO.getPluginMap(),
-                    workspaceId,
-                    false);
         }
+
+        // Both copies' datasources are mapped, whether or not a copy has a name, so each names only a datasource that
+        // this import maps into the workspace, or none.
+        sanitizeDatasourceInActionDTO(
+                unpublishedAction,
+                mappedImportableResourcesDTO.getDatasourceNameToIdMap(),
+                mappedImportableResourcesDTO.getPluginMap(),
+                workspaceId,
+                false);
+        sanitizeDatasourceInActionDTO(
+                publishedAction,
+                mappedImportableResourcesDTO.getDatasourceNameToIdMap(),
+                mappedImportableResourcesDTO.getPluginMap(),
+                workspaceId,
+                false);
 
         newAction.makePristine();
         newAction.setWorkspaceId(workspaceId);

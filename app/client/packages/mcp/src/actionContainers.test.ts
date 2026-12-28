@@ -712,6 +712,43 @@ describe("action containers", () => {
       }
     });
 
+    it("makes no run-behaviour call for a container without page load", async () => {
+      mockContainer({ hasPageLoad: false });
+      const api = stubApi();
+      const { call, client } = await connectIsolated(api);
+
+      try {
+        const read = await call("get_action", {
+          workflowId: "wf1",
+          actionId: "wact1",
+        });
+        const manual = await call("update_action", {
+          spec: {
+            kind: "SMTP",
+            workflowId: "wf1",
+            actionId: "wact1",
+            revision: read.revision,
+            runBehavior: "manual",
+          },
+        });
+        const onLoad = await call("update_action", {
+          spec: {
+            kind: "SMTP",
+            workflowId: "wf1",
+            actionId: "wact1",
+            revision: read.revision,
+            runBehavior: "onPageLoad",
+          },
+        });
+
+        expect(manual.updated).toBe(true);
+        expect(onLoad.code).toBe("run_behavior_not_allowed");
+        expect(api.setActionRunBehaviour).not.toHaveBeenCalled();
+      } finally {
+        await client.close();
+      }
+    });
+
     it("runs the container's branch gate and relays its refusal", async () => {
       const branchGate = jest.fn(async (_id: string, branch?: string) =>
         branch === "main"

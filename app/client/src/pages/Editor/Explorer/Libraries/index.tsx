@@ -42,6 +42,7 @@ import { Installer } from "./Installer";
 import { useFeatureFlag } from "utils/hooks/useFeatureFlag";
 import { FEATURE_FLAG } from "ee/entities/FeatureFlag";
 import { getHasCreateActionPermission } from "ee/utils/BusinessFeatures/permissionPageHelpers";
+import { isAllowedDocumentationURL } from "utils/URLUtils";
 
 const docsURLMap = recommendedLibraries.reduce(
   (acc, lib) => {
@@ -217,7 +218,10 @@ export function LibraryEntity({ lib }: { lib: JSLibrary }) {
   const openDocs = useCallback(
     (url?: string) => (e: React.MouseEvent) => {
       e?.stopPropagation();
-      url && window.open(url, "_blank");
+
+      if (isAllowedDocumentationURL(url)) {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
     },
     [],
   );
@@ -247,7 +251,7 @@ export function LibraryEntity({ lib }: { lib: JSLibrary }) {
         />
         <div className="flex items-center flex-1 overflow-hidden flex-start">
           <Name>{lib.name}</Name>
-          {docsURL && (
+          {isAllowedDocumentationURL(docsURL) && (
             <div className="share">
               <Button
                 className="open-link"

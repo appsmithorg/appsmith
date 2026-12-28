@@ -54,9 +54,97 @@ const collectionName = z
 export const jsFunctionName = memberName;
 export const jsCollectionName = collectionName;
 
-// Constants are JSON literals on the object (`this.<name>` inside functions).
+// A constant is JSON: a literal, or lists and objects of literals. It is written into the object with
+// JSON.stringify.
+// - A key "__proto__" is refused: in an object literal it would set the prototype.
+// - Text and keys hold no binding syntax, as in literalSchema.
+// - Depth and size are bounded, because the value is stored in the body and in the definition marker.
+export const CONSTANT_MAX_DEPTH = 8;
+export const CONSTANT_MAX_JSON_CHARS = 16 * 1024;
+type ConstantValue =
+  | z.infer<typeof literalSchema>
+  | ConstantValue[]
+  | { [key: string]: ConstantValue };
+
+function constantProblem(value: unknown, depth = 1): string | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+
+  if (depth > CONSTANT_MAX_DEPTH) {
+    return `nests deeper than ${CONSTANT_MAX_DEPTH}`;
+  }
+
+  const entries: [string, unknown][] = Array.isArray(value)
+    ? value.map((entry, index) => [String(index), entry])
+    : Object.entries(value);
+
+  for (const [key, entry] of entries) {
+    if (key === "__proto__") return 'has the key "__proto__"';
+
+    if (key.length > 64 || RAW_EXPRESSION.test(key)) {
+      return "has a key that is too long or holds template syntax";
+    }
+
+    if (
+      entry !== null &&
+      typeof entry !== "object" &&
+      !literalSchema.safeParse(entry).success
+    ) {
+      return "holds a value that is not a JSON literal, or text with template syntax";
+    }
+
+    const problem = constantProblem(entry, depth + 1);
+
+    if (problem) return problem;
+  }
+
+  return undefined;
+}
+
+// z.custom passes the value through as it is. A zod record would copy it key by key, and a "__proto__" key would
+// be lost in the copy without an error.
+const constantValue: z.ZodType<ConstantValue> = z
+  .custom<ConstantValue>((value) => value !== undefined)
+  .superRefine((value, context) => {
+    // The depth is checked before JSON.stringify, which would overflow on a very deep value.
+    const problem =
+      (value !== null &&
+      typeof value !== "object" &&
+      !literalSchema.safeParse(value).success
+        ? "is not a JSON literal, or is text with template syntax"
+        : undefined) ??
+      constantProblem(value) ??
+      (JSON.stringify(value).length > CONSTANT_MAX_JSON_CHARS
+        ? `is larger than ${CONSTANT_MAX_JSON_CHARS} characters of JSON`
+        : undefined);
+
+    if (problem) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `a constant ${problem}`,
+      });
+    }
+  });
+
+// A constant as source text. A literal is written with JSON.stringify, as before. A list or an object is written
+// with a space inside its brackets, so two braces never touch: `}}` would read as binding syntax.
+function renderConstant(value: ConstantValue): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+
+  if (Array.isArray(value)) {
+    return value.length === 0
+      ? "[]"
+      : `[ ${value.map(renderConstant).join(", ")} ]`;
+  }
+
+  const entries = Object.entries(value);
+
+  return entries.length === 0
+    ? "{}"
+    : `{ ${entries.map(([key, entry]) => `${JSON.stringify(key)}: ${renderConstant(entry)}`).join(", ")} }`;
+}
+
 const constants = z
-  .record(memberName, literalSchema)
+  .record(memberName, constantValue)
   .refine(
     (value) => Object.keys(value).length <= 50,
     "must contain at most 50 constants",
@@ -177,6 +265,16 @@ function isLegacyReturns(
   ];
 
   if (keys.some((key) => exprKeys.includes(key))) return false;
+
+  // `{ errorStatus: true }` is the error-status leaf. It is valid only inside onError, so here it is refused by
+  // the expression check. Any other record with that key is still a literal record, as before.
+  if (
+    keys.length === 1 &&
+    keys[0] === "errorStatus" &&
+    (returns as Record<string, unknown>).errorStatus === true
+  ) {
+    return false;
+  }
 
   // The `{ user }` leaf (APP-16381) is recognised only in its exact shape, so an older literal record that merely
   // has a `user` key still compiles as before and keeps its marker.
@@ -379,11 +477,9 @@ export interface DeleteJsObjectRequest {
   };
 }
 
-function renderObject(
-  entries: Record<string, z.infer<typeof literalSchema>>,
-): string {
+function renderObject(entries: Record<string, ConstantValue>): string {
   return Object.entries(entries)
-    .map(([key, value]) => `${key}: ${JSON.stringify(value)}`)
+    .map(([key, value]) => `${key}: ${renderConstant(value)}`)
     .join(", ");
 }
 
@@ -506,7 +602,7 @@ export function compileJsObjectCode(definition: JsObjectDefinition): string {
 export function formatJsObjectCode(definition: JsObjectDefinition): string {
   const members = [
     ...Object.entries(definition.constants ?? {}).map(
-      ([key, value]) => `\t${key}: ${JSON.stringify(value)},`,
+      ([key, value]) => `\t${key}: ${renderConstant(value)},`,
     ),
     ...definition.functions.map(
       (fn) => `\n\t${fn.name}: ${renderReadableFunctionSource(fn)},`,
@@ -988,10 +1084,13 @@ export function buildCreateJsObjectRequest(
   };
 }
 
+// `manual` names the functions to write as manual. Without it, a function that keeps its name keeps its stored run
+// behaviour.
 export function buildUpdateJsObjectRequest(
   spec: UpdateJsObjectSpec,
   current: ExistingJsObject = {},
   options: JsCompileOptions = {},
+  manual: ReadonlySet<string> = new Set(),
 ): ActionCollectionMutationRequest {
   const actionCollection: ActionCollectionDto & { id: string } = {
     id: spec.collectionId,
@@ -1051,7 +1150,11 @@ export function buildUpdateJsObjectRequest(
       if (kept === undefined) {
         actions.added.push(dto);
       } else {
-        actions.updated.push({ ...dto, ...kept });
+        actions.updated.push({
+          ...dto,
+          ...kept,
+          ...(manual.has(fn.name) ? { runBehaviour: "MANUAL" } : {}),
+        });
       }
     }
 

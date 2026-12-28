@@ -1,25 +1,27 @@
 package com.appsmith.server.authentication.handlers;
 
+import com.appsmith.server.constants.RateLimitConstants;
 import com.appsmith.server.domains.LoginSource;
 import com.appsmith.server.domains.User;
 import com.appsmith.server.helpers.ce.bridge.BridgeUpdate;
+import com.appsmith.server.ratelimiting.RateLimitService;
 import com.appsmith.server.repositories.UserRepository;
 import com.appsmith.server.services.OrganizationService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
-import org.mockito.stubbing.Answer;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
-import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
+import org.springframework.security.core.context.SecurityContextImpl;
 import org.springframework.security.web.server.WebFilterExchange;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.web.server.WebSession;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
@@ -28,14 +30,15 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.springframework.security.web.server.context.WebSessionServerSecurityContextRepository.DEFAULT_SPRING_SECURITY_CONTEXT_ATTR_NAME;
 
 /**
  * The writes the login success handler makes to the account that signed in. Each changes only its own fields, and
@@ -53,6 +56,9 @@ class AuthenticationSuccessHandlerTest {
     @MockitoSpyBean
     private UserRepository userRepository;
 
+    @MockitoSpyBean
+    private RateLimitService rateLimitService;
+
     @Autowired
     private OrganizationService organizationService;
 
@@ -60,7 +66,7 @@ class AuthenticationSuccessHandlerTest {
 
     @AfterEach
     void tearDown() {
-        Mockito.reset(userRepository);
+        Mockito.reset(userRepository, rateLimitService);
         savedUserIds.forEach(id -> userRepository.deleteById(id).block());
         savedUserIds.clear();
     }
@@ -78,7 +84,7 @@ class AuthenticationSuccessHandlerTest {
 
         // When
         Mono<Void> handled = authenticationSuccessHandler.formEmailVerificationRedirectionHandler(
-                webFilterExchange(exchange()),
+                webFilterExchange(),
                 null,
                 UsernamePasswordAuthenticationToken.authenticated(readBeforeTheBlock, null, List.of()),
                 false,
@@ -95,55 +101,76 @@ class AuthenticationSuccessHandlerTest {
     }
 
     @Test
-    void should_keepTheBlockAndThePassword_when_accountIsBlockedDuringAnSsoSignInFromAnotherLoginSource()
-            throws Exception {
-        // Given
+    void should_endTheSessionAndFail_when_theAccountCannotBeReadAfterAFormLogin() {
+        // Given: the session a form login stored, and an account that cannot be read to check its password again
         User formAccount = saveFormAccount();
-        User readBeforeTheBlock = readForSignIn(formAccount);
-        CompletableFuture<Boolean> sourceWrite = recordLoginSourceWrite(formAccount);
-        block(formAccount);
-        MockServerWebExchange exchange = exchange();
+        User readForSignIn = readForSignIn(formAccount);
+        Authentication authentication =
+                UsernamePasswordAuthenticationToken.authenticated(readForSignIn, null, List.of());
+        WebFilterExchange webFilterExchange = webFilterExchange();
+        WebSession session = storedSession(webFilterExchange, authentication);
+        IllegalStateException databaseDown = new IllegalStateException("the database is down");
+        Mockito.doReturn(Mono.error(databaseDown)).when(userRepository).findById(formAccount.getId());
 
         // When
-        Mono<Void> handled = handleSsoSignIn(exchange, readBeforeTheBlock);
+        Mono<Void> handled = authenticationSuccessHandler
+                .onAuthenticationSuccess(webFilterExchange, authentication)
+                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(authentication));
 
-        StepVerifier.create(handled).expectComplete().verify(HANDLER_TIMEOUT);
-
-        // Then
-        assertThat(sourceWrite.get(HANDLER_TIMEOUT.toSeconds(), TimeUnit.SECONDS))
-                .isFalse();
-        User afterSignIn = userRepository.findById(formAccount.getId()).block();
-        assertThat(afterSignIn.isBlocked()).isTrue();
-        assertThat(afterSignIn.getPassword()).isEqualTo(PASSWORD_HASH);
-        assertThat(afterSignIn.getSource()).isEqualTo(LoginSource.FORM);
-        assertThat(afterSignIn.getEmailVerificationRequired()).isTrue();
-        verify(userRepository, never()).save(any(User.class));
+        // Then: the login fails, its session is not left signed in, and no step of a completed login ran
+        StepVerifier.create(handled)
+                .expectErrorSatisfies(error -> assertThat(error).isSameAs(databaseDown))
+                .verify(HANDLER_TIMEOUT);
+        assertThat(session.getAttributes()).doesNotContainKey(DEFAULT_SPRING_SECURITY_CONTEXT_ATTR_NAME);
+        assertThat(session.isExpired()).isTrue();
+        verify(rateLimitService, never()).resetCounter(anyString(), anyString());
     }
 
     @Test
-    void should_storeThePasswordRemovalLoginSourceAndVerificationExemption_when_accountIsNotBlockedAtAnSsoSignIn()
-            throws Exception {
-        // Given
+    void should_refuseTheFormLoginBeforeAnyOtherStep_when_theAccountNoLongerHoldsAPassword() {
+        // Given: the session a form login stored, and an account whose password was removed after the login read it
         User formAccount = saveFormAccount();
         User readForSignIn = readForSignIn(formAccount);
-        CompletableFuture<Boolean> sourceWrite = recordLoginSourceWrite(formAccount);
-        MockServerWebExchange exchange = exchange();
+        removePassword(formAccount);
+        Authentication authentication =
+                UsernamePasswordAuthenticationToken.authenticated(readForSignIn, null, List.of());
+        WebFilterExchange webFilterExchange = webFilterExchange();
+        WebSession session = storedSession(webFilterExchange, authentication);
 
         // When
-        Mono<Void> handled = handleSsoSignIn(exchange, readForSignIn);
+        Mono<Void> handled = authenticationSuccessHandler
+                .onAuthenticationSuccess(webFilterExchange, authentication)
+                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(authentication));
 
+        // Then: the login is answered as a failed one, its session is ended, and no step of a completed login ran
         StepVerifier.create(handled).expectComplete().verify(HANDLER_TIMEOUT);
+        assertThat(webFilterExchange.getExchange().getResponse().getHeaders().getLocation())
+                .hasToString("/user/login?error=true");
+        assertThat(session.getAttributes()).doesNotContainKey(DEFAULT_SPRING_SECURITY_CONTEXT_ATTR_NAME);
+        assertThat(session.isExpired()).isTrue();
+        verify(rateLimitService, never()).resetCounter(anyString(), anyString());
+    }
 
-        // Then
-        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.FOUND);
-        assertThat(sourceWrite.get(HANDLER_TIMEOUT.toSeconds(), TimeUnit.SECONDS))
-                .isTrue();
-        User afterSignIn = userRepository.findById(formAccount.getId()).block();
-        assertThat(afterSignIn.getPassword()).isNull();
-        assertThat(afterSignIn.getSource()).isEqualTo(LoginSource.GOOGLE);
-        assertThat(afterSignIn.getEmailVerificationRequired()).isFalse();
-        assertThat(afterSignIn.isBlocked()).isFalse();
-        verify(userRepository, never()).save(any(User.class));
+    @Test
+    void should_completeTheFormLogin_when_theAccountStillHoldsItsPassword() {
+        // Given: the session a form login stored, and an account that holds the password the login was checked with
+        User formAccount = saveFormAccount();
+        User readForSignIn = readForSignIn(formAccount);
+        Authentication authentication =
+                UsernamePasswordAuthenticationToken.authenticated(readForSignIn, null, List.of());
+        WebFilterExchange webFilterExchange = webFilterExchange();
+        WebSession session = storedSession(webFilterExchange, authentication);
+
+        // When
+        Mono<Void> handled = authenticationSuccessHandler
+                .onAuthenticationSuccess(webFilterExchange, authentication)
+                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(authentication));
+
+        // Then: the steps of a completed login ran, and the session stays signed in
+        StepVerifier.create(handled).expectComplete().verify(HANDLER_TIMEOUT);
+        verify(rateLimitService).resetCounter(RateLimitConstants.BUCKET_KEY_FOR_LOGIN_API, formAccount.getEmail());
+        assertThat(session.getAttributes()).containsKey(DEFAULT_SPRING_SECURITY_CONTEXT_ATTR_NAME);
+        assertThat(session.isExpired()).isFalse();
     }
 
     /** An enabled form account whose email is not verified, and that still needs verification. */
@@ -171,22 +198,27 @@ class AuthenticationSuccessHandlerTest {
         return copy;
     }
 
-    /**
-     * Completes with the result of the write that stores the new login source. The handler makes that write in the
-     * background, after it returns.
-     */
-    @SuppressWarnings("unchecked")
-    private CompletableFuture<Boolean> recordLoginSourceWrite(User account) {
-        CompletableFuture<Boolean> written = new CompletableFuture<>();
-        // The spy wraps the repository's interface proxy, so the real call goes through the spy's own default answer.
-        Answer<Object> repositoryCall = (Answer<Object>)
-                Mockito.mockingDetails(userRepository).getMockCreationSettings().getDefaultAnswer();
-        Mockito.doAnswer(invocation -> ((Mono<Boolean>) repositoryCall.answer(invocation))
-                        .doOnNext(written::complete)
-                        .doOnError(written::completeExceptionally))
-                .when(userRepository)
-                .updateUnlessBlocked(eq(account.getId()), any(BridgeUpdate.class));
-        return written;
+    /** Removes the stored password, as a first SSO sign-in does for one whose holder never proved the email. */
+    private void removePassword(User account) {
+        Mono<User> saved = userRepository.findById(account.getId()).flatMap(stored -> {
+            stored.setPassword(null);
+            return userRepository.save(stored);
+        });
+        StepVerifier.create(saved).expectNextCount(1).verifyComplete();
+        Mockito.clearInvocations(userRepository);
+    }
+
+    /** The session of the exchange, signed in and saved, as a form login leaves it before the handler runs. */
+    private static WebSession storedSession(WebFilterExchange webFilterExchange, Authentication authentication) {
+        AtomicReference<WebSession> stored = new AtomicReference<>();
+        Mono<Void> saved = webFilterExchange.getExchange().getSession().flatMap(session -> {
+            session.getAttributes()
+                    .put(DEFAULT_SPRING_SECURITY_CONTEXT_ATTR_NAME, new SecurityContextImpl(authentication));
+            stored.set(session);
+            return session.save();
+        });
+        StepVerifier.create(saved).verifyComplete();
+        return stored.get();
     }
 
     private void block(User account) {
@@ -196,23 +228,9 @@ class AuthenticationSuccessHandlerTest {
         Mockito.clearInvocations(userRepository);
     }
 
-    /**
-     * The whole success handler for a Google sign-in by {@code account}, with the sign-in in the security context as
-     * the OAuth2 login filter leaves it.
-     */
-    private Mono<Void> handleSsoSignIn(MockServerWebExchange exchange, User account) {
-        OAuth2AuthenticationToken signIn = new OAuth2AuthenticationToken(account, List.of(), "google");
-        return authenticationSuccessHandler
-                .onAuthenticationSuccess(webFilterExchange(exchange), signIn)
-                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(signIn));
-    }
-
-    private static MockServerWebExchange exchange() {
-        return MockServerWebExchange.from(MockServerHttpRequest.get("http://localhost:8080/")
+    private static WebFilterExchange webFilterExchange() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("http://localhost:8080/")
                 .header(HttpHeaders.ORIGIN, "http://localhost:8080"));
-    }
-
-    private static WebFilterExchange webFilterExchange(MockServerWebExchange exchange) {
         return new WebFilterExchange(exchange, filterExchange -> Mono.empty());
     }
 }

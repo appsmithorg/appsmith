@@ -23,6 +23,14 @@ public interface McpTokenServiceCE {
 
     Mono<User> authenticate(String userKey);
 
+    /**
+     * Revokes every MCP key of the account and its active tokens, and removes them from the auth cache, so the keys
+     * read as revoked and free their places. It does not decide what is accepted: a token stops being accepted when
+     * the account's generation is raised ({@code User.mcpTokenGeneration}). Fails when a key or token cannot be
+     * written. Safe to repeat.
+     */
+    Mono<Void> revokeAllOfUser(String userId);
+
     // Checks the token against the auth cache only and never reads the token store. Empty when the cache holds no
     // live entry that matches the token. The cache is written only after the store accepted the same token.
     Mono<User> authenticateCached(String userKey);

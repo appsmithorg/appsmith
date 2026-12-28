@@ -123,6 +123,11 @@ public enum AnalyticsEvents {
     ACCOUNT_RECOVERY_LINK_GENERATED,
     /** A password was set with a recovery link from an instance administrator or the emergency command. */
     ACCOUNT_RECOVERY_COMPLETED,
+    /**
+     * An SSO sign-in was linked to an account that existed before it: the account then signs in through that
+     * provider's user, whatever email the provider sends later.
+     */
+    SSO_ACCOUNT_LINKED,
     ;
 
     private final String eventName;

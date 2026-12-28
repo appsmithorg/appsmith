@@ -37,6 +37,10 @@ import {
 
 export const CLIENT_SCHEMA_VERSION = 2;
 export const SERVER_SCHEMA_VERSION = 12;
+// The evaluation version the server gives a new app (`CommonConstantsCE.EVALUATION_VERSION`). The import route does
+// not set it, so the artifact must. An app without it runs in legacy evaluation, which removes each backslash from
+// JavaScript before it runs. That breaks code the MCP compiles, such as a regular expression or an escaped quote.
+export const EVALUATION_VERSION = 2;
 const ROW_GAP = 1;
 
 // Aggregate guards: the per-array Zod caps bound each level only, so cap total nodes and nesting depth here to stop
@@ -829,6 +833,7 @@ export function compileApp(
         APP_CARD_COLORS[hashAppName(appSpec.name) % APP_CARD_COLORS.length],
       icon: APP_CARD_ICONS[hashAppName(appSpec.name) % APP_CARD_ICONS.length],
       isPublic: false,
+      evaluationVersion: EVALUATION_VERSION,
       unpublishedCustomJSLibs: [],
       publishedCustomJSLibs: [],
       pages: applicationPages.map((page) => ({ ...page })),

@@ -86,6 +86,47 @@ describe("JS object builder", () => {
     });
   });
 
+  it("writes a function as manual when it is named, and keeps the stored run behaviour of the others", () => {
+    const update = updateJsObjectSpecSchema.parse({
+      applicationId: "app1",
+      collectionId: "collection1",
+      revision,
+      functions: [
+        { name: "refresh", returns: 1 },
+        { name: "keep", returns: 2 },
+        { name: "added", returns: 3 },
+      ],
+    });
+    const current = {
+      actions: [
+        { id: "act-refresh", name: "refresh", runBehaviour: "ON_PAGE_LOAD" },
+        { id: "act-keep", name: "keep", runBehaviour: "ON_PAGE_LOAD" },
+      ],
+    };
+    const { actions } = buildUpdateJsObjectRequest(
+      update,
+      current,
+      {},
+      new Set(["refresh", "added"]),
+    ).body as {
+      actions: {
+        added: { name: string; runBehaviour: string }[];
+        updated: { name: string; runBehaviour: string }[];
+      };
+    };
+
+    expect(
+      actions.updated.map(({ name, runBehaviour }) => [name, runBehaviour]),
+    ).toEqual([
+      ["refresh", "MANUAL"],
+      ["keep", "ON_PAGE_LOAD"],
+    ]);
+    expect(actions.added[0]).toMatchObject({
+      name: "added",
+      runBehaviour: "MANUAL",
+    });
+  });
+
   it("builds revision-bound updates (body via the body route + a per-function diff) and destructive deletes", () => {
     const update = updateJsObjectSpecSchema.parse({
       applicationId: "app1",

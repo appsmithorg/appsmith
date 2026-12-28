@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { RAW_EXPRESSION, storedId } from "./schema.js";
+import {
+  expectedShapes,
+  RAW_EXPRESSION,
+  storedId,
+  VALUE_SHAPES,
+  withValueShorthand,
+} from "./schema.js";
 
 // D3 create_redis_query — a STRUCTURED Redis command builder, the KV analog of create_query / create_mongo_query.
 // The agent never authors a raw Redis command string or raw `{{ }}` bindings. The compiler emits the Redis plugin's
@@ -55,10 +61,15 @@ const propertyPath = z
   .regex(/^[A-Za-z_][A-Za-z0-9_.]*$/, "must be a dotted identifier path");
 
 // An arg value: a literal single token OR a widget reference (resolved to the widget's value at runtime).
-const valueRef = z.union([
-  z.object({ literal: redisLiteral }).strict(),
-  z.object({ widget: bindingIdentifier, property: propertyPath }).strict(),
-]);
+const valueRef = withValueShorthand(
+  z.union(
+    [
+      z.object({ literal: redisLiteral }).strict(),
+      z.object({ widget: bindingIdentifier, property: propertyPath }).strict(),
+    ],
+    expectedShapes(VALUE_SHAPES),
+  ),
+);
 
 type ValueRef = z.infer<typeof valueRef>;
 

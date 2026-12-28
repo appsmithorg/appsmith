@@ -1,6 +1,7 @@
 package com.appsmith.git.helpers;
 
 import com.appsmith.external.git.utils.CryptoUtil;
+import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 import org.bouncycastle.crypto.params.AsymmetricKeyParameter;
 import org.bouncycastle.crypto.util.OpenSSHPublicKeyUtil;
@@ -12,6 +13,7 @@ import org.eclipse.jgit.errors.TransportException;
 import org.eclipse.jgit.transport.CredentialsProvider;
 import org.eclipse.jgit.transport.URIish;
 import org.eclipse.jgit.transport.sshd.DefaultProxyDataFactory;
+import org.eclipse.jgit.transport.sshd.ProxyData;
 import org.eclipse.jgit.transport.sshd.ProxyDataFactory;
 import org.eclipse.jgit.transport.sshd.ServerKeyDatabase;
 import org.eclipse.jgit.transport.sshd.SshdSession;
@@ -42,6 +44,7 @@ import static com.appsmith.external.git.constants.SSHConstants.RSA_TYPE;
  * This class extends SshdSessionFactory to:
  * <ul>
  *   <li>Configurable proxy usage for SSH connections (can disable or use system default)</li>
+ *   <li>Refuse every connection to an address that the restricted-host policy blocks</li>
  *   <li>Accept all server host keys (no known_hosts verification)</li>
  *   <li>Use provided private/public key pair for authentication</li>
  * </ul>
@@ -132,12 +135,28 @@ public class AppsmithSshdSessionFactory extends SshdSessionFactory {
      */
     private AppsmithSshdSessionFactory(
             String privateKey, String publicKey, ProxyDataFactory proxyFactory, boolean proxyEnabled) {
-        super(null, proxyFactory);
+        super(null, restricted(proxyFactory));
         this.privateKey = privateKey;
         this.publicKey = publicKey;
         this.proxyEnabled = proxyEnabled;
 
         log.debug("SSH session factory created: proxyEnabled={}", proxyEnabled);
+    }
+
+    /**
+     * Checks every SSH connect address against the restricted-host policy, then applies the proxy settings. JGit asks
+     * for the proxy with the exact address it is about to open, after it resolved the host.
+     */
+    private static ProxyDataFactory restricted(ProxyDataFactory proxyFactory) {
+        return remoteAddress -> checkedProxyData(proxyFactory, remoteAddress);
+    }
+
+    // JGit stops the session's SSH client only when the connect fails with an IOException, so the refusal leaves as one
+    // although ProxyDataFactory.get declares no checked exception.
+    @SneakyThrows(RestrictedGitHostException.class)
+    private static ProxyData checkedProxyData(ProxyDataFactory proxyFactory, InetSocketAddress remoteAddress) {
+        GitRemoteHostPolicy.checkConnectAddress(remoteAddress);
+        return proxyFactory.get(remoteAddress);
     }
 
     // ==================== Overridden Methods ====================
@@ -146,10 +165,8 @@ public class AppsmithSshdSessionFactory extends SshdSessionFactory {
     public SshdSession getSession(URIish uri, CredentialsProvider credentialsProvider, FS fs, int timeout)
             throws TransportException {
         // Redirect at connection time so cached origins and app metadata need no migration.
-        if ("bitbucket.org".equalsIgnoreCase(uri.getHost())) {
-            uri = uri.setHost("ssh.bitbucket.org");
-        }
-        return super.getSession(uri, credentialsProvider, fs, timeout);
+        return super.getSession(
+                uri.setHost(GitRemoteHostPolicy.effectiveSshHost(uri.getHost())), credentialsProvider, fs, timeout);
     }
 
     @Override
