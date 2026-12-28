@@ -43,15 +43,15 @@ public class GitUtils {
             Pattern.compile("^[a-z_][\\w-]*@(?<host>[\\w-.]+):/*(?<path>.+?)(\\.git)?$");
 
     /**
-     * Sample repo urls :
-     * git@example.com:user/repoName.git
-     * ssh://git@example.org/<workspace_ID>/<repo_name>.git
-     * https://example.com/user/repoName
+     * Returns the host of an SSH remote URL, as the URL writes it.
      *
-     * @param sshUrl ssh url of repo
-     * @return https url supported by curl command extracted from ssh repo url
+     * @throws AppsmithException when the URL is empty or is not an SSH remote URL
      */
-    public static String convertSshUrlToBrowserSupportedUrl(String sshUrl) {
+    public static String getSshHost(String remoteUrl) {
+        return matchSshUrl(remoteUrl).group("host");
+    }
+
+    private static Matcher matchSshUrl(String sshUrl) {
         if (StringUtils.isEmptyOrNull(sshUrl)) {
             throw new AppsmithException(AppsmithError.INVALID_PARAMETER, "ssh url");
         }
@@ -66,7 +66,20 @@ public class GitUtils {
                     AppsmithError.INVALID_GIT_CONFIGURATION,
                     "Remote URL is incorrect. Please add a URL in standard format. Example: git@example.com:username/reponame.git");
         }
+        return match;
+    }
 
+    /**
+     * Sample repo urls :
+     * git@example.com:user/repoName.git
+     * ssh://git@example.org/<workspace_ID>/<repo_name>.git
+     * https://example.com/user/repoName
+     *
+     * @param sshUrl ssh url of repo
+     * @return https url supported by curl command extracted from ssh repo url
+     */
+    public static String convertSshUrlToBrowserSupportedUrl(String sshUrl) {
+        Matcher match = matchSshUrl(sshUrl);
         String host = match.group("host");
         if ("ssh.bitbucket.org".equalsIgnoreCase(host)) {
             host = "bitbucket.org";

@@ -55,6 +55,7 @@ import com.appsmith.server.git.utils.GitProfileUtils;
 import com.appsmith.server.git.utils.McpCheckoutRefGuard;
 import com.appsmith.server.helpers.GitDeployKeyGenerator;
 import com.appsmith.server.helpers.GitPrivateRepoHelper;
+import com.appsmith.server.helpers.GitRemoteHostErrors;
 import com.appsmith.server.helpers.GitUtils;
 import com.appsmith.server.imports.internal.ImportService;
 import com.appsmith.server.plugins.base.PluginService;
@@ -101,6 +102,7 @@ import java.util.concurrent.TimeoutException;
 import static com.appsmith.external.git.constants.ce.GitConstantsCE.DEFAULT_COMMIT_MESSAGE;
 import static com.appsmith.external.git.constants.ce.GitConstantsCE.GIT_CONFIG_ERROR;
 import static com.appsmith.external.git.constants.ce.GitConstantsCE.GIT_PROFILE_ERROR;
+import static com.appsmith.external.git.constants.ce.GitConstantsCE.GIT_REMOTE_HOST_NOT_ALLOWED_ERROR;
 import static com.appsmith.external.git.constants.ce.GitSpanCE.OPS_COMMIT;
 import static com.appsmith.external.git.constants.ce.GitSpanCE.OPS_STATUS;
 import static com.appsmith.external.helpers.AppsmithBeanUtils.copyNestedNonNullProperties;
@@ -208,6 +210,10 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
 
         GitHandlingService gitHandlingService = gitHandlingServiceResolver.getGitHandlingService(gitType);
         Set<String> errors = gitHandlingService.validateGitConnectDTO(gitConnectDTO);
+
+        if (errors.contains(GIT_REMOTE_HOST_NOT_ALLOWED_ERROR)) {
+            return Mono.error(new AppsmithException(AppsmithError.GIT_REMOTE_HOST_NOT_ALLOWED));
+        }
 
         if (!CollectionUtils.isEmpty(errors)) {
             return Mono.error(new AppsmithException(
@@ -664,8 +670,10 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
         Mono<? extends Artifact> checkedOutRemoteArtifactMono = gitHandlingService
                 .fetchRemoteReferences(jsonTransformationDTO, fetchRemoteDTO, baseGitMetadata.getGitAuth())
                 .flatMap(ignoredFetchString -> gitHandlingService.checkoutRemoteReference(jsonTransformationDTO))
-                .onErrorResume(error -> Mono.error(
-                        new AppsmithException(AppsmithError.GIT_ACTION_FAILED, "checkout branch", error.getMessage())))
+                .onErrorResume(error -> Mono.error(GitRemoteHostErrors.remoteHostNotAllowedOr(
+                        error,
+                        () -> new AppsmithException(
+                                AppsmithError.GIT_ACTION_FAILED, "checkout branch", error.getMessage()))))
                 .flatMap(ignoreRemoteChanges -> {
                     return gitHandlingService
                             .reconstructArtifactJsonFromGitRepository(jsonTransformationDTO)
@@ -781,8 +789,10 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
         // surrounding Mono.usingWhen so lock lifecycle is managed in exactly one place.
         Mono<? extends Artifact> refCreationPipeline = removeDanglingLock
                 .then(fetchRemoteMono)
-                .onErrorResume(error -> Mono.error(new AppsmithException(
-                        AppsmithError.GIT_ACTION_FAILED, GitCommandConstants.FETCH_REMOTE, error)))
+                .onErrorResume(error -> Mono.error(GitRemoteHostErrors.remoteHostNotAllowedOr(
+                        error,
+                        () -> new AppsmithException(
+                                AppsmithError.GIT_ACTION_FAILED, GitCommandConstants.FETCH_REMOTE, error))))
                 .flatMap(ignoreFetchString -> gitHandlingService
                         .listReferences(baseRefTransformationDTO, TRUE)
                         .flatMap(gitRefDTOs -> {
@@ -822,8 +832,10 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
                     Mono<String> refCreationMono = gitHandlingService
                             .createGitReference(
                                     baseRefTransformationDTO, createRefTransformationDTO, baseGitMetadata, refDTO)
-                            .onErrorResume(error -> Mono.error(new AppsmithException(
-                                    AppsmithError.GIT_ACTION_FAILED, "ref creation", error.getMessage())));
+                            .onErrorResume(error -> Mono.error(GitRemoteHostErrors.remoteHostNotAllowedOr(
+                                    error,
+                                    () -> new AppsmithException(
+                                            AppsmithError.GIT_ACTION_FAILED, "ref creation", error.getMessage()))));
 
                     return refCreationMono
                             .flatMap(ignoredString -> importService.importArtifactInWorkspaceFromGit(
@@ -924,8 +936,12 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
                 })
                 .onErrorResume(error -> {
                     log.error("An error occurred while creating reference. error {}", error.getMessage(), error);
-                    return Mono.error(new AppsmithException(
-                            AppsmithError.GIT_ACTION_FAILED, GitCommandConstants.CREATE_REF, error.getMessage()));
+                    return Mono.error(GitRemoteHostErrors.remoteHostNotAllowedOr(
+                            error,
+                            () -> new AppsmithException(
+                                    AppsmithError.GIT_ACTION_FAILED,
+                                    GitCommandConstants.CREATE_REF,
+                                    error.getMessage())));
                 })
                 .name(GitSpan.OPS_CREATE_BRANCH)
                 .tap(Micrometer.observation(observationRegistry));
@@ -1156,6 +1172,10 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
         GitHandlingService gitHandlingService = gitHandlingServiceResolver.getGitHandlingService(gitType);
         Set<String> validationErrors = gitHandlingService.validateGitConnectDTO(gitConnectDTO);
 
+        if (validationErrors.contains(GIT_REMOTE_HOST_NOT_ALLOWED_ERROR)) {
+            return Mono.error(new AppsmithException(AppsmithError.GIT_REMOTE_HOST_NOT_ALLOWED));
+        }
+
         if (!CollectionUtils.isEmpty(validationErrors)) {
             return Mono.error(new AppsmithException(
                     AppsmithError.INVALID_PARAMETER,
@@ -1368,6 +1388,10 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
                                             // If the push fails remove all the cloned files from local repo
                                             return this.detachRemote(baseArtifactId, artifactType, gitType, true)
                                                     .flatMap(isDeleted -> {
+                                                        if (GitRemoteHostErrors.isRemoteHostNotAllowed(error)) {
+                                                            return Mono.error(new AppsmithException(
+                                                                    AppsmithError.GIT_REMOTE_HOST_NOT_ALLOWED));
+                                                        }
                                                         if (error instanceof TransportException
                                                                 && isInvalidSshKeyError(error)) {
                                                             return gitAnalyticsUtils
@@ -1616,8 +1640,12 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
                                                 error.getClass().getName(),
                                                 error.getMessage(),
                                                 gitArtifactMetadata.getIsRepoPrivate()))
-                                        .then(Mono.error(new AppsmithException(
-                                                AppsmithError.GIT_ACTION_FAILED, "commit", error.getMessage())));
+                                        .then(Mono.error(GitRemoteHostErrors.remoteHostNotAllowedOr(
+                                                error,
+                                                () -> new AppsmithException(
+                                                        AppsmithError.GIT_ACTION_FAILED,
+                                                        "commit",
+                                                        error.getMessage()))));
                             });
                 })
                 .flatMap(tuple2 -> {
