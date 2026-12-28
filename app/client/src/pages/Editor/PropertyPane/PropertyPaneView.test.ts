@@ -18,4 +18,10 @@ describe("shouldHideConnectDataCTA", () => {
   it("shows the call to action when the prefix is not at the start", () => {
     expect(shouldHideConnectDataCTA("MY_MODULE_WIDGET_TYPE")).toBe(false);
   });
+
+  it("does not throw when the widget has no type", () => {
+    expect(shouldHideConnectDataCTA(undefined as unknown as string)).toBe(
+      false,
+    );
+  });
 });

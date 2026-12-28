@@ -85,7 +85,7 @@ const MODULE_WIDGET_TYPE_PREFIX = "MODULE_WIDGET_";
  */
 export const shouldHideConnectDataCTA = (widgetType: WidgetType): boolean =>
   excludeList.includes(widgetType) ||
-  widgetType.startsWith(MODULE_WIDGET_TYPE_PREFIX);
+  !!widgetType?.startsWith(MODULE_WIDGET_TYPE_PREFIX);
 
 function PropertyPaneView(
   props: {
