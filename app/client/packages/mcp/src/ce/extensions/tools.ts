@@ -167,3 +167,14 @@ export const resolveExtensionGates: (
 export const extensionPageLint: (
   dsl: Record<string, unknown>,
 ) => Issue[] | undefined = () => undefined;
+
+// Lets an edition refuse a layout write to a page that its own tools handle.
+//  - Returns undefined when the core tools may write the page layout. This is always the case in CE.
+//  - Returns a message when they may not. The core tool then writes nothing, prepares no approval, and answers
+//    { error: <message>, code: "layout_write_refused" }. The message is for the model, so say which tools to use.
+// The core tools call it on the page DSL they read, before any write: edit_page, patch_widgets, wire_event,
+// prepare_remove_widgets and confirm_remove_widgets. It must not throw, read or write anything.
+// The rollback tools do not call it, because they restore a snapshot that an earlier write recorded.
+export const extensionLayoutWriteRefusal: (
+  dsl: Record<string, unknown>,
+) => string | undefined = () => undefined;

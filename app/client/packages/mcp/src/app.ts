@@ -36,6 +36,7 @@ import type {
 import { createExtensionApi, type ExtensionApi } from "./ee/extensions/api.js";
 import { EXTENSION_TOOL_CATALOG } from "./ee/extensions/catalog.js";
 import {
+  extensionLayoutWriteRefusal,
   extensionPageLint,
   type ExtensionToolRegistrar,
   registerExtensionTools,
@@ -3472,6 +3473,26 @@ function result(data: unknown) {
   };
 }
 
+// The refusal for a layout write to a page that the edition's own tools handle, or undefined when the core tools may
+// write it (see extensionLayoutWriteRefusal). Every core tool that makes a new layout write calls this on the page it
+// read, before it writes or prepares an approval. The rollback tools do not call it.
+// Only undefined allows the write. Any other answer refuses it, so a faulty edition check cannot let a write through.
+function layoutWriteRefusal(dsl: WidgetNode) {
+  const message: unknown = extensionLayoutWriteRefusal(
+    dsl as Record<string, unknown>,
+  );
+
+  if (message === undefined) return undefined;
+
+  return result({
+    error:
+      typeof message === "string" && message.length > 0
+        ? message
+        : "This tool cannot change the layout of this page.",
+    code: "layout_write_refused",
+  });
+}
+
 // The fail-CLOSED branch-gate verdict when the app's git state could not be read (a thrown request OR a 2xx that
 // carried no application object). Shared so both failure modes return the identical git_state_unknown refusal.
 function unreadableGitState(): { error: ToolResult } {
@@ -5136,6 +5157,10 @@ export function buildMcpServer(
         return result({ error: "could not read the current page layout" });
       }
 
+      const refused = layoutWriteRefusal(currentDsl);
+
+      if (refused) return refused;
+
       const currentRevision = fingerprintDsl(currentDsl);
 
       let dsl: WidgetNode;
@@ -5228,6 +5253,10 @@ export function buildMcpServer(
         return result({ error: "could not read the current page layout" });
       }
 
+      const refused = layoutWriteRefusal(currentDsl);
+
+      if (refused) return refused;
+
       const currentRevision = fingerprintDsl(currentDsl);
 
       let patched: ReturnType<typeof applyWidgetPatch>;
@@ -5301,6 +5330,10 @@ export function buildMcpServer(
       if (!currentDsl) {
         return result({ error: "could not read the current page layout" });
       }
+
+      const refused = layoutWriteRefusal(currentDsl);
+
+      if (refused) return refused;
 
       // Dangling-reference guard: every referenced query/page/widget — the primary action AND any onSuccess/onError
       // follow-ups — must exist before we write the trigger. Each backing list is fetched at most once.
@@ -7502,6 +7535,11 @@ export function buildMcpServer(
           return result({ error: "could not read the current page layout" });
         }
 
+        // Refused before a confirmation is prepared, so no token exists for a removal that cannot run.
+        const refused = layoutWriteRefusal(currentDsl);
+
+        if (refused) return refused;
+
         const currentRevision = fingerprintDsl(currentDsl);
 
         if (revision !== currentRevision) {
@@ -7586,6 +7624,12 @@ export function buildMcpServer(
         if (!beforeDsl) {
           return result({ error: "could not read the current page layout" });
         }
+
+        // Checked again here, because the page can change between prepare and confirm. Refused before the approval
+        // prompt and before the token is spent.
+        const refusedBefore = layoutWriteRefusal(beforeDsl);
+
+        if (refusedBefore) return refusedBefore;
 
         const beforeRevision = fingerprintDsl(beforeDsl);
         // Bound to the page's own layoutId, as prepare_remove_widgets binds it, so the token matches whether the
