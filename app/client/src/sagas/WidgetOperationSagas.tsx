@@ -84,6 +84,10 @@ import {
   createMessage,
 } from "ee/constants/messages";
 import type { WidgetEntityConfig } from "ee/entities/DataTree/types";
+import {
+  handlePastedModuleWidgetsSaga,
+  shouldStopModuleWidgetPaste,
+} from "ee/sagas/moduleInterfaceSaga";
 import { getAllPaths } from "ee/workers/Evaluation/evaluationUtils";
 import { BlueprintOperationTypes } from "WidgetProvider/types";
 import { generateAutoHeightLayoutTreeAction } from "actions/autoHeightActions";
@@ -1212,7 +1216,7 @@ export function calculateNewWidgetPosition(
  * It allows using both mouseLocation or gridPosition to locate where the copied widgets should be dropped.
  * If gridPosition is available, use it, else, calculate gridPosition from mousePosition
  */
-function* pasteWidgetSaga(action: ReduxAction<PasteWidgetReduxAction>) {
+export function* pasteWidgetSaga(action: ReduxAction<PasteWidgetReduxAction>) {
   const {
     flexLayers,
     widgets: copiedWidgets,
@@ -1282,6 +1286,14 @@ function* pasteWidgetSaga(action: ReduxAction<PasteWidgetReduxAction>) {
       !copiedWidgetGroups.length
     )
       return;
+
+    // The hook can stop the paste before any widget is added.
+    const shouldStopPaste: boolean = yield call(shouldStopModuleWidgetPaste, {
+      copiedWidgetGroups,
+      isGrouping: shouldGroup,
+    });
+
+    if (shouldStopPaste) return;
 
     const {
       leftMostWidget,
@@ -1701,7 +1713,17 @@ function* pasteWidgetSaga(action: ReduxAction<PasteWidgetReduxAction>) {
       reflowedWidgets,
     );
 
-    yield call(updateAndSaveAnvilLayout, updatedWidgets);
+    // The hook can change the pasted widgets before the layout is saved.
+    const widgetsToSave: CanvasWidgetsReduxState = yield call(
+      handlePastedModuleWidgetsSaga,
+      {
+        widgets: updatedWidgets,
+        widgetIdMap,
+        isGrouping: shouldGroup,
+      },
+    );
+
+    yield call(updateAndSaveAnvilLayout, widgetsToSave);
 
     const basePageId: string = yield select(getCurrentBasePageId);
 

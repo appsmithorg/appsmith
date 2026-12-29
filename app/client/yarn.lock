@@ -26633,10 +26633,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"node-forge@npm:1.4.4":
-  version: 1.4.4
-  resolution: "node-forge@npm:1.4.4"
-  checksum: 90ee55e8db4b2adedda737f1e6396f609c24ba4bdc2c3f978fd2b542b0af43068e66180c9ef796cf22aa96c994d273a9e691c488aaaebcb5f40a26dc8b534932
+"node-forge@npm:1.5.0":
+  version: 1.5.0
+  resolution: "node-forge@npm:1.5.0"
+  checksum: fb9ed4660072bfc95e0d29eefddbe931c729f74045ea6d97991b3cf8d1e3394178de1637b61d477ed32c14982de7e0074e67bee8781edbf2aa0fff6f041e8185
   languageName: node
   linkType: hard
 

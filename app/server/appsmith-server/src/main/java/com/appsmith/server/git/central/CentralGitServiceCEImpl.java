@@ -801,13 +801,24 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
                                             .cache();
 
                             return artifactExchangeJsonMono.flatMap(artifactExchangeJson -> {
-                                Mono<Boolean> refCreationValidationMono = isValidationForRefCreationComplete(
-                                        baseArtifact,
-                                        sourceArtifact,
-                                        gitType,
-                                        gitRefDTOs,
-                                        refDTO,
-                                        artifactExchangeJson);
+                                // Mono.defer turns an exception that the validation throws into an
+                                // error signal, so both kinds of failure are handled the same way.
+                                Mono<Boolean> refCreationValidationMono =
+                                        Mono.defer(() -> isValidationForRefCreationComplete(
+                                                baseArtifact,
+                                                sourceArtifact,
+                                                gitType,
+                                                gitRefDTOs,
+                                                refDTO,
+                                                artifactExchangeJson));
+
+                                // Mark an AppsmithException from tag validation. The last error
+                                // handler of this method then returns it with its own error code.
+                                // Only a subclass that supports tags can reach this.
+                                if (RefType.tag.equals(refType)) {
+                                    refCreationValidationMono = refCreationValidationMono.onErrorMap(
+                                            AppsmithException.class, TagValidationFailure::new);
+                                }
 
                                 return refCreationValidationMono.flatMap(isOkayToProceed -> {
                                     if (!TRUE.equals(isOkayToProceed)) {
@@ -934,8 +945,20 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
                             })
                             .thenReturn(newImportedArtifact);
                 })
-                .onErrorResume(error -> {
+                .onErrorResume(thrown -> {
+                    boolean isTagValidationFailure = thrown instanceof TagValidationFailure;
+                    Throwable error = isTagValidationFailure ? thrown.getCause() : thrown;
                     log.error("An error occurred while creating reference. error {}", error.getMessage(), error);
+
+                    // When tag validation fails with an AppsmithException, return that error
+                    // unchanged, so the caller gets its error code and message.
+                    // Only a subclass that supports tags can reach this.
+                    // Every other error is reported as GIT_ACTION_FAILED.
+                    // A refused remote host is always reported as GIT_REMOTE_HOST_NOT_ALLOWED.
+                    if (isTagValidationFailure && !GitRemoteHostErrors.isRemoteHostNotAllowed(error)) {
+                        return Mono.error(error);
+                    }
+
                     return Mono.error(GitRemoteHostErrors.remoteHostNotAllowedOr(
                             error,
                             () -> new AppsmithException(
@@ -948,6 +971,16 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
 
         return Mono.create(sink -> GitRehydrateAudit.suppress(createBranchMono)
                 .subscribe(sink::success, sink::error, null, sink.currentContext()));
+    }
+
+    /**
+     * Carries an {@link AppsmithException} from tag validation to the last error handler of
+     * {@code createReference}. It never leaves that method.
+     */
+    private static final class TagValidationFailure extends RuntimeException {
+        private TagValidationFailure(AppsmithException cause) {
+            super(cause.getMessage(), cause, false, false);
+        }
     }
 
     protected Mono<? extends ArtifactExchangeJson> getArtifactExchangeJsonForRefCreation(

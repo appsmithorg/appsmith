@@ -34,4 +34,8 @@ public class McpToken extends BaseDomain {
 
     // Last rotate or revoke on this token row.
     private Instant actedAt;
+
+    // The owner's User.mcpTokenGeneration when the token was issued. The token is accepted only while the two are
+    // equal. Missing counts as 0.
+    private Integer generation;
 }
