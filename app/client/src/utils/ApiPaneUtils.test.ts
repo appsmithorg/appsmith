@@ -100,6 +100,19 @@ describe("Api pane query parameters parsing", () => {
     ]);
   });
 
+  test("It keeps a long private-use run beside a binding", () => {
+    const literal = "\uE000".repeat(32768);
+
+    expect(
+      parseUrlForQueryParams(
+        `https://api.example.com/search?a={{Input1.text}}&b=${literal}`,
+      ),
+    ).toEqual([
+      { key: "a", value: "{{Input1.text}}" },
+      { key: "b", value: literal },
+    ]);
+  });
+
   test("It keeps a query param without a value", () => {
     expect(
       parseUrlForQueryParams("https://api.example.com/items?pretty&x=1"),
