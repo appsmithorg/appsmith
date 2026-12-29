@@ -40,12 +40,20 @@ export function parseUrlForQueryParams(url: string) {
     parsedUrlWithQueryParams,
   );
 
+  // Indexed placeholders in the Unicode private-use area: a literal "~" in
+  // the URL must survive parsing, and a key or value may hold more than one
+  // dynamic segment. The marker is lengthened until it is absent from the
+  // query string, so literal private-use text is never mistaken for a
+  // placeholder when the dynamic values are restored.
+  let placeholderMarker = "\uE000";
+
+  while (parsedUrlWithQueryParams.includes(placeholderMarker)) {
+    placeholderMarker += "\uE000";
+  }
+
   const templateStringSegments = dynamicStringSegments.map((segment) => {
     if (isDynamicValue(segment)) {
-      // Indexed placeholder in the Unicode private-use area: a literal "~"
-      // in the URL must survive parsing, and a key or value may hold more
-      // than one dynamic segment.
-      const placeholder = `\uE000${dynamicValuesDetected.length}\uE001`;
+      const placeholder = `${placeholderMarker}${dynamicValuesDetected.length}\uE001`;
 
       dynamicValuesDetected.push(segment);
 
@@ -71,9 +79,13 @@ export function parseUrlForQueryParams(url: string) {
     });
 
     params = paramsWithDynamicValues.map((queryParam) => {
+      const placeholderPattern = new RegExp(
+        `${placeholderMarker}(\\d+)\\uE001`,
+        "g",
+      );
       const restoreDynamicValues = (value: string) =>
         value.replace(
-          /\uE000(\d+)\uE001/g,
+          placeholderPattern,
           (match, index: string) =>
             dynamicValuesDetected[Number(index)] ?? match,
         );
