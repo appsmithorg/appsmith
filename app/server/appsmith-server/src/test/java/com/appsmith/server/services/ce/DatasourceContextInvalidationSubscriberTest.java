@@ -16,6 +16,8 @@ import org.springframework.data.redis.connection.ReactiveRedisConnectionFactory;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.time.Instant;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
@@ -48,23 +50,42 @@ class DatasourceContextInvalidationSubscriberTest {
     @Test
     void should_deleteDatasourceContextForMessageIds_when_payloadValid() {
         // Given
-        when(datasourceContextService.deleteDatasourceContext(any())).thenReturn(Mono.empty());
+        when(datasourceContextService.invalidateDatasourceContextAfterSave(any()))
+                .thenReturn(Mono.empty());
 
         // When
         StepVerifier.create(subscriber.handleMessage(VALID_PAYLOAD)).verifyComplete();
 
         // Then
         ArgumentCaptor<DatasourceStorage> captor = ArgumentCaptor.forClass(DatasourceStorage.class);
-        verify(datasourceContextService).deleteDatasourceContext(captor.capture());
+        verify(datasourceContextService).invalidateDatasourceContextAfterSave(captor.capture());
         assertThat(captor.getValue().getDatasourceId()).isEqualTo("ds-1");
         assertThat(captor.getValue().getEnvironmentId()).isEqualTo("env-1");
         assertThat(captor.getValue().getPluginId()).isEqualTo("plugin-1");
     }
 
     @Test
+    void should_passSaveTime_when_payloadHasIt() {
+        // Given
+        when(datasourceContextService.invalidateDatasourceContextAfterSave(any()))
+                .thenReturn(Mono.empty());
+        String payload =
+                "{\"datasourceId\":\"ds-1\",\"environmentId\":\"env-1\",\"pluginId\":\"plugin-1\",\"updatedAtMillis\":1767225600123}";
+
+        // When
+        StepVerifier.create(subscriber.handleMessage(payload)).verifyComplete();
+
+        // Then
+        ArgumentCaptor<DatasourceStorage> captor = ArgumentCaptor.forClass(DatasourceStorage.class);
+        verify(datasourceContextService).invalidateDatasourceContextAfterSave(captor.capture());
+        assertThat(captor.getValue().getUpdatedAt()).isEqualTo(Instant.ofEpochMilli(1767225600123L));
+    }
+
+    @Test
     void should_deleteDatasourceContext_when_payloadHasUnknownFields() {
         // Given
-        when(datasourceContextService.deleteDatasourceContext(any())).thenReturn(Mono.empty());
+        when(datasourceContextService.invalidateDatasourceContextAfterSave(any()))
+                .thenReturn(Mono.empty());
         String payload =
                 "{\"datasourceId\":\"ds-1\",\"environmentId\":\"env-1\",\"pluginId\":\"plugin-1\",\"requestId\":\"later\"}";
 
@@ -72,7 +93,7 @@ class DatasourceContextInvalidationSubscriberTest {
         StepVerifier.create(subscriber.handleMessage(payload)).verifyComplete();
 
         // Then
-        verify(datasourceContextService).deleteDatasourceContext(any());
+        verify(datasourceContextService).invalidateDatasourceContextAfterSave(any());
     }
 
     @Test
@@ -102,7 +123,7 @@ class DatasourceContextInvalidationSubscriberTest {
     @Test
     void should_complete_when_deleteFails() {
         // Given
-        when(datasourceContextService.deleteDatasourceContext(any()))
+        when(datasourceContextService.invalidateDatasourceContextAfterSave(any()))
                 .thenReturn(Mono.error(new AppsmithException(AppsmithError.INTERNAL_SERVER_ERROR)));
 
         // When

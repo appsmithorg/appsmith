@@ -1001,8 +1001,18 @@ public class DatasourceServiceCEImpl implements DatasourceServiceCE {
                             })
                             .flatMap(datasourceStorage -> {
                                 return datasourceContextService
-                                        .deleteDatasourceContext(datasourceStorage)
-                                        .then(datasourceStorageService.archive(datasourceStorage));
+                                        .invalidateDatasourceContext(datasourceStorage)
+                                        .then(datasourceStorageService.archive(datasourceStorage))
+                                        // Closes a connection that a query opened before the storage was archived.
+                                        .delayUntil(archivedStorage -> datasourceContextService
+                                                .invalidateDatasourceContext(archivedStorage)
+                                                .onErrorResume(error -> {
+                                                    log.error(
+                                                            "Error closing the connection of deleted datasource {}",
+                                                            toDelete.getId(),
+                                                            error);
+                                                    return Mono.empty();
+                                                }));
                             })
                             .flatMap(datasourceStorage -> {
                                 if (!StringUtils.hasText(toDelete.getPluginId())) {
