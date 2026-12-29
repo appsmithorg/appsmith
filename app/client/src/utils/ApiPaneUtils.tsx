@@ -42,13 +42,17 @@ export function parseUrlForQueryParams(url: string) {
 
   // Indexed placeholders in the Unicode private-use area: a literal "~" in
   // the URL must survive parsing, and a key or value may hold more than one
-  // dynamic segment. The marker is lengthened until it is absent from the
-  // query string, so literal private-use text is never mistaken for a
-  // placeholder when the dynamic values are restored.
-  let placeholderMarker = "\uE000";
+  // dynamic segment. The marker carries a counter and is advanced until it
+  // is absent from the query string, so literal private-use text is never
+  // mistaken for a placeholder when the dynamic values are restored. A
+  // counter keeps the marker (and the restoration pattern built from it)
+  // short even when the query string holds a long private-use run.
+  let markerCounter = 0;
+  let placeholderMarker = `\uE000${markerCounter}\uE002`;
 
   while (parsedUrlWithQueryParams.includes(placeholderMarker)) {
-    placeholderMarker += "\uE000";
+    markerCounter += 1;
+    placeholderMarker = `\uE000${markerCounter}\uE002`;
   }
 
   const templateStringSegments = dynamicStringSegments.map((segment) => {
