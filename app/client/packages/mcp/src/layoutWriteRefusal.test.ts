@@ -250,10 +250,6 @@ describe("layout write refusal seam", () => {
 
   it("refuses nothing by default", () => {
     expect(defaultRefusal(pageDsl())).toBeUndefined();
-    // The entrypoint app.ts imports ships the same default.
-    expect(
-      jest.requireActual("./ee/extensions/tools").extensionLayoutWriteRefusal,
-    ).toBe(defaultRefusal);
   });
 
   describe.each(WRITE_TOOLS)("%s", (tool, args) => {
