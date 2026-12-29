@@ -16,6 +16,7 @@ import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -49,10 +50,11 @@ class DatasourceContextInvalidationBroadcastTest {
         configService = mock(ConfigService.class);
         datasourceContextService = mock(DatasourceContextService.class);
         deleted = new CopyOnWriteArrayList<>();
-        when(datasourceContextService.deleteDatasourceContext(any())).thenAnswer(invocation -> {
-            deleted.add(invocation.getArgument(0));
-            return Mono.empty();
-        });
+        when(datasourceContextService.invalidateDatasourceContextAfterSave(any()))
+                .thenAnswer(invocation -> {
+                    deleted.add(invocation.getArgument(0));
+                    return Mono.empty();
+                });
         when(configService.getInstanceId()).thenReturn(Mono.just(INSTANCE_A));
         ObjectMapper objectMapper = new ObjectMapper();
         publisher = new DatasourceContextInvalidationPublisher(configService, connectionFactory, objectMapper);
@@ -70,7 +72,9 @@ class DatasourceContextInvalidationBroadcastTest {
     void should_deleteContextOnSubscribingPod_when_publishedOnSameInstance() {
         // Given
         subscriber.subscribeToDatasourceContextInvalidation();
+        Instant savedAt = Instant.parse("2026-01-01T00:00:00.123Z");
         DatasourceStorage datasourceStorage = storage("ds-1", "env-1", "plugin-1");
+        datasourceStorage.setUpdatedAt(savedAt);
 
         // When
         await().atMost(Duration.ofSeconds(10))
@@ -87,6 +91,7 @@ class DatasourceContextInvalidationBroadcastTest {
         assertThat(received.getDatasourceId()).isEqualTo("ds-1");
         assertThat(received.getEnvironmentId()).isEqualTo("env-1");
         assertThat(received.getPluginId()).isEqualTo("plugin-1");
+        assertThat(received.getUpdatedAt()).isEqualTo(savedAt);
     }
 
     @Test

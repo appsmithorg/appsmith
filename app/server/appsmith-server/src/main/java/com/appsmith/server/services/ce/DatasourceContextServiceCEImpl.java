@@ -4,6 +4,7 @@ import com.appsmith.external.constants.PluginConstants;
 import com.appsmith.external.dtos.ExecutePluginDTO;
 import com.appsmith.external.dtos.RemoteDatasourceDTO;
 import com.appsmith.external.enums.FeatureFlagEnum;
+import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginError;
 import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginException;
 import com.appsmith.external.exceptions.pluginExceptions.StaleConnectionException;
 import com.appsmith.external.models.DatasourceStorage;
@@ -33,7 +34,9 @@ import org.springframework.context.annotation.Lazy;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -51,6 +54,14 @@ public class DatasourceContextServiceCEImpl implements DatasourceContextServiceC
     protected final Map<DatasourceContextIdentifier, DatasourceContext<?>> datasourceContextMap;
 
     /**
+     * The latest context per key whose connection is still being created. Callers that arrive in that window share the
+     * pending creation. Lookups and registration hold the monitor of the key. The cleanup of a creation that ended
+     * without a connection does not: it removes only its own entry.
+     */
+    private final Map<DatasourceContextIdentifier, PendingDatasourceContext> pendingDatasourceContextMap =
+            new ConcurrentHashMap<>();
+
+    /**
      * This cache is used to store the datasource context for a limited time and a limited max number of connections and
      * then destroy the least recently used connection. The cleanup process is triggered when the cache is accessed and
      * either the time limit or the max connections are reached.
@@ -63,6 +74,19 @@ public class DatasourceContextServiceCEImpl implements DatasourceContextServiceC
                     .expireAfterAccess(2, TimeUnit.HOURS)
                     .maximumSize(300) // caches most recently used 300 mock connections per pod
                     .build();
+
+    /**
+     * The settings generation per key. A creation registers its connection only when the generation is still the one it
+     * started with. Guarded by the monitor of the key.
+     */
+    private final Map<DatasourceContextIdentifier, SettingsGeneration> settingsGenerationMap =
+            new ConcurrentHashMap<>();
+
+    /**
+     * How long callers share one pending creation. After that, a new caller starts its own, so a creation that never
+     * ends does not hold up the datasource.
+     */
+    private static final Duration MAX_PENDING_CREATION_SHARE_TIME = Duration.ofSeconds(60);
 
     private final DatasourceService datasourceService;
     private final DatasourceStorageService datasourceStorageService;
@@ -199,6 +223,24 @@ public class DatasourceContextServiceCEImpl implements DatasourceContextServiceC
                             datasourcePluginContextMapLRUCache.invalidate(datasourceContextIdentifier);
                         }
 
+                        final boolean isCacheable =
+                                datasourceContextIdentifier.isKeyValid() && shouldCacheContextForThisPlugin(plugin);
+                        final PendingDatasourceContext existingPendingContext =
+                                isCacheable ? pendingDatasourceContextMap.get(datasourceContextIdentifier) : null;
+                        final SettingsGeneration settingsGeneration = isCacheable
+                                ? settingsGenerationMap.computeIfAbsent(
+                                        datasourceContextIdentifier, k -> new SettingsGeneration())
+                                : new SettingsGeneration();
+                        final boolean isPendingContextOutdated = existingPendingContext != null
+                                && isUpdatedAfterCreation(datasourceStorage, existingPendingContext.context);
+                        if (isStale
+                                || isPendingContextOutdated
+                                || isAfterInMillis(
+                                        datasourceStorage.getUpdatedAt(), settingsGeneration.datasourceUpdatedAt)) {
+                            settingsGeneration.number++;
+                            settingsGeneration.datasourceUpdatedAt = datasourceStorage.getUpdatedAt();
+                        }
+
                         /*
                          * If a publisher with cached value already exists then return it. Please note that even if this publisher is
                          * evaluated multiple times the actual datasource creation will only happen once and get cached and the same
@@ -216,8 +258,28 @@ public class DatasourceContextServiceCEImpl implements DatasourceContextServiceC
                             return datasourceContextMonoMap.get(datasourceContextIdentifier);
                         }
 
+                        final boolean isPendingContextCurrent = existingPendingContext != null
+                                && existingPendingContext.generationNumber == settingsGeneration.number;
+                        if (isPendingContextCurrent && !existingPendingContext.isShareTimeOver()) {
+                            log.debug(
+                                    "Connection creation is pending for datasource id {}, environment id {}. Sharing it.",
+                                    datasourceContextIdentifier.getDatasourceId(),
+                                    datasourceContextIdentifier.getEnvironmentId());
+                            return existingPendingContext.contextMono;
+                        }
+                        if (isPendingContextCurrent) {
+                            log.warn(
+                                    "Connection creation for datasource id {}, environment id {} is still pending after {} seconds. Starting another one.",
+                                    datasourceContextIdentifier.getDatasourceId(),
+                                    datasourceContextIdentifier.getEnvironmentId(),
+                                    MAX_PENDING_CREATION_SHARE_TIME.toSeconds());
+                        }
+
                         /* Create a fresh datasource context */
-                        DatasourceContext<Object> datasourceContext = new DatasourceContext<>();
+                        final DatasourceContext<Object> datasourceContext = new DatasourceContext<>();
+                        datasourceContext.setDatasourceUpdatedAt(datasourceStorage.getUpdatedAt());
+                        final PendingDatasourceContext pendingContext =
+                                new PendingDatasourceContext(datasourceContext, settingsGeneration.number);
 
                         // Feature flagging implementation is added here as a potential fix to dynamoDB query timeouts
                         // problem
@@ -228,7 +290,7 @@ public class DatasourceContextServiceCEImpl implements DatasourceContextServiceC
                         // https://github.com/appsmithorg/appsmith/issues/39426 Created task here to remove this flag
                         // This implementation ensures that none of the existing plugins have any impact due to feature
                         // flagging, hence if else condition
-                        Mono<Object> connectionMonoCache = featureFlagService
+                        Mono<Object> connectionMono = featureFlagService
                                 .check(FeatureFlagEnum.release_dynamodb_connection_time_to_live_enabled)
                                 .flatMap(isDynamoDBConnectionTimeToLiveEnabled -> {
                                     if (isDynamoDBConnectionTimeToLiveEnabled) {
@@ -238,56 +300,146 @@ public class DatasourceContextServiceCEImpl implements DatasourceContextServiceC
                                         return pluginExecutor.datasourceCreate(
                                                 datasourceStorage.getDatasourceConfiguration());
                                     }
-                                })
-                                .cache();
+                                });
 
-                        Mono<DatasourceContext<Object>> datasourceContextMonoCache = connectionMonoCache
-                                .flatMap(connection ->
-                                        updateDatasourceAndSetAuthentication(connection, datasourceStorage))
-                                .map(connection -> {
-                                    /* When a connection object exists and makes sense for the plugin, we put it in the
-                                    context. Example, DB plugins. */
-                                    datasourceContext.setConnection(connection);
-                                    return datasourceContext;
-                                })
-                                .defaultIfEmpty(
-                                        /* When a connection object doesn't make sense for the plugin, we get an empty mono
-                                        and we just return the context object as is. */
-                                        datasourceContext)
-                                .cache(); /* Cache the value so that further evaluations don't result in new connections */
-
-                        return connectionMonoCache
+                        // The connection is registered upstream of cache(), which keeps running when a caller cancels.
+                        // A connection that finishes after its caller left is therefore still tracked.
+                        pendingContext.contextMono = connectionMono
+                                // Counted once per creation, however many callers share it.
+                                .onErrorResume(
+                                        AppsmithPluginException.class,
+                                        error -> countFailedConnection(datasourceStorage, error))
                                 .flatMap(connection -> {
                                     datasourceContext.setConnection(connection);
-                                    if (datasourceContextIdentifier.isKeyValid()
-                                            && shouldCacheContextForThisPlugin(plugin)) {
-                                        datasourceContextMap.put(datasourceContextIdentifier, datasourceContext);
-                                        datasourceContextMonoMap.put(
-                                                datasourceContextIdentifier, datasourceContextMonoCache);
-
-                                        if (TRUE.equals(datasourceStorage.getIsMock())
-                                                && PluginConstants.PackageName.MONGO_PLUGIN.equals(
-                                                        plugin.getPackageName())) {
-                                            log.info(
-                                                    "Datasource is a mock mongo DB. Adding the connection to LRU cache!");
-                                            DatasourcePluginContext<Object> datasourcePluginContext =
-                                                    new DatasourcePluginContext<>();
-                                            datasourcePluginContext.setConnection(datasourceContext.getConnection());
-                                            datasourcePluginContext.setPluginId(plugin.getId());
-                                            datasourcePluginContextMapLRUCache.put(
-                                                    datasourceContextIdentifier, datasourcePluginContext);
-                                            log.info(
-                                                    "LRU Cache Size after adding: {}",
-                                                    datasourcePluginContextMapLRUCache.size());
+                                    if (isCacheable) {
+                                        final Mono<DatasourceContext<Object>> contextToUseInstead = registerConnection(
+                                                datasourceStorage,
+                                                plugin,
+                                                monitor,
+                                                datasourceContextIdentifier,
+                                                pendingContext);
+                                        if (contextToUseInstead != null) {
+                                            return destroyUnusedConnection(
+                                                            pluginExecutor, connection, datasourceContextIdentifier)
+                                                    .then(contextToUseInstead);
                                         }
                                     }
-                                    return datasourceContextMonoCache;
+                                    return updateDatasourceAndSetAuthentication(connection, datasourceStorage)
+                                            .thenReturn(datasourceContext);
                                 })
-                                .switchIfEmpty(datasourceContextMonoCache);
+                                /* When a connection object doesn't make sense for the plugin, we get an empty mono
+                                and we just return the context object as is. */
+                                .defaultIfEmpty(datasourceContext)
+                                // Runs before the result reaches the callers, so a retry after a failure starts afresh.
+                                .doOnTerminate(() ->
+                                        pendingDatasourceContextMap.remove(datasourceContextIdentifier, pendingContext))
+                                .cache(); /* Cache the value so that further evaluations don't result in new connections */
+
+                        if (isCacheable) {
+                            pendingDatasourceContextMap.put(datasourceContextIdentifier, pendingContext);
+                        }
+                        return pendingContext.contextMono;
                     }
                 })
                 .flatMap(obj -> obj)
                 .subscribeOn(Schedulers.boundedElastic());
+    }
+
+    /**
+     * Moves a pending context to the context maps once its connection exists. The connection is not registered when the
+     * datasource was saved or deleted during the creation, or when an overlapping creation finished first.
+     *
+     * @return null when the context was registered. Otherwise the context its callers must use instead, and the caller of
+     * this method must destroy the connection.
+     */
+    private Mono<DatasourceContext<Object>> registerConnection(
+            DatasourceStorage datasourceStorage,
+            Plugin plugin,
+            Object monitor,
+            DatasourceContextIdentifier datasourceContextIdentifier,
+            PendingDatasourceContext pendingContext) {
+        synchronized (monitor) {
+            pendingDatasourceContextMap.remove(datasourceContextIdentifier, pendingContext);
+
+            final Mono<DatasourceContext<Object>> registeredContextMono =
+                    datasourceContextMonoMap.get(datasourceContextIdentifier);
+            if (registeredContextMono != null) {
+                return registeredContextMono;
+            }
+            if (pendingContext.generationNumber != settingsGenerationMap.get(datasourceContextIdentifier).number) {
+                final PendingDatasourceContext newerPendingContext =
+                        pendingDatasourceContextMap.get(datasourceContextIdentifier);
+                // A StaleConnectionException would make the callers retry with the old settings they still hold.
+                return newerPendingContext != null
+                        ? newerPendingContext.contextMono
+                        : Mono.error(new AppsmithPluginException(
+                                AppsmithPluginError.STALE_CONNECTION_ERROR,
+                                "The datasource changed while its connection was being created. Please try again."));
+            }
+
+            datasourceContextMap.put(datasourceContextIdentifier, pendingContext.context);
+            datasourceContextMonoMap.put(datasourceContextIdentifier, pendingContext.contextMono);
+
+            if (TRUE.equals(datasourceStorage.getIsMock())
+                    && PluginConstants.PackageName.MONGO_PLUGIN.equals(plugin.getPackageName())) {
+                log.info("Datasource is a mock mongo DB. Adding the connection to LRU cache!");
+                DatasourcePluginContext<Object> datasourcePluginContext = new DatasourcePluginContext<>();
+                datasourcePluginContext.setConnection(pendingContext.context.getConnection());
+                datasourcePluginContext.setPluginId(plugin.getId());
+                datasourcePluginContextMapLRUCache.put(datasourceContextIdentifier, datasourcePluginContext);
+                log.info("LRU Cache Size after adding: {}", datasourcePluginContextMapLRUCache.size());
+            }
+            return null;
+        }
+    }
+
+    private Mono<Void> destroyUnusedConnection(
+            PluginExecutor<Object> pluginExecutor,
+            Object connection,
+            DatasourceContextIdentifier datasourceContextIdentifier) {
+        return Mono.<Void>fromRunnable(() -> {
+                    log.info(
+                            "Closing a new connection that is not needed any more for datasource id {}, environment id {}.",
+                            datasourceContextIdentifier.getDatasourceId(),
+                            datasourceContextIdentifier.getEnvironmentId());
+                    pluginExecutor.datasourceDestroy(connection);
+                })
+                // datasourceDestroy blocks for pooled plugins (it closes the pool).
+                .subscribeOn(Schedulers.boundedElastic())
+                .onErrorResume(error -> {
+                    log.error(
+                            "Error closing an unused connection for datasource id {}, environment id {}.",
+                            datasourceContextIdentifier.getDatasourceId(),
+                            datasourceContextIdentifier.getEnvironmentId(),
+                            error);
+                    return Mono.empty();
+                });
+    }
+
+    /**
+     * Counts a failed connection against the rate limit of the endpoint, and blocks the endpoint when the limit is
+     * reached.
+     *
+     * @return the error the callers receive
+     */
+    private Mono<Object> countFailedConnection(DatasourceStorage datasourceStorage, AppsmithPluginException error) {
+        return datasourceService
+                .consumeTokenIfAvailable(datasourceStorage)
+                .flatMap(wasTokenAvailable -> {
+                    if (wasTokenAvailable) {
+                        return Mono.error(error);
+                    }
+                    // This will block the datasource connection for next 5 minutes, as bucket has been exhausted, and
+                    // return too many requests response
+                    return datasourceService
+                            .blockEndpointForConnectionRequest(datasourceStorage)
+                            .flatMap(isAdded -> Mono.error(
+                                    isAdded
+                                            ? TOO_MANY_REQUESTS_EXCEPTION
+                                            : new AppsmithException(
+                                                    AppsmithError.DATASOURCE_CONNECTION_RATE_LIMIT_BLOCKING_FAILED)));
+                })
+                .switchIfEmpty(Mono.error(error));
     }
 
     /**
@@ -375,15 +527,34 @@ public class DatasourceContextServiceCEImpl implements DatasourceContextServiceC
 
     public boolean getIsStale(
             DatasourceStorage datasourceStorage, DatasourceContextIdentifier datasourceContextIdentifier) {
-        String datasourceId = datasourceStorage.getDatasourceId();
-        return datasourceId != null
-                && datasourceContextMap.get(datasourceContextIdentifier) != null
-                && datasourceStorage.getUpdatedAt() != null
-                && datasourceStorage
-                        .getUpdatedAt()
-                        .isAfter(datasourceContextMap
-                                .get(datasourceContextIdentifier)
-                                .getCreationTime());
+        DatasourceContext<?> datasourceContext = datasourceContextMap.get(datasourceContextIdentifier);
+        return datasourceStorage.getDatasourceId() != null
+                && datasourceContext != null
+                && isUpdatedAfterCreation(datasourceStorage, datasourceContext);
+    }
+
+    /**
+     * Compares the settings of the request with the settings the context was created from. The creation time cannot tell:
+     * a caller may read the settings before a save and create the context after it. It is used only for settings that had
+     * no update time, and compared exactly, because the settings can be updated in the millisecond of the creation.
+     */
+    private boolean isUpdatedAfterCreation(DatasourceStorage datasourceStorage, DatasourceContext<?> context) {
+        if (context.getDatasourceUpdatedAt() != null) {
+            return isAfterInMillis(datasourceStorage.getUpdatedAt(), context.getDatasourceUpdatedAt());
+        }
+        return datasourceStorage.getUpdatedAt() != null
+                && datasourceStorage.getUpdatedAt().isAfter(context.getCreationTime());
+    }
+
+    /**
+     * Mongo keeps milliseconds, so a value from memory and the same value from the database differ below that.
+     *
+     * @return false when either value is missing
+     */
+    private boolean isAfterInMillis(Instant value, Instant reference) {
+        return value != null
+                && reference != null
+                && value.truncatedTo(ChronoUnit.MILLIS).isAfter(reference.truncatedTo(ChronoUnit.MILLIS));
     }
 
     /**
@@ -455,30 +626,7 @@ public class DatasourceContextServiceCEImpl implements DatasourceContextServiceC
                         log.debug("Datasource is blocked for connection request");
                         return Mono.error(TOO_MANY_REQUESTS_EXCEPTION);
                     } else {
-                        return createNewDatasourceContext(datasourceStorage, datasourceContextIdentifier)
-                                .onErrorResume(AppsmithPluginException.class, error -> {
-                                    return datasourceService
-                                            .consumeTokenIfAvailable(datasourceStorage)
-                                            .flatMap(wasTokenAvailable -> {
-                                                if (!wasTokenAvailable) {
-                                                    // This will block the datasource connection for next 5 minutes, as
-                                                    // bucket has been exhausted, and return too many requests response
-                                                    return datasourceService
-                                                            .blockEndpointForConnectionRequest(datasourceStorage)
-                                                            .flatMap(isAdded -> {
-                                                                if (isAdded) {
-                                                                    return Mono.error(TOO_MANY_REQUESTS_EXCEPTION);
-                                                                } else {
-                                                                    return Mono.error(
-                                                                            new AppsmithException(
-                                                                                    AppsmithError
-                                                                                            .DATASOURCE_CONNECTION_RATE_LIMIT_BLOCKING_FAILED));
-                                                                }
-                                                            });
-                                                }
-                                                return Mono.error(error);
-                                            });
-                                });
+                        return createNewDatasourceContext(datasourceStorage, datasourceContextIdentifier);
                     }
                 });
     }
@@ -555,6 +703,74 @@ public class DatasourceContextServiceCEImpl implements DatasourceContextServiceC
                 });
     }
 
+    @Override
+    public Mono<DatasourceContext<?>> invalidateDatasourceContext(DatasourceStorage datasourceStorage) {
+        return invalidateDatasourceContext(datasourceStorage, null);
+    }
+
+    @Override
+    public Mono<DatasourceContext<?>> invalidateDatasourceContextAfterSave(DatasourceStorage savedDatasourceStorage) {
+        return invalidateDatasourceContext(savedDatasourceStorage, savedDatasourceStorage.getUpdatedAt());
+    }
+
+    private Mono<DatasourceContext<?>> invalidateDatasourceContext(
+            DatasourceStorage datasourceStorage, Instant savedAt) {
+        return Mono.fromCallable(() -> discardContexts(datasourceStorage, savedAt))
+                // The monitor can be held while a stale connection is being closed.
+                .subscribeOn(Schedulers.boundedElastic())
+                .flatMap(deletedContextMono -> deletedContextMono);
+    }
+
+    /**
+     * Discards the pending context and chooses the registered context to close, both under the monitor. A context that is
+     * registered after that comes from a creation that started after the invalidation, and stays open.
+     *
+     * @param savedAt the time of the save that caused the invalidation, or null to discard every context
+     * @return closes the chosen context on subscription. Empty when the current context already uses the saved settings.
+     */
+    private Mono<DatasourceContext<?>> discardContexts(DatasourceStorage datasourceStorage, Instant savedAt) {
+        final DatasourceContextIdentifier datasourceContextIdentifier =
+                initializeDatasourceContextIdentifier(datasourceStorage);
+        final Object monitor = datasourceContextSynchronizationMonitorMap.get(datasourceContextIdentifier);
+        if (monitor == null) {
+            // No creation has started for this key, so there is no connection to close.
+            return Mono.empty();
+        }
+        synchronized (monitor) {
+            final PendingDatasourceContext pendingContext =
+                    pendingDatasourceContextMap.get(datasourceContextIdentifier);
+            if (isCreatedFrom(savedAt, datasourceContextMap.get(datasourceContextIdentifier))
+                    || (pendingContext != null && isCreatedFrom(savedAt, pendingContext.context))) {
+                log.debug(
+                        "Keeping the connection for datasource id {}, environment id {}. It uses the saved settings.",
+                        datasourceContextIdentifier.getDatasourceId(),
+                        datasourceContextIdentifier.getEnvironmentId());
+                return Mono.empty();
+            }
+            settingsGenerationMap.computeIfAbsent(datasourceContextIdentifier, k -> new SettingsGeneration()).number++;
+            if (pendingContext != null) {
+                pendingDatasourceContextMap.remove(datasourceContextIdentifier, pendingContext);
+                log.info(
+                        "Discarding the pending connection for datasource id {}, environment id {}.",
+                        datasourceContextIdentifier.getDatasourceId(),
+                        datasourceContextIdentifier.getEnvironmentId());
+            }
+            // Reads the context maps now, not on subscription.
+            return deleteDatasourceContext(datasourceStorage);
+        }
+    }
+
+    /**
+     * Only the exact save time counts. The clocks of two servers can differ, so a later time does not prove that the
+     * context has the newer settings.
+     */
+    private boolean isCreatedFrom(Instant savedAt, DatasourceContext<?> context) {
+        return savedAt != null
+                && context != null
+                && context.getDatasourceUpdatedAt() != null
+                && context.getDatasourceUpdatedAt().toEpochMilli() == savedAt.toEpochMilli();
+    }
+
     /**
      * Provides datasource context for execution
      *
@@ -600,5 +816,37 @@ public class DatasourceContextServiceCEImpl implements DatasourceContextServiceC
     @Override
     public DatasourceContextIdentifier initializeDatasourceContextIdentifier(DatasourceStorage datasourceStorage) {
         return new DatasourceContextIdentifier(datasourceStorage.getDatasourceId(), FieldName.UNUSED_ENVIRONMENT_ID);
+    }
+
+    /**
+     * A datasource context whose connection is still being created.
+     */
+    private static class PendingDatasourceContext {
+        private final DatasourceContext<Object> context;
+        private final long generationNumber;
+        private final long startedAtMillis = currentTimeMillis();
+        private Mono<DatasourceContext<Object>> contextMono;
+
+        private PendingDatasourceContext(DatasourceContext<Object> context, long generationNumber) {
+            this.context = context;
+            this.generationNumber = generationNumber;
+        }
+
+        private boolean isShareTimeOver() {
+            return currentTimeMillis() - startedAtMillis >= MAX_PENDING_CREATION_SHARE_TIME.toMillis();
+        }
+
+        private static long currentTimeMillis() {
+            return Schedulers.parallel().now(TimeUnit.MILLISECONDS);
+        }
+    }
+
+    /**
+     * Counts the changes of the settings of a datasource that this server knows about. A slow creation may no longer be
+     * in the pending map when the datasource is saved or deleted, but its generation still tells that it is outdated.
+     */
+    private static class SettingsGeneration {
+        private long number;
+        private Instant datasourceUpdatedAt = Instant.EPOCH;
     }
 }
