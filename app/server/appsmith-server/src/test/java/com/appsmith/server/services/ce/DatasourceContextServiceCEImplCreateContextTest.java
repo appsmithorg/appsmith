@@ -37,6 +37,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -80,6 +81,7 @@ class DatasourceContextServiceCEImplCreateContextTest {
     private PluginExecutor<Object> pluginExecutor;
 
     private final List<Sinks.One<Object>> pendingConnections = new ArrayList<>();
+    private final List<Throwable> unexpectedErrors = new ArrayList<>();
     private final Plugin plugin = new Plugin();
 
     private VirtualTimeScheduler scheduler;
@@ -117,6 +119,7 @@ class DatasourceContextServiceCEImplCreateContextTest {
     @AfterEach
     void tearDown() {
         VirtualTimeScheduler.reset();
+        assertThat(unexpectedErrors).isEmpty();
     }
 
     @Test
@@ -178,7 +181,8 @@ class DatasourceContextServiceCEImplCreateContextTest {
         // Given
         Object connection = new Object();
         AtomicReference<DatasourceContext<?>> retried = new AtomicReference<>();
-        requestContext(storageUpdatedAt(null), new AtomicReference<>());
+        AtomicReference<Throwable> firstError = new AtomicReference<>();
+        requestContext(storageUpdatedAt(null), new AtomicReference<>(), firstError);
         pendingConnections.get(0).tryEmitError(new IllegalStateException("login failed"));
         scheduler.advanceTime();
 
@@ -187,6 +191,7 @@ class DatasourceContextServiceCEImplCreateContextTest {
         completeConnection(1, connection);
 
         // Then
+        assertThat(firstError.get()).isInstanceOf(IllegalStateException.class).hasMessage("login failed");
         assertThat(retried.get().getConnection()).isSameAs(connection);
         assertThat(service.datasourceContextMap.get(key)).isSameAs(retried.get());
     }
@@ -363,9 +368,11 @@ class DatasourceContextServiceCEImplCreateContextTest {
         // Given
         Object slowConnection = new Object();
         Object secondConnection = new Object();
-        requestContext(storageUpdatedAt(null), new AtomicReference<>());
+        AtomicReference<Throwable> slowError = new AtomicReference<>();
+        AtomicReference<Throwable> secondError = new AtomicReference<>();
+        requestContext(storageUpdatedAt(null), new AtomicReference<>(), slowError);
         scheduler.advanceTimeBy(Duration.ofSeconds(61));
-        requestContext(storageUpdatedAt(null), new AtomicReference<>());
+        requestContext(storageUpdatedAt(null), new AtomicReference<>(), secondError);
 
         // When
         invalidateContext();
@@ -376,6 +383,8 @@ class DatasourceContextServiceCEImplCreateContextTest {
         verify(pluginExecutor).datasourceDestroy(slowConnection);
         verify(pluginExecutor).datasourceDestroy(secondConnection);
         assertThat(service.datasourceContextMap).doesNotContainKey(key);
+        assertStaleConnectionError(slowError.get());
+        assertStaleConnectionError(secondError.get());
     }
 
     @Test
@@ -448,15 +457,18 @@ class DatasourceContextServiceCEImplCreateContextTest {
     @Test
     void should_keepConnection_when_updatedAtDiffersOnlyBelowMilliseconds() {
         // Given
+        Object connection = new Object();
+        AtomicReference<DatasourceContext<?>> result = new AtomicReference<>();
         Instant savedAt = Instant.parse("2026-01-01T00:00:00.123Z");
         requestContext(storageUpdatedAt(savedAt), new AtomicReference<>());
-        completeConnection(0, new Object());
+        completeConnection(0, connection);
 
         // When
-        requestContext(storageUpdatedAt(savedAt.plusNanos(456_000)), new AtomicReference<>());
+        requestContext(storageUpdatedAt(savedAt.plusNanos(456_000)), result);
 
         // Then
         assertThat(pendingConnections).hasSize(1);
+        assertThat(result.get().getConnection()).isSameAs(connection);
     }
 
     @Test
@@ -556,7 +568,8 @@ class DatasourceContextServiceCEImplCreateContextTest {
             boolean isSecondCreationSuccessful) {
         // Given
         Object slowConnection = new Object();
-        startSlowCreationAndEndSecondOne(isSecondCreationSuccessful);
+        AtomicReference<Throwable> slowError = new AtomicReference<>();
+        startSlowCreationAndEndSecondOne(isSecondCreationSuccessful, slowError);
 
         // When
         invalidateContext();
@@ -565,6 +578,7 @@ class DatasourceContextServiceCEImplCreateContextTest {
         // Then
         verify(pluginExecutor).datasourceDestroy(slowConnection);
         assertThat(service.datasourceContextMap).doesNotContainKey(key);
+        assertStaleConnectionError(slowError.get());
     }
 
     @ParameterizedTest
@@ -575,7 +589,8 @@ class DatasourceContextServiceCEImplCreateContextTest {
         Object slowConnection = new Object();
         Object newConnection = new Object();
         AtomicReference<DatasourceContext<?>> afterSave = new AtomicReference<>();
-        startSlowCreationAndEndSecondOne(isSecondCreationSuccessful);
+        AtomicReference<Throwable> slowError = new AtomicReference<>();
+        startSlowCreationAndEndSecondOne(isSecondCreationSuccessful, slowError);
 
         // When
         requestContext(storageUpdatedAt(Instant.now().plusSeconds(1)), afterSave);
@@ -583,6 +598,7 @@ class DatasourceContextServiceCEImplCreateContextTest {
         completeConnection(2, newConnection);
 
         // Then
+        assertThat(slowError.get()).isNull();
         assertThat(afterSave.get().getConnection()).isSameAs(newConnection);
         verify(pluginExecutor).datasourceDestroy(slowConnection);
         verify(pluginExecutor, never()).datasourceDestroy(newConnection);
@@ -659,6 +675,7 @@ class DatasourceContextServiceCEImplCreateContextTest {
         // Given
         Object registeredConnection = new Object();
         Object pendingConnection = new Object();
+        AtomicReference<Throwable> pendingError = new AtomicReference<>();
         Instant currentSettings = Instant.parse("2026-01-01T00:00:00.123Z");
         Instant savedAt = currentSettings.plusMillis(millisAfterCurrentSettings);
         requestContext(storageUpdatedAt(currentSettings), new AtomicReference<>());
@@ -666,7 +683,7 @@ class DatasourceContextServiceCEImplCreateContextTest {
 
         // When
         invalidateContextAfterSave(savedAt);
-        requestContext(storageUpdatedAt(currentSettings), new AtomicReference<>());
+        requestContext(storageUpdatedAt(currentSettings), new AtomicReference<>(), pendingError);
         invalidateContextAfterSave(savedAt);
         completeConnection(1, pendingConnection);
 
@@ -674,6 +691,7 @@ class DatasourceContextServiceCEImplCreateContextTest {
         verify(pluginExecutor).datasourceDestroy(registeredConnection);
         verify(pluginExecutor).datasourceDestroy(pendingConnection);
         assertThat(service.datasourceContextMap).doesNotContainKey(key);
+        assertStaleConnectionError(pendingError.get());
     }
 
     @Test
@@ -694,16 +712,24 @@ class DatasourceContextServiceCEImplCreateContextTest {
         verifyCompletes(service.invalidateDatasourceContextAfterSave(storageUpdatedAt(savedAt)));
     }
 
-    private void startSlowCreationAndEndSecondOne(boolean isSecondCreationSuccessful) {
+    private void startSlowCreationAndEndSecondOne(
+            boolean isSecondCreationSuccessful, AtomicReference<Throwable> slowError) {
         lenient().when(datasourceService.consumeTokenIfAvailable(any())).thenReturn(Mono.just(true));
         Instant savedAt = Instant.now().minusSeconds(60);
-        requestContext(storageUpdatedAt(savedAt), new AtomicReference<>());
+        AtomicReference<DatasourceContext<?>> second = new AtomicReference<>();
+        AtomicReference<Throwable> secondError = new AtomicReference<>();
+        requestContext(storageUpdatedAt(savedAt), new AtomicReference<>(), slowError);
         scheduler.advanceTimeBy(Duration.ofSeconds(61));
-        requestContext(storageUpdatedAt(savedAt), new AtomicReference<>());
+        requestContext(storageUpdatedAt(savedAt), second, secondError);
         if (isSecondCreationSuccessful) {
-            completeConnection(1, new Object());
+            Object secondConnection = new Object();
+            completeConnection(1, secondConnection);
+            assertThat(second.get().getConnection()).isSameAs(secondConnection);
         } else {
             failConnection(1);
+            assertThat(secondError.get())
+                    .isInstanceOf(AppsmithPluginException.class)
+                    .hasMessageContaining("login failed");
         }
     }
 
@@ -716,9 +742,11 @@ class DatasourceContextServiceCEImplCreateContextTest {
     }
 
     private void assertStaleConnectionError(Throwable error) {
-        assertThat(error)
-                .isInstanceOfSatisfying(AppsmithPluginException.class, exception -> assertThat(exception.getError())
-                        .isEqualTo(AppsmithPluginError.STALE_CONNECTION_ERROR));
+        assertThat(error).isInstanceOfSatisfying(AppsmithPluginException.class, exception -> {
+            assertThat(exception.getError()).isEqualTo(AppsmithPluginError.STALE_CONNECTION_ERROR);
+            assertThat(exception.getDownstreamErrorMessage())
+                    .isEqualTo("The datasource changed while its connection was being created. Please try again.");
+        });
     }
 
     private void invalidateContext() {
@@ -742,17 +770,25 @@ class DatasourceContextServiceCEImplCreateContextTest {
         return datasourceStorage;
     }
 
+    /** Fails the test if the request fails. Pass a {@code failure} reference to check an expected error. */
     private Disposable requestContext(
             DatasourceStorage datasourceStorage, AtomicReference<DatasourceContext<?>> result) {
-        return requestContext(datasourceStorage, result, new AtomicReference<>());
+        return subscribeToContext(datasourceStorage, result::set, unexpectedErrors::add);
     }
 
     private Disposable requestContext(
             DatasourceStorage datasourceStorage,
             AtomicReference<DatasourceContext<?>> result,
             AtomicReference<Throwable> failure) {
+        return subscribeToContext(datasourceStorage, result::set, failure::set);
+    }
+
+    private Disposable subscribeToContext(
+            DatasourceStorage datasourceStorage,
+            Consumer<DatasourceContext<?>> onResult,
+            Consumer<Throwable> onFailure) {
         Disposable caller =
-                service.getDatasourceContext(datasourceStorage, plugin).subscribe(result::set, failure::set);
+                service.getDatasourceContext(datasourceStorage, plugin).subscribe(onResult, onFailure);
         scheduler.advanceTime();
         return caller;
     }
