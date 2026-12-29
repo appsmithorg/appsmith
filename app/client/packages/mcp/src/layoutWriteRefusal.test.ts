@@ -1,7 +1,10 @@
 import supertest from "supertest";
 import { createMcpHttpServer, type AppsmithApi } from "./app.js";
 import { fingerprintDsl } from "./builder/semantic.js";
-import { extensionLayoutWriteRefusal as defaultRefusal } from "./ce/extensions/tools.js";
+import {
+  extensionLayoutWriteRefusal as defaultRefusal,
+  type LayoutWriteRefusalInput,
+} from "./ce/extensions/tools.js";
 import { McpGovernanceCoordinator } from "./governance/coordinator.js";
 import type {
   McpChangeRecord,
@@ -11,18 +14,26 @@ import type {
 
 // The seam that lets an edition refuse a layout write to a page that its own tools handle. app.ts reads it through
 // ee/extensions/tools.ts, so that module is replaced here. Each test sets what the seam answers.
-const mockRefusal = jest.fn<string | undefined, [Record<string, unknown>]>();
+const mockRefusal = jest.fn<
+  Promise<string | undefined>,
+  [LayoutWriteRefusalInput]
+>();
 
 jest.mock("./ee/extensions/tools", () => ({
   ...jest.requireActual("./ee/extensions/tools"),
-  extensionLayoutWriteRefusal: (dsl: Record<string, unknown>) =>
-    mockRefusal(dsl),
+  extensionLayoutWriteRefusal: async (input: LayoutWriteRefusalInput) =>
+    mockRefusal(input),
 }));
 
 const API_BASE_URL = "https://appsmith.example";
 const MESSAGE =
   "This page is handled by other tools. Use those tools to change it.";
 const REFUSAL = { error: MESSAGE, code: "layout_write_refused" };
+// The answer when the seam fails, or answers something that is not a message.
+const GENERAL_REFUSAL = {
+  error: "This tool cannot change the layout of this page.",
+  code: "layout_write_refused",
+};
 
 class MemoryGovernanceStore implements McpGovernanceStore {
   readonly changes: McpChangeRecord[] = [];
@@ -155,14 +166,38 @@ function setup() {
     governance: new McpGovernanceCoordinator(store),
   });
 
-  return { server, store, updateLayout, dsl: () => current };
+  return { api, server, store, updateLayout, dsl: () => current };
 }
+
+// The servers that tests started, closed after each test.
+const listening = new Set<ReturnType<typeof createMcpHttpServer>>();
+
+afterEach(async () => {
+  const servers = [...listening];
+
+  listening.clear();
+  await Promise.all(
+    servers.map(
+      async (server) =>
+        new Promise<void>((resolve) => server.close(() => resolve())),
+    ),
+  );
+});
 
 async function callTool(
   server: ReturnType<typeof createMcpHttpServer>,
   name: string,
   args: Record<string, unknown>,
 ) {
+  // Listen on the loopback address before supertest does. supertest listens on every address and then calls
+  // 127.0.0.1, so another local program that holds the same port number on 127.0.0.1 would get the request.
+  if (!server.listening) {
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    listening.add(server);
+  }
+
   const request = () =>
     supertest(server)
       .post("/mcp")
@@ -206,6 +241,7 @@ async function callTool(
 const PAGE = { applicationId: "app1", pageId: "p1", layoutId: "l1" };
 const REVISION = fingerprintDsl(pageDsl() as never);
 const REMOVAL_SPEC = { ...PAGE, revision: REVISION, names: ["Greeting"] };
+const SEAM_PAGE = { applicationId: PAGE.applicationId, pageId: PAGE.pageId };
 
 // One valid call for each tool that writes a layout in a single step.
 const WRITE_TOOLS: [string, Record<string, unknown>][] = [
@@ -248,34 +284,68 @@ describe("layout write refusal seam", () => {
     mockRefusal.mockReset();
   });
 
-  it("refuses nothing by default", () => {
-    expect(defaultRefusal(pageDsl())).toBeUndefined();
+  it("refuses nothing by default, and reads nothing", async () => {
+    const { api } = setup();
+
+    await expect(
+      defaultRefusal({ api, ...SEAM_PAGE, dsl: pageDsl() }),
+    ).resolves.toBeUndefined();
+
+    for (const method of Object.values(api)) {
+      expect(method).not.toHaveBeenCalled();
+    }
   });
+
+  // The seam gets the caller's API client and the page the tool read.
+  function expectSeamCalledFor(api: AppsmithApi) {
+    expect(mockRefusal).toHaveBeenCalledWith({
+      api: expect.anything(),
+      ...SEAM_PAGE,
+      dsl: pageDsl(),
+    });
+    expect(mockRefusal.mock.calls[0][0].api).toBe(api);
+  }
+
+  // A check that fails must refuse the write, and its error text must not reach the answer.
+  const rejectSeam = () =>
+    mockRefusal.mockRejectedValue(new Error("secret upstream detail"));
 
   describe.each(WRITE_TOOLS)("%s", (tool, args) => {
     it("writes the layout when the seam refuses nothing", async () => {
-      const { server, updateLayout } = setup();
+      const { api, server, updateLayout } = setup();
 
       const body = await callTool(server, tool, args);
 
       expect(body.error).toBeUndefined();
       expect(body.changeId).toBeDefined();
       expect(updateLayout).toHaveBeenCalledTimes(1);
-      expect(mockRefusal).toHaveBeenCalledWith(pageDsl());
+      expectSeamCalledFor(api);
     });
 
     it("answers the seam's message and writes nothing when the seam refuses", async () => {
-      const { dsl, server, store, updateLayout } = setup();
+      const { api, dsl, server, store, updateLayout } = setup();
 
-      mockRefusal.mockReturnValue(MESSAGE);
+      mockRefusal.mockResolvedValue(MESSAGE);
 
       const body = await callTool(server, tool, args);
 
       expect(body).toEqual(REFUSAL);
-      expect(mockRefusal).toHaveBeenCalledWith(pageDsl());
+      expectSeamCalledFor(api);
       expect(updateLayout).not.toHaveBeenCalled();
       expect(store.changes).toHaveLength(0);
       expect(dsl()).toEqual(pageDsl());
+    });
+
+    it("refuses and writes nothing when the seam rejects", async () => {
+      const { server, store, updateLayout } = setup();
+
+      rejectSeam();
+
+      const body = await callTool(server, tool, args);
+
+      expect(body).toEqual(GENERAL_REFUSAL);
+      expect(updateLayout).not.toHaveBeenCalled();
+      expect(store.changes).toHaveLength(0);
     });
 
     it.each([[""], [null], [false], [0]])(
@@ -284,14 +354,11 @@ describe("layout write refusal seam", () => {
         const { server, updateLayout } = setup();
 
         // A faulty edition check can answer a value that its type forbids.
-        mockRefusal.mockReturnValue(answer as unknown as string);
+        mockRefusal.mockResolvedValue(answer as unknown as string);
 
         const body = await callTool(server, tool, args);
 
-        expect(body).toEqual({
-          error: "This tool cannot change the layout of this page.",
-          code: "layout_write_refused",
-        });
+        expect(body).toEqual(GENERAL_REFUSAL);
         expect(updateLayout).not.toHaveBeenCalled();
       },
     );
@@ -310,15 +377,30 @@ describe("layout write refusal seam", () => {
     });
 
     it("answers the seam's message and prepares no confirmation when the seam refuses", async () => {
-      const { server, store, updateLayout } = setup();
+      const { api, server, store, updateLayout } = setup();
 
-      mockRefusal.mockReturnValue(MESSAGE);
+      mockRefusal.mockResolvedValue(MESSAGE);
 
       const body = await callTool(server, "prepare_remove_widgets", {
         spec: REMOVAL_SPEC,
       });
 
       expect(body).toEqual(REFUSAL);
+      expectSeamCalledFor(api);
+      expect(store.confirmations.size).toBe(0);
+      expect(updateLayout).not.toHaveBeenCalled();
+    });
+
+    it("refuses and prepares no confirmation when the seam rejects", async () => {
+      const { server, store, updateLayout } = setup();
+
+      rejectSeam();
+
+      const body = await callTool(server, "prepare_remove_widgets", {
+        spec: REMOVAL_SPEC,
+      });
+
+      expect(body).toEqual(GENERAL_REFUSAL);
       expect(store.confirmations.size).toBe(0);
       expect(updateLayout).not.toHaveBeenCalled();
     });
@@ -341,13 +423,14 @@ describe("layout write refusal seam", () => {
     });
 
     it("checks again on confirm: a refusal after prepare writes nothing and keeps the token", async () => {
-      const { dsl, server, store, updateLayout } = setup();
+      const { api, dsl, server, store, updateLayout } = setup();
       const prepared = await callTool(server, "prepare_remove_widgets", {
         spec: REMOVAL_SPEC,
       });
 
       // The seam starts to refuse the page between prepare and confirm.
-      mockRefusal.mockReturnValue(MESSAGE);
+      mockRefusal.mockClear();
+      mockRefusal.mockResolvedValue(MESSAGE);
 
       const body = await callTool(server, "confirm_remove_widgets", {
         spec: REMOVAL_SPEC,
@@ -355,12 +438,33 @@ describe("layout write refusal seam", () => {
       });
 
       expect(body).toEqual(REFUSAL);
+      expectSeamCalledFor(api);
       expect(updateLayout).not.toHaveBeenCalled();
       expect(store.confirmations.has(prepared.confirmationId as string)).toBe(
         true,
       );
       expect(store.changes).toHaveLength(0);
       expect(dsl()).toEqual(pageDsl());
+    });
+
+    it("refuses, writes nothing and keeps the token when the seam rejects on confirm", async () => {
+      const { server, store, updateLayout } = setup();
+      const prepared = await callTool(server, "prepare_remove_widgets", {
+        spec: REMOVAL_SPEC,
+      });
+
+      rejectSeam();
+
+      const body = await callTool(server, "confirm_remove_widgets", {
+        spec: REMOVAL_SPEC,
+        confirmationId: prepared.confirmationId,
+      });
+
+      expect(body).toEqual(GENERAL_REFUSAL);
+      expect(updateLayout).not.toHaveBeenCalled();
+      expect(store.confirmations.has(prepared.confirmationId as string)).toBe(
+        true,
+      );
     });
   });
 
@@ -398,7 +502,7 @@ describe("layout write refusal seam", () => {
         await editThenPrepareRollback();
 
       mockRefusal.mockClear();
-      mockRefusal.mockReturnValue(MESSAGE);
+      mockRefusal.mockResolvedValue(MESSAGE);
 
       const body = await callTool(server, "confirm_rollback", args);
 

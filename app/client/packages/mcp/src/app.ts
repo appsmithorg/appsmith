@@ -3476,11 +3476,26 @@ function result(data: unknown) {
 // The refusal for a layout write to a page that the edition's own tools handle, or undefined when the core tools may
 // write it (see extensionLayoutWriteRefusal). Every core tool that makes a new layout write calls this on the page it
 // read, before it writes or prepares an approval. The rollback tools do not call it.
-// Only undefined allows the write. Any other answer refuses it, so a faulty edition check cannot let a write through.
-function layoutWriteRefusal(dsl: WidgetNode) {
-  const message: unknown = extensionLayoutWriteRefusal(
-    dsl as Record<string, unknown>,
-  );
+// Only undefined allows the write. Any other answer refuses it, and so does a check that throws or rejects, so a
+// faulty edition check cannot let a write through. The error text of a failed check is not put in the answer.
+async function layoutWriteRefusal(
+  api: AppsmithApi,
+  applicationId: string,
+  pageId: string,
+  dsl: WidgetNode,
+) {
+  let message: unknown;
+
+  try {
+    message = await extensionLayoutWriteRefusal({
+      api,
+      applicationId,
+      pageId,
+      dsl: dsl as Record<string, unknown>,
+    });
+  } catch {
+    message = "";
+  }
 
   if (message === undefined) return undefined;
 
@@ -5157,7 +5172,12 @@ export function buildMcpServer(
         return result({ error: "could not read the current page layout" });
       }
 
-      const refused = layoutWriteRefusal(currentDsl);
+      const refused = await layoutWriteRefusal(
+        api,
+        applicationId,
+        pageId,
+        currentDsl,
+      );
 
       if (refused) return refused;
 
@@ -5253,7 +5273,12 @@ export function buildMcpServer(
         return result({ error: "could not read the current page layout" });
       }
 
-      const refused = layoutWriteRefusal(currentDsl);
+      const refused = await layoutWriteRefusal(
+        api,
+        applicationId,
+        pageId,
+        currentDsl,
+      );
 
       if (refused) return refused;
 
@@ -5331,7 +5356,12 @@ export function buildMcpServer(
         return result({ error: "could not read the current page layout" });
       }
 
-      const refused = layoutWriteRefusal(currentDsl);
+      const refused = await layoutWriteRefusal(
+        api,
+        applicationId,
+        pageId,
+        currentDsl,
+      );
 
       if (refused) return refused;
 
@@ -7536,7 +7566,12 @@ export function buildMcpServer(
         }
 
         // Refused before a confirmation is prepared, so no token exists for a removal that cannot run.
-        const refused = layoutWriteRefusal(currentDsl);
+        const refused = await layoutWriteRefusal(
+          api,
+          applicationId,
+          pageId,
+          currentDsl,
+        );
 
         if (refused) return refused;
 
@@ -7627,7 +7662,12 @@ export function buildMcpServer(
 
         // Checked again here, because the page can change between prepare and confirm. Refused before the approval
         // prompt and before the token is spent.
-        const refusedBefore = layoutWriteRefusal(beforeDsl);
+        const refusedBefore = await layoutWriteRefusal(
+          api,
+          applicationId,
+          pageId,
+          beforeDsl,
+        );
 
         if (refusedBefore) return refusedBefore;
 

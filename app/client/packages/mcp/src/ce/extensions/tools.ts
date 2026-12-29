@@ -168,13 +168,29 @@ export const extensionPageLint: (
   dsl: Record<string, unknown>,
 ) => Issue[] | undefined = () => undefined;
 
+// What extensionLayoutWriteRefusal receives about the page a core tool is about to write.
+export interface LayoutWriteRefusalInput {
+  // The caller's API client. An edition may read through it, for example the application.
+  api: AppsmithApi;
+  applicationId: string;
+  pageId: string;
+  // The page DSL the core tool read.
+  dsl: Record<string, unknown>;
+}
+
 // Lets an edition refuse a layout write to a page that its own tools handle.
-//  - Returns undefined when the core tools may write the page layout. This is always the case in CE.
-//  - Returns a message when they may not. The core tool then writes nothing, prepares no approval, and answers
+//  - Resolves undefined when the core tools may write the page layout. This is always the case in CE.
+//  - Resolves a message when they may not. The core tool then writes nothing, prepares no approval, and answers
 //    { error: <message>, code: "layout_write_refused" }. The message is for the model, so say which tools to use.
-// The core tools call it on the page DSL they read, before any write: edit_page, patch_widgets, wire_event,
-// prepare_remove_widgets and confirm_remove_widgets. It must not throw, read or write anything.
+// The core tools call it on the page they read, before any write: edit_page, patch_widgets, wire_event,
+// prepare_remove_widgets and confirm_remove_widgets.
+// Rules for an edition:
+//  - It may read through `api`, because the page DSL alone does not always show whose tools handle the page.
+//  - It must write nothing.
+//  - If it cannot decide, for example because a read failed, it should resolve a message, which refuses the write.
+//    A check that throws or rejects also refuses the write, with a general message.
 // The rollback tools do not call it, because they restore a snapshot that an earlier write recorded.
+// The CE default reads nothing.
 export const extensionLayoutWriteRefusal: (
-  dsl: Record<string, unknown>,
-) => string | undefined = () => undefined;
+  input: LayoutWriteRefusalInput,
+) => Promise<string | undefined> = async () => undefined;
