@@ -42,9 +42,14 @@ export function parseUrlForQueryParams(url: string) {
 
   const templateStringSegments = dynamicStringSegments.map((segment) => {
     if (isDynamicValue(segment)) {
+      // Indexed placeholder in the Unicode private-use area: a literal "~"
+      // in the URL must survive parsing, and a key or value may hold more
+      // than one dynamic segment.
+      const placeholder = `\uE000${dynamicValuesDetected.length}\uE001`;
+
       dynamicValuesDetected.push(segment);
 
-      return "~";
+      return placeholder;
     }
 
     return segment;
@@ -60,35 +65,23 @@ export function parseUrlForQueryParams(url: string) {
       const keyValue =
         firstEqualPos > -1
           ? [p.substring(0, firstEqualPos), p.substring(firstEqualPos + 1)]
-          : [];
+          : [p, ""];
 
       return { key: keyValue[0] || "", value: keyValue[1] || "" };
     });
 
     params = paramsWithDynamicValues.map((queryParam) => {
-      // this time around we check for both key and values.
-      if (queryParam.value.includes("~") || queryParam.key.includes("~")) {
-        let newVal = queryParam.value;
-        let newKey = queryParam.key;
+      const restoreDynamicValues = (value: string) =>
+        value.replace(
+          /\uE000(\d+)\uE001/g,
+          (match, index: string) =>
+            dynamicValuesDetected[Number(index)] ?? match,
+        );
 
-        if (queryParam.key.includes("~")) {
-          newKey = queryParam?.key?.replace(/~/, dynamicValuesDetected[0]);
-          // remove the first index from detected dynamic values.
-          dynamicValuesDetected.shift();
-        }
-
-        if (queryParam.value.includes("~")) {
-          newVal = queryParam?.value?.replace(/~/, dynamicValuesDetected[0]);
-
-          // remove the first index from detected dynamic values.
-          dynamicValuesDetected.shift();
-        }
-
-        // dynamicValuesDetected.shift();
-        return { key: newKey, value: newVal };
-      }
-
-      return queryParam;
+      return {
+        key: restoreDynamicValues(queryParam.key),
+        value: restoreDynamicValues(queryParam.value),
+      };
     });
   }
 
