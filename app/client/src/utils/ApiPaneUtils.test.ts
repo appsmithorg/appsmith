@@ -89,6 +89,17 @@ describe("Api pane query parameters parsing", () => {
     ]);
   });
 
+  test("It keeps literal private-use characters beside a binding", () => {
+    expect(
+      parseUrlForQueryParams(
+        "https://api.example.com/search?a={{Input1.text}}&b=\uE0000\uE001",
+      ),
+    ).toEqual([
+      { key: "a", value: "{{Input1.text}}" },
+      { key: "b", value: "\uE0000\uE001" },
+    ]);
+  });
+
   test("It keeps a query param without a value", () => {
     expect(
       parseUrlForQueryParams("https://api.example.com/items?pretty&x=1"),
