@@ -57,12 +57,13 @@ jest.mock("../canvasArenas/AnvilDragPreview", () => ({
 }));
 
 jest.mock("./providers/AnvilWidgetElevationProvider", () => ({
-  AnvilWidgetElevationProvider: ({ children }: React.PropsWithChildren) =>
+  AnvilWidgetElevationProvider: ({
     children,
+  }: React.PropsWithChildren<object>) => children,
 }));
 
 jest.mock("../../../common/AnalyticsWrapper", () => ({
-  AnalyticsWrapper: ({ children }: React.PropsWithChildren) => children,
+  AnalyticsWrapper: ({ children }: React.PropsWithChildren<object>) => children,
 }));
 
 describe("AnvilEditorCanvas", () => {
