@@ -187,7 +187,7 @@ parts.push(`
   request_header @invalid-request-id X-Request-Id invalid_request_id
 
   # SVG assets come from /api/* with their own sandbox CSP, so there Caddy adds its policy.
-  # A plain set would replace the server's CSP. Other paths, such as /auth/* for Keycloak,
+  # A plain set would replace the server's CSP. Other paths, such as /login/*,
   # keep one CSP: the ">" prefix sets the value after the upstream response and replaces it.
   @api path /api/*
   @notApi not path /api/*
