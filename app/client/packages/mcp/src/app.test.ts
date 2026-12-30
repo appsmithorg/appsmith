@@ -12184,8 +12184,10 @@ describe("governance-wrapped layout mutations", () => {
       Promise<{ ok: boolean }>,
       [string, string, string, Record<string, unknown>]
     >(async (_app, _page, _layout, dsl) => {
-      current = dsl;
+      // The real API client sends the root list as a list, so the page is stored with a list.
+      current = { ...dsl, dynamicBindingPathList: [] };
 
+      // The answer has no page in it, so the tool works out the revision from the page as sent.
       return { ok: true };
     });
     const api: AppsmithApi = {
@@ -12210,6 +12212,9 @@ describe("governance-wrapped layout mutations", () => {
     });
 
     expect(edited.body.changeId).toBeDefined();
+    // The edit is saved with the new button. The revision returned is the revision of the page as stored.
+    expect(updateLayout.mock.calls[0][3].children).toHaveLength(1);
+    expect(edited.body.revision).toBe(fingerprintDsl(current as never));
 
     const prepared = await callTool(server, "prepare_rollback", {
       changeId: edited.body.changeId,
@@ -12223,6 +12228,74 @@ describe("governance-wrapped layout mutations", () => {
     expect(updateLayout.mock.calls[1][3]).toEqual(repaired);
     // The revision returned is the revision of the page as saved, so the next edit can use it.
     expect(rolled.body.revision).toBe(fingerprintDsl(repaired as never));
+  });
+
+  it("APP-17010: edit_page on a stored root with an empty-object dynamicBindingPathList saves a list", async () => {
+    const stored: Record<string, unknown> = {
+      ...ROOT_DSL,
+      dynamicBindingPathList: {},
+    };
+    let current = stored;
+    const puts: Record<string, unknown>[] = [];
+    // A server that keeps the page and answers a save with the page as stored.
+    const fetchFn = jest.fn<
+      Promise<Response>,
+      [RequestInfo | URL, RequestInit?]
+    >(async (url, init) => {
+      const path = String(url).slice(API_BASE_URL.length);
+      let data: unknown = [];
+
+      if (path.startsWith("/api/v1/users/me")) {
+        data = {
+          username: "user@appsmith.com",
+          isAnonymous: false,
+          organizationId: "org-1",
+        };
+      } else if (path.startsWith("/api/v1/layouts/l1/pages/p1")) {
+        if (init?.method === "PUT") {
+          const sent = JSON.parse(String(init.body)).dsl;
+
+          puts.push(sent);
+
+          // Like the real server, refuse a save whose root list is not a list.
+          if (!Array.isArray(sent.dynamicBindingPathList)) {
+            return new Response("{}", { status: 500 });
+          }
+
+          current = sent;
+        }
+
+        data = { id: "l1", dsl: current };
+      } else if (path === "/api/v1/pages/p1") {
+        data = { id: "p1", applicationId: "app1" };
+      } else if (path.startsWith("/api/v1/pages?applicationId=app1")) {
+        data = { application: { id: "app1" }, pages: [] };
+      }
+
+      return new Response(JSON.stringify({ data }), { status: 200 });
+    });
+    const server = createMcpHttpServer(API_BASE_URL, (token, headers) =>
+      createAppsmithApi(
+        token,
+        API_BASE_URL,
+        fetchFn as unknown as typeof fetch,
+        headers,
+      ),
+    );
+
+    const edited = await callTool(server, "edit_page", {
+      applicationId: "app1",
+      pageId: "p1",
+      layoutId: "l1",
+      revision: fingerprintDsl(stored as never),
+      edit: { add: [{ type: "button", text: "Go" }] },
+    });
+
+    expect(puts).toHaveLength(1);
+    expect(puts[0].dynamicBindingPathList).toEqual([]);
+    expect(puts[0].children).toHaveLength(1);
+    // The revision returned is the revision of the page as stored, so the next edit can use it.
+    expect(edited.body.revision).toBe(fingerprintDsl(current as never));
   });
 
   it("list_all_changes: an admin sees cross-actor records; a non-admin is refused (M2-T2)", async () => {

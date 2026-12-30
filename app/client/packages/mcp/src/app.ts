@@ -4620,7 +4620,8 @@ export function buildMcpServer(
           typeof storedDsl === "object" &&
           !Array.isArray(storedDsl)
           ? (storedDsl as WidgetNode)
-          : params.newDsl,
+          : // The save sends the repaired form, so the fallback is the revision of that form.
+            repairEmptyBindingPathLists(params.newDsl),
       );
 
       return { layout, diagnostics, revisionAfter };
