@@ -196,7 +196,8 @@ export interface LayoutWriteRefusalInput {
 // prepare_remove_widgets and confirm_remove_widgets.
 // Rules for an edition:
 //  - It may read through `api`, because the page DSL alone does not always show whose tools handle the page.
-//    To read the application, it should call `readApplication`, which adds no upstream read to the git branch gate.
+//    To read the application, it should call `readApplication`, which shares the cached read of the git
+//    branch gate.
 //  - It must write nothing.
 //  - If it cannot decide, for example because a read failed, it should resolve a message, which refuses the write.
 //    A check that throws or rejects also refuses the write, with a general message.
