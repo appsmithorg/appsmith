@@ -202,8 +202,10 @@ authenticated surface is still reachable only with a valid, user-scoped `mcp_…
 themselves.
 
 When MCP Server is on, its **data layer** (datasource discovery + structured SQL/REST query creation + action reads)
-and **restricted JS objects** are on too. An operator turns either one off by setting its environment variable to
-`false`.
+and **restricted JS objects** are on too. So turning on MCP Server gives every user who creates a token the
+datasource, query and JS-object tools, under that user's own permissions. An operator turns either layer off by
+setting its environment variable to `false`. Only the value `false` turns a layer off: `0`, `off`, `no` and an empty
+value leave it on.
 
 **How to enable.** Turn on MCP Server in Admin Settings → MCP Server. The `APPSMITH_MCP_ENABLED` gate is enforced
 server-side: the auth filter is evaluated per request, so while it is off `mcp_…` tokens are rejected (401) and

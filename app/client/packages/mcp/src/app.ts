@@ -13081,9 +13081,11 @@ export interface McpHttpServerOptions {
   maxSessionsPerUser?: number;
   now?: () => number;
   sessionTtlMs?: number;
-  // Gate for the M4 data layer (APPSMITH_MCP_DATA_ENABLED). Off by default: data tools are not registered.
+  // Gate for the M4 data layer (APPSMITH_MCP_DATA_ENABLED). Off when omitted here: data tools are not registered.
+  // `server.ts` passes true unless the env var is "false".
   dataEnabled?: boolean;
-  // Gate for restricted JS objects (APPSMITH_MCP_JS_ENABLED). Off by default.
+  // Gate for restricted JS objects (APPSMITH_MCP_JS_ENABLED). Off when omitted here. `server.ts` passes true unless
+  // the env var is "false".
   jsEnabled?: boolean;
   // Governance coordinator (present only when Mongo+Redis are configured). When absent, governed/destructive tools
   // are not registered and normal mutations run unlocked (still revision-checked).
