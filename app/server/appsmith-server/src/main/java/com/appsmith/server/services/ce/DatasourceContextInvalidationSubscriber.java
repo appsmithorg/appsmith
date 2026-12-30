@@ -99,7 +99,7 @@ public class DatasourceContextInvalidationSubscriber {
             return Mono.empty();
         }
         return datasourceContextService
-                .deleteDatasourceContext(message.toDatasourceStorage())
+                .invalidateDatasourceContextAfterSave(message.toDatasourceStorage())
                 .doOnNext(ignored -> log.info(
                         "Dropped cached datasource context for datasource {}, environment {} after an invalidation broadcast",
                         message.datasourceId(),

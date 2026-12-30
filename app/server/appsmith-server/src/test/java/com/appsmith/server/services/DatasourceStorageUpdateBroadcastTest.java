@@ -28,6 +28,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -96,6 +97,7 @@ class DatasourceStorageUpdateBroadcastTest {
     void should_broadcastContextInvalidation_when_userUpdatesDatasourceStorage() {
         // Given
         Datasource datasource = createDatasource("old-password");
+        Instant createdAt = findStorage(datasource).getUpdatedAt();
         DatasourceStorageDTO update =
                 new DatasourceStorageDTO(datasource.getId(), defaultEnvironmentId, configuration("new-password"));
 
@@ -114,6 +116,12 @@ class DatasourceStorageUpdateBroadcastTest {
         assertThat(captor.getValue().getDatasourceId()).isEqualTo(datasource.getId());
         assertThat(captor.getValue().getPluginId()).isEqualTo(datasource.getPluginId());
         assertThat(captor.getValue().getEnvironmentId()).isEqualTo(savedEnvironmentId.get());
+
+        // Other servers compare this time with the one they read from the database.
+        Instant storedAt = findStorage(datasource).getUpdatedAt();
+        assertThat(captor.getValue().getUpdatedAt().toEpochMilli())
+                .isEqualTo(storedAt.toEpochMilli())
+                .isGreaterThan(createdAt.toEpochMilli());
     }
 
     @Test
@@ -161,6 +169,12 @@ class DatasourceStorageUpdateBroadcastTest {
                 defaultEnvironmentId, new DatasourceStorageDTO(null, defaultEnvironmentId, configuration(password)));
         datasource.setDatasourceStorages(storages);
         return datasourceService.create(datasource).block();
+    }
+
+    private DatasourceStorage findStorage(Datasource datasource) {
+        return datasourceStorageService
+                .findStrictlyByDatasourceId(datasource.getId())
+                .blockFirst();
     }
 
     private DatasourceStorage storageFor(Datasource datasource, String password) {

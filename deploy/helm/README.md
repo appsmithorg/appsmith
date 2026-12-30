@@ -144,7 +144,7 @@ for prerequisites, step-by-step setup, and platform-specific instructions (EKS, 
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| postgresql.enabled | bool | `true` | Deploy the bundled Bitnami PostgreSQL subchart (used by Keycloak) |
+| postgresql.enabled | bool | `true` | Deploy the bundled Bitnami PostgreSQL subchart (used by the real-time server, and by Keycloak in v2.8.x and older) |
 | postgresql.auth.username | string | `"root"` | PostgreSQL application username |
 | postgresql.auth.password | string | `"password"` | PostgreSQL application user password |
 | postgresql.auth.postgresPassword | string | `"password"` | PostgreSQL admin (postgres) password |

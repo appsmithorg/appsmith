@@ -14,6 +14,11 @@ public class DatasourceContext<T> {
 
     Instant creationTime;
 
+    /**
+     * The updatedAt of the datasource settings this context was created from. Null when the settings had none.
+     */
+    Instant datasourceUpdatedAt;
+
     public DatasourceContext() {
         creationTime = Instant.now();
     }

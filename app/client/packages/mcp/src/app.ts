@@ -36,6 +36,7 @@ import type {
 import { createExtensionApi, type ExtensionApi } from "./ee/extensions/api.js";
 import { EXTENSION_TOOL_CATALOG } from "./ee/extensions/catalog.js";
 import {
+  extensionLayoutWriteRefusal,
   extensionPageLint,
   type ExtensionToolRegistrar,
   registerExtensionTools,
@@ -3472,6 +3473,88 @@ function result(data: unknown) {
   };
 }
 
+// The refusal for a layout write to a page that the edition's own tools handle, or undefined when the core tools may
+// write it (see extensionLayoutWriteRefusal). Every core tool that makes a new layout write calls this on the page it
+// read, before it writes or prepares an approval. The rollback tools do not call it.
+// Only undefined allows the write. Any other answer refuses it, and so does a check that throws or rejects, so a
+// faulty edition check cannot let a write through. The error text of a failed check is not put in the answer.
+// The check may call readApplication, which reads through `gateApplication` (the git branch gate's cached read).
+// If that read fails, this returns the gate's own git_state_unknown answer, whatever the check then answers or
+// throws.
+async function layoutWriteRefusal(
+  api: AppsmithApi,
+  applicationId: string,
+  pageId: string,
+  dsl: WidgetNode,
+  gateApplication: (
+    applicationId: string,
+  ) => Promise<{ application: unknown } | { error: ToolResult }>,
+) {
+  let message: unknown;
+  // Set when readApplication could not read the application.
+  const unreadable: { result?: ToolResult } = {};
+  // Every read that the check started, whether the check waited for it or not.
+  const reads: Promise<unknown>[] = [];
+
+  try {
+    message = await extensionLayoutWriteRefusal({
+      api,
+      applicationId,
+      pageId,
+      dsl: dsl as Record<string, unknown>,
+      // Not an async function, on purpose. An async function would give the check a second promise with no
+      // rejection handler, and a check that does not wait for it would raise an unhandled rejection.
+      // eslint-disable-next-line @typescript-eslint/promise-function-async
+      readApplication: () => {
+        const read = (async () => {
+          const answer = await gateApplication(applicationId);
+
+          if ("error" in answer) {
+            unreadable.result = answer.error;
+
+            throw new Error("could not read the application");
+          }
+
+          return answer.application;
+        })();
+
+        // A check may start a read and not wait for it. This handler keeps a failed read from becoming an
+        // unhandled rejection. The check still sees the rejection on the promise it was given.
+        read.catch(() => undefined);
+        reads.push(read);
+
+        return read;
+      },
+    });
+  } catch {
+    message = "";
+  }
+
+  // A check may answer before a read it started has finished, and a read may start another read when it finishes.
+  // Wait until every read has finished and no new read started during the wait. A failed read then still refuses
+  // the write.
+  let awaited = 0;
+
+  while (awaited < reads.length) {
+    const started = reads.slice(awaited);
+
+    awaited = reads.length;
+    await Promise.allSettled(started);
+  }
+
+  if (unreadable.result !== undefined) return unreadable.result;
+
+  if (message === undefined) return undefined;
+
+  return result({
+    error:
+      typeof message === "string" && message.length > 0
+        ? message
+        : "This tool cannot change the layout of this page.",
+    code: "layout_write_refused",
+  });
+}
+
 // The fail-CLOSED branch-gate verdict when the app's git state could not be read (a thrown request OR a 2xx that
 // carried no application object). Shared so both failure modes return the identical git_state_unknown refusal.
 function unreadableGitState(): { error: ToolResult } {
@@ -3720,9 +3803,13 @@ export function buildMcpServer(
   // Fail-closed, cached git-state read for the branch gate (M7-T1). Unlike the advisory fetchGitState (fail-open:
   // a read error degrades to "not connected"), a read error here REJECTS the mutation — the gate exists to prove
   // the agent read the app's git state, so it must not be satisfiable by an unreadable one. Errors are never cached.
+  // The answer also carries the application object of the same read, cached with the git state. gateApplication
+  // returns it, so the gate and a layout write check share one upstream read.
   async function gateGitState(
     applicationId: string,
-  ): Promise<{ state: GitState } | { error: ToolResult }> {
+  ): Promise<
+    { state: GitState; application: unknown } | { error: ToolResult }
+  > {
     const cached = gitGateCache.get(applicationId);
 
     if (cached !== undefined) {
@@ -3731,7 +3818,10 @@ export function buildMcpServer(
 
       if (current !== undefined) noteEvaluation(current);
 
-      return { state: cached };
+      return {
+        state: cached,
+        application: gitGateCache.applicationOf(applicationId),
+      };
     }
 
     try {
@@ -3752,10 +3842,43 @@ export function buildMcpServer(
       // application the client did not fetch itself.
       const current = isCurrentEvaluation(application);
 
-      gitGateCache.set(applicationId, state, current);
+      gitGateCache.set(applicationId, state, current, application);
       noteEvaluation(current);
 
-      return { state };
+      return { state, application };
+    } catch {
+      return unreadableGitState();
+    }
+  }
+
+  // The application that gateGitState read, for layoutWriteRefusal. It uses the same cache and the same fail-closed
+  // read as gateGitState, so either call order makes one upstream read while the cached answer holds:
+  //  - an unreadable application gives the same git_state_unknown error, and nothing is cached;
+  //  - a git state that the cache does not keep is read again on the next call.
+  // It never resolves a null or undefined application. A cached answer can hold none, because read_git_status may
+  // fill the cache from a read that carried no application object. This then makes the same fail-closed read, and
+  // adds the application to the cached answer without changing its git state or when it expires.
+  async function gateApplication(
+    applicationId: string,
+  ): Promise<{ application: unknown } | { error: ToolResult }> {
+    const read = await gateGitState(applicationId);
+
+    if ("error" in read) return read;
+
+    if (read.application !== null && read.application !== undefined) {
+      return { application: read.application };
+    }
+
+    try {
+      const application = await api.getApplication(applicationId);
+
+      if (application === null || application === undefined) {
+        return unreadableGitState();
+      }
+
+      gitGateCache.setApplication(applicationId, application);
+
+      return { application };
     } catch {
       return unreadableGitState();
     }
@@ -4784,9 +4907,10 @@ export function buildMcpServer(
     async ({ applicationId, compareRemote }) => {
       let meta: GitMetadataProjection;
       let currentEvaluation: boolean;
+      let application: unknown;
 
       try {
-        const application = await api.getApplication(applicationId);
+        application = await api.getApplication(applicationId);
 
         meta = gitMetadataOf(application);
         currentEvaluation = isCurrentEvaluation(application);
@@ -4799,7 +4923,8 @@ export function buildMcpServer(
 
       // A successful metadata read is exactly what the branch gate needs — seed its cache so the follow-up
       // mutation does not repeat the read (the cache applies its own binding rules; errors above are never cached).
-      gitGateCache.set(applicationId, meta, currentEvaluation);
+      // The application object is kept with it, so gateApplication does not repeat the read either.
+      gitGateCache.set(applicationId, meta, currentEvaluation, application);
 
       if (!meta.connected) {
         return result({
@@ -5136,6 +5261,16 @@ export function buildMcpServer(
         return result({ error: "could not read the current page layout" });
       }
 
+      const refused = await layoutWriteRefusal(
+        api,
+        applicationId,
+        pageId,
+        currentDsl,
+        gateApplication,
+      );
+
+      if (refused) return refused;
+
       const currentRevision = fingerprintDsl(currentDsl);
 
       let dsl: WidgetNode;
@@ -5228,6 +5363,16 @@ export function buildMcpServer(
         return result({ error: "could not read the current page layout" });
       }
 
+      const refused = await layoutWriteRefusal(
+        api,
+        applicationId,
+        pageId,
+        currentDsl,
+        gateApplication,
+      );
+
+      if (refused) return refused;
+
       const currentRevision = fingerprintDsl(currentDsl);
 
       let patched: ReturnType<typeof applyWidgetPatch>;
@@ -5301,6 +5446,16 @@ export function buildMcpServer(
       if (!currentDsl) {
         return result({ error: "could not read the current page layout" });
       }
+
+      const refused = await layoutWriteRefusal(
+        api,
+        applicationId,
+        pageId,
+        currentDsl,
+        gateApplication,
+      );
+
+      if (refused) return refused;
 
       // Dangling-reference guard: every referenced query/page/widget — the primary action AND any onSuccess/onError
       // follow-ups — must exist before we write the trigger. Each backing list is fetched at most once.
@@ -7502,6 +7657,17 @@ export function buildMcpServer(
           return result({ error: "could not read the current page layout" });
         }
 
+        // Refused before a confirmation is prepared, so no token exists for a removal that cannot run.
+        const refused = await layoutWriteRefusal(
+          api,
+          applicationId,
+          pageId,
+          currentDsl,
+          gateApplication,
+        );
+
+        if (refused) return refused;
+
         const currentRevision = fingerprintDsl(currentDsl);
 
         if (revision !== currentRevision) {
@@ -7586,6 +7752,18 @@ export function buildMcpServer(
         if (!beforeDsl) {
           return result({ error: "could not read the current page layout" });
         }
+
+        // Checked again here, because the page can change between prepare and confirm. Refused before the approval
+        // prompt and before the token is spent.
+        const refusedBefore = await layoutWriteRefusal(
+          api,
+          applicationId,
+          pageId,
+          beforeDsl,
+          gateApplication,
+        );
+
+        if (refusedBefore) return refusedBefore;
 
         const beforeRevision = fingerprintDsl(beforeDsl);
         // Bound to the page's own layoutId, as prepare_remove_widgets binds it, so the token matches whether the
@@ -7673,6 +7851,18 @@ export function buildMcpServer(
             revision: approvedRevision,
           });
         }
+
+        // Checked once more after the prompt. The check's answer can change while the user answers the prompt, and
+        // the revision does not show that. Refused before the token is spent.
+        const refusedAfter = await layoutWriteRefusal(
+          api,
+          applicationId,
+          pageId,
+          currentDsl,
+          gateApplication,
+        );
+
+        if (refusedAfter) return refusedAfter;
 
         let removal: ReturnType<typeof removeWidgets>;
 

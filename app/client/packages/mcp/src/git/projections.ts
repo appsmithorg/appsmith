@@ -186,7 +186,12 @@ export const GIT_GATE_NOT_CONNECTED_TTL_MS = 30_000;
 export class GitGateCache {
   private readonly entries = new Map<
     string,
-    { state: GitState; currentEvaluation: boolean; expiresAt?: number }
+    {
+      state: GitState;
+      currentEvaluation: boolean;
+      application?: unknown;
+      expiresAt?: number;
+    }
   >();
 
   constructor(private readonly now: () => number = Date.now) {}
@@ -213,19 +218,43 @@ export class GitGateCache {
       : this.entries.get(applicationId)?.currentEvaluation;
   }
 
+  // The application object that the cached git state was read from. Undefined when get() has no answer for it, or
+  // when set() was given no application.
+  applicationOf(applicationId: string): unknown {
+    return this.get(applicationId) === undefined
+      ? undefined
+      : this.entries.get(applicationId)?.application;
+  }
+
+  // Adds the application object to the cached answer. It changes neither the git state nor when the answer
+  // expires. Does nothing when get() has no answer for the application.
+  setApplication(applicationId: string, application: unknown): void {
+    if (this.get(applicationId) === undefined) return;
+
+    const entry = this.entries.get(applicationId);
+
+    if (entry) entry.application = application;
+  }
+
   // `currentEvaluation` is required, so no caller can cache a git state without the evaluation mode of the same
-  // application.
+  // application. `application` is the object of the same successful read. It is kept and dropped with the git state.
   set(
     applicationId: string,
     state: GitState,
     currentEvaluation: boolean,
+    application?: unknown,
   ): void {
     if (state.connected && state.branchName !== undefined) {
-      this.entries.set(applicationId, { state, currentEvaluation });
+      this.entries.set(applicationId, {
+        state,
+        currentEvaluation,
+        application,
+      });
     } else if (!state.connected) {
       this.entries.set(applicationId, {
         state,
         currentEvaluation,
+        application,
         expiresAt: this.now() + GIT_GATE_NOT_CONNECTED_TTL_MS,
       });
     }
