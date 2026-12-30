@@ -1,5 +1,12 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import supertest from "supertest";
-import { createMcpHttpServer, type AppsmithApi } from "./app.js";
+import {
+  buildMcpServer,
+  createMcpHttpServer,
+  type AppsmithApi,
+} from "./app.js";
 import { fingerprintDsl } from "./builder/semantic.js";
 import {
   extensionLayoutWriteRefusal as defaultRefusal,
@@ -179,10 +186,62 @@ function setup() {
 
 // The servers that tests started, closed after each test.
 const listening = new Set<ReturnType<typeof createMcpHttpServer>>();
+// The clients that tests connected, closed after each test.
+const connected = new Set<Client>();
+
+// One session with a client that shows approval prompts. The client accepts every prompt. `onPrompt` runs while
+// the prompt is open, so a test can change something before the tool continues.
+async function connectPromptingClient(
+  api: AppsmithApi,
+  store: MemoryGovernanceStore,
+  onPrompt: () => void,
+) {
+  const mcpServer = buildMcpServer(api, {
+    dataEnabled: false,
+    jsEnabled: false,
+    governance: new McpGovernanceCoordinator(store),
+    actorId: "user@appsmith.com",
+    organizationId: "org-default",
+  });
+  const client = new Client(
+    { name: "test-client", version: "1.0.0" },
+    { capabilities: { elicitation: {} } },
+  );
+  let prompts = 0;
+
+  client.setRequestHandler(ElicitRequestSchema, async () => {
+    prompts += 1;
+    onPrompt();
+
+    return { action: "accept", content: { confirm: true } };
+  });
+
+  const [clientTransport, serverTransport] =
+    InMemoryTransport.createLinkedPair();
+
+  await Promise.all([
+    mcpServer.connect(serverTransport),
+    client.connect(clientTransport),
+  ]);
+  connected.add(client);
+
+  return {
+    prompts: () => prompts,
+    call: async (name: string, args: Record<string, unknown>) => {
+      const answer = await client.callTool({ name, arguments: args });
+      const text = (answer.content as { type: string; text: string }[])[0].text;
+
+      return JSON.parse(text) as Record<string, unknown>;
+    },
+  };
+}
 
 afterEach(async () => {
   const servers = [...listening];
+  const clients = [...connected];
 
+  connected.clear();
+  await Promise.all(clients.map(async (client) => client.close()));
   listening.clear();
   await Promise.all(
     servers.map(
@@ -737,15 +796,16 @@ describe("layout write refusal seam", () => {
 
     type Server = ReturnType<typeof createMcpHttpServer>;
     // Calls one tool in a session. `useSeam` sets the seam for the call that is tested, after any call that only
-    // prepares it. The number is how many confirmations stay in the store when the tool is refused.
+    // prepares it. The first number is how many confirmations stay in the store when the tool is refused. The
+    // second is how many times the tool calls the seam.
     type ToolCall = (
       server: Server,
       sessionId: string,
       useSeam: () => void,
     ) => Promise<Record<string, unknown>>;
 
-    const EVERY_TOOL: [string, ToolCall, number][] = [
-      ...WRITE_TOOLS.map(([tool, args]): [string, ToolCall, number] => [
+    const EVERY_TOOL: [string, ToolCall, number, number][] = [
+      ...WRITE_TOOLS.map(([tool, args]): [string, ToolCall, number, number] => [
         tool,
         async (server, sessionId, useSeam) => {
           useSeam();
@@ -756,6 +816,7 @@ describe("layout write refusal seam", () => {
           });
         },
         0,
+        1,
       ]),
       [
         "prepare_remove_widgets",
@@ -767,6 +828,7 @@ describe("layout write refusal seam", () => {
           });
         },
         0,
+        1,
       ],
       [
         "confirm_remove_widgets",
@@ -787,10 +849,11 @@ describe("layout write refusal seam", () => {
           });
         },
         1,
+        2,
       ],
     ];
 
-    describe.each(EVERY_TOOL)("%s", (_tool, call, tokensLeft) => {
+    describe.each(EVERY_TOOL)("%s", (_tool, call, tokensLeft, seamCalls) => {
       it("gives the seam the application object", async () => {
         const { server } = setupWithApplication();
         let seen: unknown[] = [];
@@ -801,7 +864,7 @@ describe("layout write refusal seam", () => {
         });
 
         expect(body.error).toBeUndefined();
-        expect(seen).toEqual([APPLICATION]);
+        expect(seen).toEqual(Array(seamCalls).fill(APPLICATION));
         expect(seen[0]).toBe(APPLICATION);
       });
 
@@ -870,6 +933,59 @@ describe("layout write refusal seam", () => {
       }
     });
 
+    it("answers git_state_unknown when a second read, chained from the first and not waited for, fails", async () => {
+      const { getApplication, server, store, updateLayout } =
+        setupWithApplication();
+      // Two reads that the test settles by hand.
+      const settle: {
+        resolve: (application: unknown) => void;
+        reject: (error: Error) => void;
+      }[] = [];
+      const deferredRead = async () =>
+        new Promise<unknown>((resolve, reject) => {
+          settle.push({ resolve, reject });
+        });
+      const readsStarted = async (count: number) => {
+        while (settle.length < count) {
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+      };
+
+      getApplication
+        .mockImplementationOnce(deferredRead)
+        .mockImplementationOnce(deferredRead);
+      mockRefusal.mockImplementation(async (input) => {
+        // The seam starts the first read, chains a second read from it, waits for neither, and refuses nothing.
+        void input
+          .readApplication?.()
+          .then(async () => input.readApplication?.())
+          .catch(() => undefined);
+
+        return undefined;
+      });
+
+      const answer = callTool(server, "prepare_remove_widgets", {
+        spec: REMOVAL_SPEC,
+      });
+
+      // Connected to git with no branch name. The gate does not cache this state, so the second read goes upstream.
+      await readsStarted(1);
+      settle[0].resolve({
+        id: "app1",
+        gitApplicationMetadata: {
+          remoteUrl: "git@git.example:team/support.git",
+        },
+      });
+      await readsStarted(2);
+      settle[1].reject(new Error("secret upstream detail"));
+
+      expect(await answer).toEqual(GIT_STATE_UNKNOWN);
+      expect(getApplication).toHaveBeenCalledTimes(2);
+      expect(store.confirmations.size).toBe(0);
+      expect(store.changes).toHaveLength(0);
+      expect(updateLayout).not.toHaveBeenCalled();
+    });
+
     it("makes no application read when the seam does not call readApplication", async () => {
       const { getApplication, server, store } = setupWithApplication();
 
@@ -895,6 +1011,107 @@ describe("layout write refusal seam", () => {
       expect(body.confirmationId).toBeDefined();
       expect(seen).toEqual([APPLICATION]);
       expect(getApplication).toHaveBeenCalledTimes(1);
+    });
+
+    // confirm_remove_widgets calls the seam before the approval prompt and again after it. The seam's answer can
+    // change while the user answers the prompt, with no change to the page.
+    describe("confirm_remove_widgets after the approval prompt", () => {
+      async function prepareWithPrompt(onPrompt: () => void) {
+        const context = setupWithApplication();
+        const session = await connectPromptingClient(
+          context.api,
+          context.store,
+          onPrompt,
+        );
+        const prepared = await session.call("prepare_remove_widgets", {
+          spec: REMOVAL_SPEC,
+        });
+        const confirmationId = prepared.confirmationId as string;
+
+        // Count only the seam calls that the confirm makes.
+        mockRefusal.mockClear();
+
+        return {
+          ...context,
+          session,
+          confirmationId,
+          confirm: async () =>
+            session.call("confirm_remove_widgets", {
+              spec: REMOVAL_SPEC,
+              confirmationId,
+              branch: BRANCH,
+            }),
+        };
+      }
+
+      it("removes the widgets when the seam refuses nothing, and calls the seam before and after the prompt", async () => {
+        const { confirm, session, store, updateLayout } =
+          await prepareWithPrompt(() => undefined);
+
+        const body = await confirm();
+
+        expect(body.error).toBeUndefined();
+        expect(body.changeId).toBeDefined();
+        expect(session.prompts()).toBe(1);
+        expect(mockRefusal).toHaveBeenCalledTimes(2);
+        expect(updateLayout).toHaveBeenCalledTimes(1);
+        expect(store.changes).toHaveLength(1);
+      });
+
+      it("refuses, writes nothing and keeps the token when the seam starts to refuse during the prompt", async () => {
+        const { confirm, confirmationId, dsl, session, store, updateLayout } =
+          await prepareWithPrompt(() => {
+            mockRefusal.mockResolvedValue(MESSAGE);
+          });
+
+        const body = await confirm();
+
+        expect(body).toEqual(REFUSAL);
+        expect(session.prompts()).toBe(1);
+        expect(mockRefusal).toHaveBeenCalledTimes(2);
+        expect(updateLayout).not.toHaveBeenCalled();
+        expect(store.confirmations.has(confirmationId)).toBe(true);
+        expect(store.changes).toHaveLength(0);
+        // The page did not change, so the revision check alone would let the removal through.
+        expect(dsl()).toEqual(pageDsl());
+      });
+
+      it("answers git_state_unknown, writes nothing and keeps the token when the seam's read fails after the prompt", async () => {
+        const context = setupWithApplication();
+        const { dsl, getApplication, store, updateLayout } = context;
+        const session = await connectPromptingClient(context.api, store, () => {
+          // From here the seam reads the application, and that read fails.
+          getApplication.mockRejectedValueOnce(
+            new Error("secret upstream detail"),
+          );
+          readThenAllow();
+        });
+
+        // read_git_status caches a git state with no application object. The git branch gate then answers from
+        // the cache, so the only application read in the confirm is the seam's read after the prompt.
+        getApplication.mockResolvedValueOnce(null);
+        await session.call("read_git_status", {
+          applicationId: PAGE.applicationId,
+        });
+
+        const prepared = await session.call("prepare_remove_widgets", {
+          spec: REMOVAL_SPEC,
+        });
+        const confirmationId = prepared.confirmationId as string;
+
+        const body = await session.call("confirm_remove_widgets", {
+          spec: REMOVAL_SPEC,
+          confirmationId,
+        });
+
+        expect(body).toEqual(GIT_STATE_UNKNOWN);
+        expect(session.prompts()).toBe(1);
+        expect(getApplication).toHaveBeenCalledTimes(2);
+        expect(updateLayout).not.toHaveBeenCalled();
+        expect(store.confirmations.has(confirmationId)).toBe(true);
+        expect(store.changes).toHaveLength(0);
+        expect(dsl()).toEqual(pageDsl());
+      });
     });
 
     it("does not call the seam on confirm_rollback, and makes no further application read", async () => {

@@ -3530,9 +3530,17 @@ async function layoutWriteRefusal(
     message = "";
   }
 
-  // A check may answer before a read it started has finished. Wait for every read, so a failed one still refuses
+  // A check may answer before a read it started has finished, and a read may start another read when it finishes.
+  // Wait until every read has finished and no new read started during the wait. A failed read then still refuses
   // the write.
-  await Promise.allSettled(reads);
+  let awaited = 0;
+
+  while (awaited < reads.length) {
+    const started = reads.slice(awaited);
+
+    awaited = reads.length;
+    await Promise.allSettled(started);
+  }
 
   if (unreadable.result !== undefined) return unreadable.result;
 
@@ -7843,6 +7851,18 @@ export function buildMcpServer(
             revision: approvedRevision,
           });
         }
+
+        // Checked once more after the prompt. The check's answer can change while the user answers the prompt, and
+        // the revision does not show that. Refused before the token is spent.
+        const refusedAfter = await layoutWriteRefusal(
+          api,
+          applicationId,
+          pageId,
+          currentDsl,
+          gateApplication,
+        );
+
+        if (refusedAfter) return refusedAfter;
 
         let removal: ReturnType<typeof removeWidgets>;
 
