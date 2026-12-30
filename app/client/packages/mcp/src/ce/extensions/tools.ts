@@ -176,6 +176,16 @@ export interface LayoutWriteRefusalInput {
   pageId: string;
   // The page DSL the core tool read.
   dsl: Record<string, unknown>;
+  // Resolves the application the tool works on. Prefer it to api.getApplication.
+  //  - It shares the cached read of the git branch gate. The gate and this call together make one upstream read for
+  //    as long as the gate keeps its answer for the application in the session.
+  //  - It rejects when the application cannot be read. The tool then answers the gate's own error, with code
+  //    git_state_unknown, whatever the check resolves.
+  //  - The object can be as old as the session. A check must rely only on fields that do not change, and must not
+  //    change the object.
+  //  - A core tool always passes it. It is optional so that a caller outside the core tools can leave it out.
+  // The CE default does not call it.
+  readApplication?: () => Promise<unknown>;
 }
 
 // Lets an edition refuse a layout write to a page that its own tools handle.
@@ -186,6 +196,7 @@ export interface LayoutWriteRefusalInput {
 // prepare_remove_widgets and confirm_remove_widgets.
 // Rules for an edition:
 //  - It may read through `api`, because the page DSL alone does not always show whose tools handle the page.
+//    To read the application, it should call `readApplication`, which adds no upstream read to the git branch gate.
 //  - It must write nothing.
 //  - If it cannot decide, for example because a read failed, it should resolve a message, which refuses the write.
 //    A check that throws or rejects also refuses the write, with a general message.

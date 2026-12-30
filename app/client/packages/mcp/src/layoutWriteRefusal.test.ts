@@ -128,6 +128,7 @@ function pageDsl(): Record<string, unknown> {
 
 function setup() {
   const store = new MemoryGovernanceStore();
+  const getApplication = jest.fn(async (): Promise<unknown> => ({}));
   let current = pageDsl();
   const updateLayout = jest.fn(
     async (
@@ -147,7 +148,7 @@ function setup() {
       isAnonymous: false,
       organizationId: "org-default",
     })),
-    getApplication: jest.fn(async () => ({})),
+    getApplication,
     getApplicationContext: jest.fn(async (applicationId: string) => ({
       pages: [],
       page: { applicationId },
@@ -166,7 +167,14 @@ function setup() {
     governance: new McpGovernanceCoordinator(store),
   });
 
-  return { api, server, store, updateLayout, dsl: () => current };
+  return {
+    api,
+    getApplication,
+    server,
+    store,
+    updateLayout,
+    dsl: () => current,
+  };
 }
 
 // The servers that tests started, closed after each test.
@@ -184,11 +192,14 @@ afterEach(async () => {
   );
 });
 
-async function callTool(
-  server: ReturnType<typeof createMcpHttpServer>,
-  name: string,
-  args: Record<string, unknown>,
-) {
+const mcpRequest = (server: ReturnType<typeof createMcpHttpServer>) =>
+  supertest(server)
+    .post("/mcp")
+    .set("Accept", "application/json, text/event-stream")
+    .set("Authorization", "Bearer mcp_user-token");
+
+// Opens a session and returns its id, so a test can make several calls in one session.
+async function openSession(server: ReturnType<typeof createMcpHttpServer>) {
   // Listen on the loopback address before supertest does. supertest listens on every address and then calls
   // 127.0.0.1, so another local program that holds the same port number on 127.0.0.1 would get the request.
   if (!server.listening) {
@@ -198,12 +209,7 @@ async function callTool(
     listening.add(server);
   }
 
-  const request = () =>
-    supertest(server)
-      .post("/mcp")
-      .set("Accept", "application/json, text/event-stream")
-      .set("Authorization", "Bearer mcp_user-token");
-  const initialized = await request().send({
+  const initialized = await mcpRequest(server).send({
     jsonrpc: "2.0",
     id: 1,
     method: "initialize",
@@ -215,11 +221,20 @@ async function callTool(
   });
   const sessionId = initialized.headers["mcp-session-id"] as string;
 
-  await request()
+  await mcpRequest(server)
     .set("mcp-session-id", sessionId)
     .send({ jsonrpc: "2.0", method: "notifications/initialized" });
 
-  const call = await request()
+  return sessionId;
+}
+
+async function callInSession(
+  server: ReturnType<typeof createMcpHttpServer>,
+  sessionId: string,
+  name: string,
+  args: Record<string, unknown>,
+) {
+  const call = await mcpRequest(server)
     .set("mcp-session-id", sessionId)
     .send({
       jsonrpc: "2.0",
@@ -236,6 +251,15 @@ async function callTool(
       : JSON.parse((dataLine ?? "").slice("data:".length).trim());
 
   return JSON.parse(payload.result.content[0].text) as Record<string, unknown>;
+}
+
+// One call in a session of its own.
+async function callTool(
+  server: ReturnType<typeof createMcpHttpServer>,
+  name: string,
+  args: Record<string, unknown>,
+) {
+  return callInSession(server, await openSession(server), name, args);
 }
 
 const PAGE = { applicationId: "app1", pageId: "p1", layoutId: "l1" };
@@ -302,6 +326,7 @@ describe("layout write refusal seam", () => {
       api: expect.anything(),
       ...SEAM_PAGE,
       dsl: pageDsl(),
+      readApplication: expect.any(Function),
     });
     expect(mockRefusal.mock.calls[0][0].api).toBe(api);
   }
@@ -511,6 +536,498 @@ describe("layout write refusal seam", () => {
       // The edit wrote once and the rollback wrote once.
       expect(updateLayout).toHaveBeenCalledTimes(2);
       expect(dsl()).toEqual(pageDsl());
+    });
+  });
+
+  // The seam can read the application through readApplication. That read is the cached read of the git branch gate.
+  describe("readApplication", () => {
+    const BRANCH = "main";
+    // Connected to git, so the gate keeps its answer for the whole session.
+    const APPLICATION = {
+      id: "app1",
+      name: "Support",
+      gitApplicationMetadata: {
+        branchName: BRANCH,
+        remoteUrl: "git@git.example:team/support.git",
+      },
+    };
+    const GIT_STATE_UNKNOWN = {
+      error: "could not verify the application's git state; retry",
+      code: "git_state_unknown",
+    };
+
+    // A seam that reads the application and then refuses nothing. It records what each read resolved.
+    function readThenAllow() {
+      const seen: unknown[] = [];
+
+      mockRefusal.mockImplementation(async (input) => {
+        seen.push(await input.readApplication?.());
+
+        return undefined;
+      });
+
+      return seen;
+    }
+
+    // An edit of the page as it is now, so a second edit in the same test has a current revision.
+    const editArgs = (dsl: Record<string, unknown>) => ({
+      ...PAGE,
+      revision: fingerprintDsl(dsl as never),
+      branch: BRANCH,
+      edit: { add: [{ type: "button", text: "Go" }] },
+    });
+
+    function setupWithApplication() {
+      const context = setup();
+
+      context.getApplication.mockResolvedValue(APPLICATION);
+
+      return context;
+    }
+
+    it("resolves the application that the API returns", async () => {
+      const { getApplication, server, updateLayout } = setupWithApplication();
+      const seen = readThenAllow();
+
+      const body = await callTool(server, "edit_page", editArgs(pageDsl()));
+
+      expect(body.error).toBeUndefined();
+      expect(seen).toEqual([APPLICATION]);
+      expect(seen[0]).toBe(APPLICATION);
+      expect(getApplication).toHaveBeenCalledWith(PAGE.applicationId);
+      expect(updateLayout).toHaveBeenCalledTimes(1);
+    });
+
+    it("makes one application read for two writes and the git branch gate in one session", async () => {
+      const { dsl, getApplication, server, updateLayout } =
+        setupWithApplication();
+      const seen = readThenAllow();
+      const sessionId = await openSession(server);
+
+      // In edit_page the seam reads first. The git branch gate runs later, when the layout is written.
+      const first = await callInSession(
+        server,
+        sessionId,
+        "edit_page",
+        editArgs(dsl()),
+      );
+      const second = await callInSession(
+        server,
+        sessionId,
+        "edit_page",
+        editArgs(dsl()),
+      );
+
+      expect(first.changeId).toBeDefined();
+      expect(second.changeId).toBeDefined();
+      expect(updateLayout).toHaveBeenCalledTimes(2);
+      expect(seen).toEqual([APPLICATION, APPLICATION]);
+      expect(getApplication).toHaveBeenCalledTimes(1);
+    });
+
+    it("makes no second application read when the git branch gate read first", async () => {
+      const { dsl, getApplication, server } = setupWithApplication();
+      const sessionId = await openSession(server);
+
+      // The seam reads nothing in this call, so the only read is the gate's.
+      const first = await callInSession(
+        server,
+        sessionId,
+        "edit_page",
+        editArgs(dsl()),
+      );
+
+      expect(first.changeId).toBeDefined();
+      expect(getApplication).toHaveBeenCalledTimes(1);
+
+      const seen = readThenAllow();
+      const second = await callInSession(
+        server,
+        sessionId,
+        "edit_page",
+        editArgs(dsl()),
+      );
+
+      expect(second.changeId).toBeDefined();
+      expect(seen).toEqual([APPLICATION]);
+      expect(getApplication).toHaveBeenCalledTimes(1);
+    });
+
+    describe.each<[string, (read: jest.Mock) => void]>([
+      [
+        "rejects",
+        (read) =>
+          read.mockRejectedValueOnce(new Error("secret upstream detail")),
+      ],
+      ["resolves null", (read) => read.mockResolvedValueOnce(null)],
+    ])("when the application read %s", (_name, failOnce) => {
+      it("answers git_state_unknown, writes nothing, and reads again on the next call", async () => {
+        const { dsl, getApplication, server, store, updateLayout } =
+          setupWithApplication();
+        const seen = readThenAllow();
+        const sessionId = await openSession(server);
+
+        failOnce(getApplication);
+
+        const failed = await callInSession(
+          server,
+          sessionId,
+          "edit_page",
+          editArgs(dsl()),
+        );
+
+        expect(failed).toEqual(GIT_STATE_UNKNOWN);
+        expect(seen).toEqual([]);
+        expect(updateLayout).not.toHaveBeenCalled();
+        expect(store.changes).toHaveLength(0);
+        expect(dsl()).toEqual(pageDsl());
+
+        // The failed read was not cached, so the next call reads again and succeeds.
+        const retried = await callInSession(
+          server,
+          sessionId,
+          "edit_page",
+          editArgs(dsl()),
+        );
+
+        expect(retried.changeId).toBeDefined();
+        expect(seen).toEqual([APPLICATION]);
+        expect(getApplication).toHaveBeenCalledTimes(2);
+        expect(updateLayout).toHaveBeenCalledTimes(1);
+      });
+
+      it("answers git_state_unknown even when the seam then refuses nothing", async () => {
+        const { getApplication, server, store } = setupWithApplication();
+
+        failOnce(getApplication);
+        // A seam that hides the failed read and allows the write.
+        mockRefusal.mockImplementation(async (input) => {
+          await input.readApplication?.().catch(() => undefined);
+
+          return undefined;
+        });
+
+        // prepare_remove_widgets does not run the git branch gate, so this answer comes from the seam's read alone.
+        const body = await callTool(server, "prepare_remove_widgets", {
+          spec: REMOVAL_SPEC,
+        });
+
+        expect(body).toEqual(GIT_STATE_UNKNOWN);
+        expect(store.confirmations.size).toBe(0);
+      });
+
+      it("answers git_state_unknown even when the seam then answers a message", async () => {
+        const { getApplication, server, store } = setupWithApplication();
+
+        failOnce(getApplication);
+        mockRefusal.mockImplementation(async (input) => {
+          await input.readApplication?.().catch(() => undefined);
+
+          return MESSAGE;
+        });
+
+        const body = await callTool(server, "prepare_remove_widgets", {
+          spec: REMOVAL_SPEC,
+        });
+
+        expect(body).toEqual(GIT_STATE_UNKNOWN);
+        expect(store.confirmations.size).toBe(0);
+      });
+    });
+
+    type Server = ReturnType<typeof createMcpHttpServer>;
+    // Calls one tool in a session. `useSeam` sets the seam for the call that is tested, after any call that only
+    // prepares it. The number is how many confirmations stay in the store when the tool is refused.
+    type ToolCall = (
+      server: Server,
+      sessionId: string,
+      useSeam: () => void,
+    ) => Promise<Record<string, unknown>>;
+
+    const EVERY_TOOL: [string, ToolCall, number][] = [
+      ...WRITE_TOOLS.map(([tool, args]): [string, ToolCall, number] => [
+        tool,
+        async (server, sessionId, useSeam) => {
+          useSeam();
+
+          return callInSession(server, sessionId, tool, {
+            ...args,
+            branch: BRANCH,
+          });
+        },
+        0,
+      ]),
+      [
+        "prepare_remove_widgets",
+        async (server, sessionId, useSeam) => {
+          useSeam();
+
+          return callInSession(server, sessionId, "prepare_remove_widgets", {
+            spec: REMOVAL_SPEC,
+          });
+        },
+        0,
+      ],
+      [
+        "confirm_remove_widgets",
+        async (server, sessionId, useSeam) => {
+          const prepared = await callInSession(
+            server,
+            sessionId,
+            "prepare_remove_widgets",
+            { spec: REMOVAL_SPEC },
+          );
+
+          useSeam();
+
+          return callInSession(server, sessionId, "confirm_remove_widgets", {
+            spec: REMOVAL_SPEC,
+            confirmationId: prepared.confirmationId,
+            branch: BRANCH,
+          });
+        },
+        1,
+      ],
+    ];
+
+    describe.each(EVERY_TOOL)("%s", (_tool, call, tokensLeft) => {
+      it("gives the seam the application object", async () => {
+        const { server } = setupWithApplication();
+        let seen: unknown[] = [];
+        const sessionId = await openSession(server);
+
+        const body = await call(server, sessionId, () => {
+          seen = readThenAllow();
+        });
+
+        expect(body.error).toBeUndefined();
+        expect(seen).toEqual([APPLICATION]);
+        expect(seen[0]).toBe(APPLICATION);
+      });
+
+      it("answers git_state_unknown and writes nothing when the seam's read fails", async () => {
+        const { dsl, getApplication, server, store, updateLayout } =
+          setupWithApplication();
+        const sessionId = await openSession(server);
+
+        // read_git_status caches a git state with no application object. The git branch gate then answers from
+        // the cache, so the only application read in the tool is the seam's, and that read fails.
+        getApplication.mockResolvedValueOnce(null);
+        await callInSession(server, sessionId, "read_git_status", {
+          applicationId: PAGE.applicationId,
+        });
+
+        const body = await call(server, sessionId, () => {
+          getApplication.mockRejectedValueOnce(
+            new Error("secret upstream detail"),
+          );
+          readThenAllow();
+        });
+
+        expect(body).toEqual(GIT_STATE_UNKNOWN);
+        expect(getApplication).toHaveBeenCalledTimes(2);
+        expect(updateLayout).not.toHaveBeenCalled();
+        expect(store.changes).toHaveLength(0);
+        expect(store.confirmations.size).toBe(tokensLeft);
+        expect(dsl()).toEqual(pageDsl());
+      });
+    });
+
+    it("answers git_state_unknown when the seam starts a read, does not wait for it, and refuses nothing", async () => {
+      const { getApplication, server, store, updateLayout } =
+        setupWithApplication();
+      const unhandled = jest.fn();
+
+      process.on("unhandledRejection", unhandled);
+
+      try {
+        // The read fails late, after the seam has answered.
+        getApplication.mockImplementationOnce(
+          async () =>
+            new Promise((_resolve, reject) =>
+              setTimeout(() => reject(new Error("secret upstream detail")), 20),
+            ),
+        );
+        mockRefusal.mockImplementation(async (input) => {
+          void input.readApplication?.();
+
+          return undefined;
+        });
+
+        const body = await callTool(server, "prepare_remove_widgets", {
+          spec: REMOVAL_SPEC,
+        });
+
+        // An unhandled rejection is reported after the current turn of the event loop.
+        await new Promise((resolve) => setImmediate(resolve));
+
+        expect(body).toEqual(GIT_STATE_UNKNOWN);
+        expect(store.confirmations.size).toBe(0);
+        expect(updateLayout).not.toHaveBeenCalled();
+        expect(unhandled).not.toHaveBeenCalled();
+      } finally {
+        process.off("unhandledRejection", unhandled);
+      }
+    });
+
+    it("makes no application read when the seam does not call readApplication", async () => {
+      const { getApplication, server, store } = setupWithApplication();
+
+      // prepare_remove_widgets does not run the git branch gate, so any read here would come from the seam's check.
+      const body = await callTool(server, "prepare_remove_widgets", {
+        spec: REMOVAL_SPEC,
+      });
+
+      expect(body.confirmationId).toBeDefined();
+      expect(store.confirmations.size).toBe(1);
+      expect(mockRefusal).toHaveBeenCalledTimes(1);
+      expect(getApplication).not.toHaveBeenCalled();
+    });
+
+    it("makes one application read on a tool without the git branch gate when the seam reads", async () => {
+      const { getApplication, server } = setupWithApplication();
+      const seen = readThenAllow();
+
+      const body = await callTool(server, "prepare_remove_widgets", {
+        spec: REMOVAL_SPEC,
+      });
+
+      expect(body.confirmationId).toBeDefined();
+      expect(seen).toEqual([APPLICATION]);
+      expect(getApplication).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not call the seam on confirm_rollback, and makes no further application read", async () => {
+      const { dsl, getApplication, server, updateLayout } =
+        setupWithApplication();
+      const seen = readThenAllow();
+      const sessionId = await openSession(server);
+      const edited = await callInSession(
+        server,
+        sessionId,
+        "edit_page",
+        editArgs(dsl()),
+      );
+      const prepared = await callInSession(
+        server,
+        sessionId,
+        "prepare_rollback",
+        { changeId: edited.changeId },
+      );
+
+      mockRefusal.mockClear();
+
+      const body = await callInSession(server, sessionId, "confirm_rollback", {
+        changeId: edited.changeId,
+        confirmationId: prepared.confirmationId,
+        branch: BRANCH,
+      });
+
+      expect(body.rolledBack).toBe(true);
+      expect(mockRefusal).not.toHaveBeenCalled();
+      expect(seen).toEqual([APPLICATION]);
+      expect(getApplication).toHaveBeenCalledTimes(1);
+      expect(updateLayout).toHaveBeenCalledTimes(2);
+      expect(dsl()).toEqual(pageDsl());
+    });
+
+    // read_git_status also fills the cache of the git branch gate, from its own application read.
+    describe("after read_git_status filled the gate's cache", () => {
+      it("resolves the application that read_git_status read, with no second read", async () => {
+        const { dsl, getApplication, server, updateLayout } =
+          setupWithApplication();
+        const seen = readThenAllow();
+        const sessionId = await openSession(server);
+
+        await callInSession(server, sessionId, "read_git_status", {
+          applicationId: PAGE.applicationId,
+        });
+
+        expect(getApplication).toHaveBeenCalledTimes(1);
+
+        const body = await callInSession(
+          server,
+          sessionId,
+          "edit_page",
+          editArgs(dsl()),
+        );
+
+        expect(body.changeId).toBeDefined();
+        expect(seen).toEqual([APPLICATION]);
+        expect(seen[0]).toBe(APPLICATION);
+        // One read by read_git_status. The seam's read and the gate's read both come from the cache.
+        expect(getApplication).toHaveBeenCalledTimes(1);
+        expect(updateLayout).toHaveBeenCalledTimes(1);
+      });
+
+      it("reads the application again when the cached answer holds none", async () => {
+        const { dsl, getApplication, server, updateLayout } =
+          setupWithApplication();
+        const seen = readThenAllow();
+        const sessionId = await openSession(server);
+
+        // read_git_status caches an answer from a read that carried no application object.
+        getApplication.mockResolvedValueOnce(null);
+        await callInSession(server, sessionId, "read_git_status", {
+          applicationId: PAGE.applicationId,
+        });
+
+        const first = await callInSession(
+          server,
+          sessionId,
+          "edit_page",
+          editArgs(dsl()),
+        );
+        const second = await callInSession(
+          server,
+          sessionId,
+          "edit_page",
+          editArgs(dsl()),
+        );
+
+        expect(first.changeId).toBeDefined();
+        expect(second.changeId).toBeDefined();
+        expect(seen).toEqual([APPLICATION, APPLICATION]);
+        // One read by read_git_status and one by the seam. The second write reads nothing.
+        expect(getApplication).toHaveBeenCalledTimes(2);
+        expect(updateLayout).toHaveBeenCalledTimes(2);
+      });
+
+      it.each<[string, (read: jest.Mock) => void]>([
+        [
+          "rejects",
+          (read) =>
+            read.mockRejectedValueOnce(new Error("secret upstream detail")),
+        ],
+        ["resolves null", (read) => read.mockResolvedValueOnce(null)],
+      ])(
+        "answers git_state_unknown and writes nothing when the cached answer holds none and the read %s",
+        async (_name, failOnce) => {
+          const { dsl, getApplication, server, store, updateLayout } =
+            setupWithApplication();
+          const seen = readThenAllow();
+          const sessionId = await openSession(server);
+
+          getApplication.mockResolvedValueOnce(null);
+          await callInSession(server, sessionId, "read_git_status", {
+            applicationId: PAGE.applicationId,
+          });
+          failOnce(getApplication);
+
+          const body = await callInSession(
+            server,
+            sessionId,
+            "edit_page",
+            editArgs(dsl()),
+          );
+
+          expect(body).toEqual(GIT_STATE_UNKNOWN);
+          expect(seen).toEqual([]);
+          expect(getApplication).toHaveBeenCalledTimes(2);
+          expect(updateLayout).not.toHaveBeenCalled();
+          expect(store.changes).toHaveLength(0);
+        },
+      );
     });
   });
 });
