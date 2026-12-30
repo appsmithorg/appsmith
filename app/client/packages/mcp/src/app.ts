@@ -135,7 +135,10 @@ import {
   SERVER_INSTRUCTIONS,
   WIDGET_REFERENCE,
 } from "./builder/instructions.js";
-import type { WidgetNode } from "./builder/layout.js";
+import {
+  repairEmptyBindingPathLists,
+  type WidgetNode,
+} from "./builder/layout.js";
 import { lintArtifact, lintDsl } from "./builder/lint.js";
 import { collectPageErrors, type PageError } from "./builder/pageErrors.js";
 import { overlapDelta, suggestedFix } from "./builder/occupancy.js";
@@ -893,19 +896,23 @@ export function createAppsmithApi(
       layoutId,
       dsl,
       expectedRevision,
-    ) =>
-      request(
+    ) => {
+      // Every layout save goes through here, so a stored page with the object form can be saved again.
+      const savedDsl = repairEmptyBindingPathLists(dsl);
+
+      return request(
         `/api/v1/layouts/${encodeURIComponent(layoutId)}/pages/${encodeURIComponent(pageId)}?applicationId=${encodeURIComponent(applicationId)}`,
         {
           method: "PUT",
           body: JSON.stringify(
             expectedRevision !== undefined
-              ? { dsl, expectedRevision }
-              : { dsl },
+              ? { dsl: savedDsl, expectedRevision }
+              : { dsl: savedDsl },
           ),
         },
         { extractErrorCode: true },
-      ),
+      );
+    },
     listDatasources: async (workspaceId) =>
       request(
         `/api/v1/datasources?workspaceId=${encodeURIComponent(workspaceId)}`,
@@ -6241,7 +6248,8 @@ export function buildMcpServer(
             return result({ error: "could not read the current page layout" });
           }
 
-          const snapshot = rollback.dsl;
+          // Repair the snapshot here too, so the revision recorded below is the revision of the page as saved.
+          const snapshot = repairEmptyBindingPathLists(rollback.dsl);
           const { changeId: newChangeId } = await gov.execute({
             actorId,
             organizationId,

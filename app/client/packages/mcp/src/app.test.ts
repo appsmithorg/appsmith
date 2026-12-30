@@ -387,6 +387,104 @@ describe("Appsmith API client", () => {
     ).rejects.toThrow("Artifact must contain only plain JSON objects");
     expect(fetchFn).not.toHaveBeenCalled();
   });
+
+  describe("APP-17010: a layout save sends dynamicBindingPathList as a list", () => {
+    const root = {
+      widgetName: "MainContainer",
+      type: "CANVAS_WIDGET",
+      widgetId: "0",
+    };
+
+    // Saves the DSL through the real API client and returns the DSL of the request body.
+    async function savedDsl(dsl: Record<string, unknown>) {
+      const fetchFn = successfulFetch();
+      const api = createAppsmithApi(
+        "user-token",
+        API_BASE_URL,
+        fetchFn as unknown as typeof fetch,
+      );
+
+      await api.updateLayout("app1", "p1", "l1", dsl);
+
+      const [url, init] = fetchFn.mock.calls[0];
+
+      expect(String(url)).toBe(
+        `${API_BASE_URL}/api/v1/layouts/l1/pages/p1?applicationId=app1`,
+      );
+      expect(init?.method).toBe("PUT");
+
+      return JSON.parse(String(init?.body)).dsl as unknown;
+    }
+
+    it("sends [] when the stored root holds an empty object", async () => {
+      const stored = { ...root, dynamicBindingPathList: {}, children: [] };
+
+      expect(await savedDsl(stored)).toEqual({
+        ...root,
+        dynamicBindingPathList: [],
+        children: [],
+      });
+      // The caller's DSL is not changed.
+      expect(stored.dynamicBindingPathList).toEqual({});
+    });
+
+    it("sends [] for an empty object on a nested widget and keeps the other values", async () => {
+      const child = {
+        widgetName: "Text1",
+        type: "TEXT_WIDGET",
+        text: "{{Api1.data}}",
+        dynamicBindingPathList: [{ key: "text" }],
+        dynamicTriggerPathList: {},
+      };
+      const stored = {
+        ...root,
+        dynamicBindingPathList: [],
+        children: [
+          {
+            widgetName: "Container1",
+            type: "CONTAINER_WIDGET",
+            dynamicBindingPathList: {},
+            children: [child],
+          },
+        ],
+      };
+
+      expect(await savedDsl(stored)).toEqual({
+        ...root,
+        dynamicBindingPathList: [],
+        children: [
+          {
+            widgetName: "Container1",
+            type: "CONTAINER_WIDGET",
+            dynamicBindingPathList: [],
+            children: [child],
+          },
+        ],
+      });
+    });
+
+    it.each([
+      ["a correct list", [{ key: "text" }]],
+      ["an empty list", []],
+      ["an object with keys", { key: "text" }],
+      ["a string", "text"],
+      ["null", null],
+    ])("sends a DSL with %s unchanged", async (_label, list) => {
+      const stored = {
+        ...root,
+        dynamicBindingPathList: list,
+        children: [{ widgetName: "Text1", dynamicBindingPathList: list }],
+      };
+
+      expect(await savedDsl(stored)).toEqual(stored);
+    });
+
+    it("sends a DSL with no dynamicBindingPathList unchanged", async () => {
+      const stored = { ...root, children: [{ widgetName: "Text1" }] };
+
+      expect(await savedDsl(stored)).toEqual(stored);
+    });
+  });
 });
 
 function createApi(
@@ -12075,6 +12173,56 @@ describe("governance-wrapped layout mutations", () => {
 
     expect(rolled.body.rolledBack).toBe(true);
     expect(rolled.body.revision).toBe(before); // restored to the original snapshot
+  });
+
+  it("APP-17010: a rollback to a snapshot with an empty-object dynamicBindingPathList saves a list", async () => {
+    const store = new MemoryGovernanceStore();
+    const stored = { ...ROOT_DSL, dynamicBindingPathList: {} };
+    const repaired = { ...ROOT_DSL, dynamicBindingPathList: [] };
+    let current: Record<string, unknown> = stored;
+    const updateLayout = jest.fn<
+      Promise<{ ok: boolean }>,
+      [string, string, string, Record<string, unknown>]
+    >(async (_app, _page, _layout, dsl) => {
+      current = dsl;
+
+      return { ok: true };
+    });
+    const api: AppsmithApi = {
+      ...createApi()(),
+      getApplicationContext: jest.fn(async (applicationId: string) => ({
+        pages: [],
+        page: { applicationId },
+        layout: { dsl: current },
+      })),
+      updateLayout: updateLayout as never,
+    };
+    const server = createMcpHttpServer(API_BASE_URL, () => api, {
+      governance: new McpGovernanceCoordinator(store),
+    });
+
+    const edited = await callTool(server, "edit_page", {
+      applicationId: "app1",
+      pageId: "p1",
+      layoutId: "l1",
+      revision: fingerprintDsl(stored as never),
+      edit: { add: [{ type: "button", text: "Go" }] },
+    });
+
+    expect(edited.body.changeId).toBeDefined();
+
+    const prepared = await callTool(server, "prepare_rollback", {
+      changeId: edited.body.changeId,
+    });
+    const rolled = await callTool(server, "confirm_rollback", {
+      changeId: edited.body.changeId,
+      confirmationId: prepared.body.confirmationId,
+    });
+
+    expect(rolled.body.rolledBack).toBe(true);
+    expect(updateLayout.mock.calls[1][3]).toEqual(repaired);
+    // The revision returned is the revision of the page as saved, so the next edit can use it.
+    expect(rolled.body.revision).toBe(fingerprintDsl(repaired as never));
   });
 
   it("list_all_changes: an admin sees cross-actor records; a non-admin is refused (M2-T2)", async () => {
