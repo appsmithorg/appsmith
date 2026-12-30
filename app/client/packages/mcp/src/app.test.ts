@@ -531,6 +531,7 @@ function createApi(
     executeAction: jest.fn(),
     getCurrentTheme: jest.fn(),
     updateTheme: jest.fn(),
+    updateCanvasSize: jest.fn(),
     createPage: jest.fn(),
     updatePage: jest.fn(),
     deletePage: jest.fn(),
@@ -6427,6 +6428,621 @@ describe("governance-wrapped layout mutations", () => {
 
     expect(names).toContain("read_theme");
     expect(names).not.toContain("update_theme");
+  });
+
+  describe("canvas size tools", () => {
+    const BOGUS_LAYOUT = "BOGUS-LAYOUT-MARKER";
+    const UPSTREAM_MARKER = "UPSTREAM-ERROR-MARKER";
+    // A stored application with fields that a read must never return.
+    const storedApp = (type: unknown, positioning?: unknown) => ({
+      id: "app1",
+      name: "Orders-Name-Marker",
+      slug: "orders-slug-marker",
+      workspaceId: "workspace-marker",
+      evaluationVersion: 2,
+      appLayout: { type },
+      ...(positioning === undefined
+        ? {}
+        : { applicationDetail: { appPositioning: { type: positioning } } }),
+      userPermissions: ["manage:applications"],
+      policies: [
+        { permission: "read:applications", permissionGroups: ["pg-marker"] },
+      ],
+    });
+    const revisionOf = (size: string, applicationId = "app1") =>
+      createHash("sha256")
+        .update(JSON.stringify({ applicationId, size }), "utf8")
+        .digest("hex");
+
+    function governedServer(
+      api: AppsmithApi,
+      store: McpGovernanceStore = new MemoryGovernanceStore(),
+    ) {
+      return createMcpHttpServer(API_BASE_URL, () => api, {
+        governance: new McpGovernanceCoordinator(store),
+      });
+    }
+
+    async function callInSession(
+      server: ReturnType<typeof createMcpHttpServer>,
+      sessionId: string,
+      name: string,
+      args: Record<string, unknown>,
+    ) {
+      const call = await supertest(server)
+        .post("/mcp")
+        .set("Accept", "application/json, text/event-stream")
+        .set("Authorization", "Bearer mcp_user-token")
+        .set("mcp-session-id", sessionId)
+        .send({
+          jsonrpc: "2.0",
+          id: 15,
+          method: "tools/call",
+          params: { name, arguments: args },
+        });
+      const { content, isError } = parseJsonRpc(call).result as {
+        content: { text: string }[];
+        isError?: boolean;
+      };
+
+      return { text: content[0].text, isError: isError === true };
+    }
+
+    async function listToolNames(
+      server: ReturnType<typeof createMcpHttpServer>,
+    ): Promise<string[]> {
+      const sessionId = await initSession(server);
+      const listed = await supertest(server)
+        .post("/mcp")
+        .set("Accept", "application/json, text/event-stream")
+        .set("Authorization", "Bearer mcp_user-token")
+        .set("mcp-session-id", sessionId)
+        .send({ jsonrpc: "2.0", id: 16, method: "tools/list" });
+
+      return parseJsonRpc(listed).result.tools.map((tool) => tool.name);
+    }
+
+    it("read_canvas_size returns only an allowed size and a revision", async () => {
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplication: jest.fn(async () => ({
+          ...storedApp(BOGUS_LAYOUT, "FIXED"),
+          gitApplicationMetadata: {
+            branchName: "branch-marker",
+            remoteUrl: "git@example.test:acme/marker.git",
+          },
+        })),
+      };
+      const server = createMcpHttpServer(API_BASE_URL, () => api);
+      const { body, text } = await callTool(server, "read_canvas_size", {
+        applicationId: "app1",
+      });
+
+      expect(body).toEqual({ size: "FLUID", revision: revisionOf("FLUID") });
+      expect(body.revision).toMatch(/^[a-f0-9]{64}$/);
+      expect(text).not.toContain(BOGUS_LAYOUT);
+      expect(text).not.toContain("marker");
+      expect(text).not.toContain("Marker");
+      expect(text).not.toContain("gitApplicationMetadata");
+      expect(text).not.toContain("userPermissions");
+      expect(text).not.toContain("policies");
+    });
+
+    it("read_canvas_size returns the stored size, and counts a missing positioning as fixed", async () => {
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplication: jest.fn(async () => storedApp("TABLET_LARGE")),
+      };
+      const server = createMcpHttpServer(API_BASE_URL, () => api);
+      const { body } = await callTool(server, "read_canvas_size", {
+        applicationId: "app1",
+      });
+
+      expect(body).toEqual({
+        size: "TABLET_LARGE",
+        revision: revisionOf("TABLET_LARGE"),
+      });
+    });
+
+    it("read_canvas_size refuses an application that does not use the fixed layout", async () => {
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplication: jest.fn(async () => storedApp("DESKTOP", "AUTO")),
+      };
+      const server = createMcpHttpServer(API_BASE_URL, () => api);
+      const { body, text } = await callTool(server, "read_canvas_size", {
+        applicationId: "app1",
+      });
+
+      expect(body.code).toBe("not_fixed_layout");
+      expect(body.size).toBeUndefined();
+      expect(body.revision).toBeUndefined();
+      expect(text).not.toContain("DESKTOP");
+      expect(text).not.toContain("AUTO");
+    });
+
+    it("read_canvas_size answers with fixed text when the application cannot be read", async () => {
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplication: jest.fn(async () => {
+          throw new Error(UPSTREAM_MARKER);
+        }),
+      };
+      const server = createMcpHttpServer(API_BASE_URL, () => api);
+      const { body, text } = await callTool(server, "read_canvas_size", {
+        applicationId: "app1",
+      });
+
+      expect(body.code).toBe("canvas_size_unavailable");
+      expect(body.error).toBe(
+        "Could not read the application. Check the applicationId and that you can open this application, then retry.",
+      );
+      expect(text).not.toContain(UPSTREAM_MARKER);
+    });
+
+    it.each([
+      ["a string", UPSTREAM_MARKER],
+      ["a number", 7],
+      ["a list", [storedApp("DESKTOP", "FIXED")]],
+      ["null", null],
+    ])(
+      "read_canvas_size answers canvas_size_unavailable when the application is %s",
+      async (_label, answer) => {
+        const api: AppsmithApi = {
+          ...createApi()(),
+          getApplication: jest.fn(async () => answer),
+        };
+        const server = createMcpHttpServer(API_BASE_URL, () => api);
+        const { body, text } = await callTool(server, "read_canvas_size", {
+          applicationId: "app1",
+        });
+
+        expect(body.code).toBe("canvas_size_unavailable");
+        expect(body.size).toBeUndefined();
+        expect(body.revision).toBeUndefined();
+        expect(text).not.toContain(UPSTREAM_MARKER);
+      },
+    );
+
+    it("update_canvas_size sends nothing upstream when the application is not an object", async () => {
+      const updateCanvasSize = jest.fn();
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplication: jest.fn(async () => UPSTREAM_MARKER),
+        updateCanvasSize,
+      };
+      const { body } = await callTool(
+        governedServer(api),
+        "update_canvas_size",
+        {
+          applicationId: "app1",
+          revision: revisionOf("FLUID"),
+          size: "TABLET",
+        },
+      );
+
+      expect(body.code).toBe("canvas_size_unavailable");
+      expect(updateCanvasSize).not.toHaveBeenCalled();
+    });
+
+    it("update_canvas_size is not registered when governance is not configured", async () => {
+      const names = await listToolNames(
+        createMcpHttpServer(API_BASE_URL, () => createApi()()),
+      );
+
+      expect(names).toContain("read_canvas_size");
+      expect(names).not.toContain("update_canvas_size");
+
+      const governed = await listToolNames(governedServer(createApi()()));
+
+      expect(governed).toContain("update_canvas_size");
+    });
+
+    it("update_canvas_size makes a governed change and records the old and new size only", async () => {
+      const store = new MemoryGovernanceStore();
+      const updateCanvasSize = jest.fn<Promise<unknown>, [string, string]>(
+        async () => ({ type: "TABLET" }),
+      );
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplication: jest.fn(async () => storedApp("DESKTOP", "FIXED")),
+        updateCanvasSize,
+      };
+      const server = governedServer(api, store);
+      const read = await callTool(server, "read_canvas_size", {
+        applicationId: "app1",
+      });
+      const { body, text } = await callTool(server, "update_canvas_size", {
+        applicationId: "app1",
+        revision: read.body.revision,
+        size: "TABLET",
+      });
+
+      expect(updateCanvasSize.mock.calls).toEqual([["app1", "TABLET"]]);
+      expect(body.size).toBe("TABLET");
+      expect(body.previousSize).toBe("DESKTOP");
+      expect(body.revision).toBe(revisionOf("TABLET"));
+      expect(typeof body.changeId).toBe("string");
+      expect(body.deployNote).toContain("publish");
+      expect(body.deployNote).toContain("reload");
+      expect(body.gitWarning).toBeUndefined();
+      expect(text).not.toContain("marker");
+      expect(text).not.toContain("Marker");
+
+      expect(store.changes).toHaveLength(1);
+      expect(store.changes[0]).toMatchObject({
+        entityKey: "canvas-size:app1",
+        operation: "update_canvas_size",
+        revisionBefore: revisionOf("DESKTOP"),
+        revisionAfter: revisionOf("TABLET"),
+      });
+      expect(store.changes[0].summary).toEqual({
+        previousSize: "DESKTOP",
+        size: "TABLET",
+      });
+      expect(store.changes[0].rollback).toEqual({});
+    });
+
+    it("update_canvas_size refuses a stale revision and sends nothing upstream", async () => {
+      const store = new MemoryGovernanceStore();
+      const updateCanvasSize = jest.fn();
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplication: jest.fn(async () => storedApp("DESKTOP", "FIXED")),
+        updateCanvasSize,
+      };
+      const { body } = await callTool(
+        governedServer(api, store),
+        "update_canvas_size",
+        {
+          applicationId: "app1",
+          revision: revisionOf("MOBILE"),
+          size: "TABLET",
+        },
+      );
+
+      expect(body.code).toBe("revision_conflict");
+      expect(body.error).toBe(
+        "The canvas size revision is stale. Call read_canvas_size, then retry.",
+      );
+      expect(updateCanvasSize).not.toHaveBeenCalled();
+      expect(store.changes).toHaveLength(0);
+    });
+
+    it.each([
+      ["a different known size", "MOBILE", "MOBILE"],
+      ["an unknown value", BOGUS_LAYOUT, "TABLET"],
+    ])(
+      "update_canvas_size shows the right size when the server answers %s",
+      async (_label, answered, expected) => {
+        const store = new MemoryGovernanceStore();
+        const api: AppsmithApi = {
+          ...createApi()(),
+          getApplication: jest.fn(async () => storedApp("DESKTOP", "FIXED")),
+          updateCanvasSize: jest.fn(async () => ({ type: answered })),
+        };
+        const { body, text } = await callTool(
+          governedServer(api, store),
+          "update_canvas_size",
+          {
+            applicationId: "app1",
+            revision: revisionOf("DESKTOP"),
+            size: "TABLET",
+          },
+        );
+
+        expect(body.size).toBe(expected);
+        expect(body.previousSize).toBe("DESKTOP");
+        expect(body.revision).toBe(revisionOf(expected));
+        expect(text).not.toContain(BOGUS_LAYOUT);
+        expect(store.changes[0].revisionAfter).toBe(revisionOf(expected));
+        expect(store.changes[0].summary).toEqual({
+          previousSize: "DESKTOP",
+          size: expected,
+        });
+      },
+    );
+
+    it("update_canvas_size refuses an application that does not use the fixed layout and sends nothing upstream", async () => {
+      const store = new MemoryGovernanceStore();
+      const updateCanvasSize = jest.fn();
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplication: jest.fn(async () => storedApp("DESKTOP", "AUTO")),
+        updateCanvasSize,
+      };
+      const { body } = await callTool(
+        governedServer(api, store),
+        "update_canvas_size",
+        {
+          applicationId: "app1",
+          revision: revisionOf("DESKTOP"),
+          size: "TABLET",
+        },
+      );
+
+      expect(body.code).toBe("not_fixed_layout");
+      expect(updateCanvasSize).not.toHaveBeenCalled();
+      expect(store.changes).toHaveLength(0);
+    });
+
+    it.each([
+      ["a size outside the list", { size: "WIDE" }],
+      ["a lower-case size", { size: "desktop" }],
+      // An undefined value is left out of the JSON request.
+      ["no size", { size: undefined }],
+      ["an application id with a path in it", { applicationId: "app1/../x" }],
+    ])(
+      "update_canvas_size refuses %s before any upstream call",
+      async (_label, override) => {
+        const updateCanvasSize = jest.fn();
+        const getApplication = jest.fn(async () => storedApp("DESKTOP"));
+        const api: AppsmithApi = {
+          ...createApi()(),
+          getApplication,
+          updateCanvasSize,
+        };
+        const server = governedServer(api);
+        const refused = await callInSession(
+          server,
+          await initSession(server),
+          "update_canvas_size",
+          {
+            applicationId: "app1",
+            revision: revisionOf("DESKTOP"),
+            size: "TABLET",
+            ...override,
+          },
+        );
+
+        expect(refused.isError).toBe(true);
+        expect(refused.text).toContain("-32602");
+        expect(getApplication).not.toHaveBeenCalled();
+        expect(updateCanvasSize).not.toHaveBeenCalled();
+      },
+    );
+
+    it("update_canvas_size takes the current revision from a fresh read, not from the application the git gate cached", async () => {
+      const store = new MemoryGovernanceStore();
+      const updateCanvasSize = jest.fn(async () => ({ type: "MOBILE" }));
+      const gitApp = (type: string) => ({
+        ...storedApp(type, "FIXED"),
+        gitApplicationMetadata: {
+          branchName: "feature/x",
+          defaultApplicationId: "baseApp1",
+        },
+      });
+      let stored = gitApp("DESKTOP");
+      const getApplication = jest.fn(async () => stored);
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplication,
+        updateCanvasSize,
+      };
+      const server = governedServer(api, store);
+      const sessionId = await initSession(server);
+
+      // The gate reads the application and keeps it for the session.
+      await callInSession(server, sessionId, "read_git_status", {
+        applicationId: "app1",
+      });
+
+      const readsBefore = getApplication.mock.calls.length;
+
+      expect(readsBefore).toBeGreaterThan(0);
+
+      // The size then changes outside this session. The gate still holds the DESKTOP application.
+      stored = gitApp("TABLET");
+
+      const stale = await callInSession(
+        server,
+        sessionId,
+        "update_canvas_size",
+        {
+          applicationId: "app1",
+          branch: "feature/x",
+          revision: revisionOf("DESKTOP"),
+          size: "MOBILE",
+        },
+      );
+
+      expect(JSON.parse(stale.text).code).toBe("revision_conflict");
+      expect(updateCanvasSize).not.toHaveBeenCalled();
+      // One read only: the gate answered from its cache, and the tool made its own read.
+      expect(getApplication.mock.calls.length).toBe(readsBefore + 1);
+
+      const fresh = JSON.parse(
+        (
+          await callInSession(server, sessionId, "update_canvas_size", {
+            applicationId: "app1",
+            branch: "feature/x",
+            revision: revisionOf("TABLET"),
+            size: "MOBILE",
+          })
+        ).text,
+      );
+
+      expect(fresh.previousSize).toBe("TABLET");
+      expect(fresh.size).toBe("MOBILE");
+      expect(typeof fresh.gitWarning).toBe("string");
+      // The git warning says what to do, so the note leaves out the publish sentence.
+      expect(fresh.deployNote).not.toContain("publish");
+      expect(fresh.deployNote).toContain("reload");
+      expect(store.changes[0].revisionBefore).toBe(revisionOf("TABLET"));
+    });
+
+    it("update_canvas_size maps an upstream 403 to a fixed answer", async () => {
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplication: jest.fn(async () => storedApp("DESKTOP")),
+        updateCanvasSize: jest.fn(async () => {
+          throw new AppsmithApiError(403);
+        }),
+      };
+      const store = new MemoryGovernanceStore();
+      const { body } = await callTool(
+        governedServer(api, store),
+        "update_canvas_size",
+        {
+          applicationId: "app1",
+          revision: revisionOf("DESKTOP"),
+          size: "TABLET",
+        },
+      );
+
+      expect(body.code).toBe("canvas_size_update_unsupported");
+      expect(body.error).toBe(
+        "This Appsmith server does not support changing the canvas size through MCP. Tell the user to ask their Appsmith administrator to upgrade the server.",
+      );
+      expect(store.changes).toHaveLength(0);
+    });
+
+    it("update_canvas_size does not put the message of a failed write in its answer", async () => {
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplication: jest.fn(async () => storedApp("DESKTOP")),
+        updateCanvasSize: jest.fn(async () => {
+          throw new Error(UPSTREAM_MARKER);
+        }),
+      };
+      const { body, text } = await callTool(
+        governedServer(api),
+        "update_canvas_size",
+        {
+          applicationId: "app1",
+          revision: revisionOf("DESKTOP"),
+          size: "TABLET",
+        },
+      );
+
+      expect(body.code).toBe("canvas_size_update_failed");
+      expect(text).not.toContain(UPSTREAM_MARKER);
+    });
+
+    // The real API client, with a stubbed upstream. The upstream answers the write with `writeStatus` and every
+    // read of the application with `application`.
+    function upstream(
+      writeStatus: number,
+      application: Record<string, unknown> = storedApp("DESKTOP", "FIXED"),
+    ) {
+      const fetchFn = jest.fn<
+        Promise<Response>,
+        [RequestInfo | URL, RequestInit?]
+      >(async (url, init) => {
+        const path = String(url);
+
+        if ((init?.method ?? "GET") === "PUT") {
+          return new Response(
+            JSON.stringify(
+              writeStatus === 200
+                ? { responseMeta: { success: true }, data: { type: "TABLET" } }
+                : {
+                    responseMeta: {
+                      success: false,
+                      error: {
+                        code: "AE-MARKER-0000",
+                        message: UPSTREAM_MARKER,
+                      },
+                    },
+                    errorDisplay: UPSTREAM_MARKER,
+                  },
+            ),
+            { status: writeStatus },
+          );
+        }
+
+        return new Response(
+          JSON.stringify({
+            data: path.includes("/api/v1/users/me")
+              ? {
+                  username: "user@appsmith.com",
+                  isAnonymous: false,
+                  organizationId: "org-default",
+                }
+              : { application },
+          }),
+          { status: 200 },
+        );
+      });
+      const writes = () =>
+        fetchFn.mock.calls.filter(([, init]) => init?.method === "PUT");
+
+      return {
+        writes,
+        server: createMcpHttpServer(
+          API_BASE_URL,
+          (token) =>
+            createAppsmithApi(
+              token,
+              API_BASE_URL,
+              fetchFn as unknown as typeof fetch,
+            ),
+          {
+            governance: new McpGovernanceCoordinator(
+              new MemoryGovernanceStore(),
+            ),
+          },
+        ),
+      };
+    }
+
+    it("update_canvas_size sends exactly { type } to the app-layout route", async () => {
+      const { server, writes } = upstream(200);
+      const { body } = await callTool(server, "update_canvas_size", {
+        applicationId: "app1",
+        revision: revisionOf("DESKTOP"),
+        size: "TABLET",
+      });
+
+      expect(body.size).toBe("TABLET");
+      expect(writes()).toHaveLength(1);
+
+      const [url, init] = writes()[0];
+
+      expect(String(url)).toBe(
+        `${API_BASE_URL}/api/v1/applications/app1/app-layout`,
+      );
+      expect(init?.body).toBe('{"type":"TABLET"}');
+    });
+
+    it("update_canvas_size sends the write for an application with no evaluation version", async () => {
+      const { evaluationVersion, ...noVersion } = storedApp("DESKTOP", "FIXED");
+
+      expect(evaluationVersion).toBe(2);
+
+      const { server, writes } = upstream(200, noVersion);
+      const { body } = await callTool(server, "update_canvas_size", {
+        applicationId: "app1",
+        revision: revisionOf("DESKTOP"),
+        size: "TABLET",
+      });
+
+      expect(body.size).toBe("TABLET");
+      expect(body.code).toBeUndefined();
+      expect(writes()).toHaveLength(1);
+      expect(writes()[0][1]?.body).toBe('{"type":"TABLET"}');
+    });
+
+    it.each([
+      [400, "canvas_size_update_failed"],
+      [500, "canvas_size_update_failed"],
+      [403, "canvas_size_update_unsupported"],
+    ])(
+      "update_canvas_size keeps the body of an upstream %i out of its answer",
+      async (status, code) => {
+        const { server, writes } = upstream(status);
+        const { body, text } = await callTool(server, "update_canvas_size", {
+          applicationId: "app1",
+          revision: revisionOf("DESKTOP"),
+          size: "TABLET",
+        });
+
+        expect(writes()).toHaveLength(1);
+        expect(body.code).toBe(code);
+        expect(text).not.toContain(UPSTREAM_MARKER);
+        expect(text).not.toContain("AE-MARKER-0000");
+      },
+    );
   });
 
   const APP_ID = "a".repeat(24);

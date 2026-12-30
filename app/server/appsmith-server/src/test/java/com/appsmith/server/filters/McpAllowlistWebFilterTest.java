@@ -3,6 +3,8 @@ package com.appsmith.server.filters;
 import com.appsmith.server.authentication.tokens.McpTokenAuthentication;
 import com.appsmith.server.filters.ce.McpAllowlistExtensionsCE;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
@@ -88,6 +90,50 @@ class McpAllowlistWebFilterTest {
 
         // When / Then: the chain runs once and no status is set
         assertPassesThrough(exchange, principal);
+    }
+
+    @Test
+    void should_passThrough_when_mcpPrincipalPutsApplicationAppLayout() {
+        // Given: update_canvas_size sets the layout type through this route.
+        MockServerWebExchange exchange =
+                MockServerWebExchange.from(MockServerHttpRequest.put("/api/v1/applications/abc123/app-layout"));
+        Authentication principal = mcpPrincipal();
+
+        // When / Then: the chain runs once and no status is set
+        assertPassesThrough(exchange, principal);
+    }
+
+    @Test
+    void should_forbid_when_mcpPrincipalPutsWholeApplication() {
+        // Given: the general application update has no rule.
+        MockServerWebExchange exchange =
+                MockServerWebExchange.from(MockServerHttpRequest.put("/api/v1/applications/abc123"));
+        Authentication principal = mcpPrincipal();
+
+        // When / Then: the filter answers 403 and the chain does not run
+        assertForbidden(exchange, principal);
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @CsvSource({
+        "PUT, /api/v1/applications/abc123/changeAccess",
+        "PUT, /api/v1/applications/abc123/page/p1/makeDefault",
+        "PATCH, /api/v1/applications/abc123/themes/t1",
+        "DELETE, /api/v1/applications/abc123",
+        "PUT, /api/v1/applications/abc123/app-layout/extra",
+        "PUT, /api/v1/applications/app-layout",
+        "POST, /api/v1/applications/abc123/app-layout",
+        "PATCH, /api/v1/applications/abc123/app-layout",
+        "DELETE, /api/v1/applications/abc123/app-layout"
+    })
+    void should_forbid_when_mcpPrincipalCallsSiblingApplicationWrites(String method, String path) {
+        // Given: a write next to the app-layout route that has no rule
+        MockServerWebExchange exchange =
+                MockServerWebExchange.from(MockServerHttpRequest.method(HttpMethod.valueOf(method), path));
+        Authentication principal = mcpPrincipal();
+
+        // When / Then: the filter answers 403 and the chain does not run
+        assertForbidden(exchange, principal);
     }
 
     @Test

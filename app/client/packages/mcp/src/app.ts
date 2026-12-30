@@ -252,6 +252,16 @@ import {
   projectTheme,
   themePatchSchema,
 } from "./builder/theme.js";
+import {
+  buildCanvasSizeUpdatePayload,
+  canvasSizeSchema,
+  fingerprintCanvasSize,
+  isApplicationObject,
+  knownCanvasSize,
+  projectCanvasSize,
+  usesFixedLayout,
+  type CanvasSize,
+} from "./builder/canvasSize.js";
 import { appSpecSchema, editSpecSchema } from "./builder/schema.js";
 import {
   DestructiveConfirmationError,
@@ -640,6 +650,12 @@ export interface CoreAppsmithApi {
     applicationId: string,
     theme: Record<string, unknown>,
   ) => Promise<unknown>;
+  // PUT /api/v1/applications/{id}/app-layout. The body is { type } only. A failed call throws an AppsmithApiError
+  // with the HTTP status and no error code, because the error body is never read.
+  updateCanvasSize: (
+    applicationId: string,
+    size: CanvasSize,
+  ) => Promise<unknown>;
   createPage: (body: Record<string, unknown>) => Promise<unknown>;
   updatePage: (
     pageId: string,
@@ -761,7 +777,11 @@ export function createAppsmithApi(
   async function request<T>(
     path: string,
     init?: RequestInit,
-    opts?: { timeoutMs?: number; extractErrorCode?: boolean },
+    opts?: {
+      timeoutMs?: number;
+      extractErrorCode?: boolean;
+      statusOnly?: boolean;
+    },
   ): Promise<T> {
     // Throws before anything is sent when the write could change meaning in an app that runs in legacy evaluation.
     assertSafeForLegacyEvaluation(path, init);
@@ -819,6 +839,12 @@ export function createAppsmithApi(
           }
 
           throw new AppsmithApiError(response.status, errorCode);
+        }
+
+        // Opt-in: throws AppsmithApiError so the caller can read `status`. The default throws a plain Error.
+        // Neither reads the error body. `extractErrorCode` wins when both are set.
+        if (opts?.statusOnly === true) {
+          throw new AppsmithApiError(response.status);
         }
 
         throw new Error(`Appsmith API request failed (${response.status})`);
@@ -1066,6 +1092,15 @@ export function createAppsmithApi(
       request(
         `/api/v1/themes/applications/${encodeURIComponent(applicationId)}`,
         { method: "PUT", body: JSON.stringify(theme) },
+      ),
+    updateCanvasSize: async (applicationId, size) =>
+      request(
+        `/api/v1/applications/${encodeURIComponent(applicationId)}/app-layout`,
+        {
+          method: "PUT",
+          body: JSON.stringify(buildCanvasSizeUpdatePayload(size)),
+        },
+        { statusOnly: true },
       ),
     createPage: async (body) =>
       request("/api/v1/pages", { method: "POST", body: JSON.stringify(body) }),
@@ -5919,6 +5954,64 @@ export function buildMcpServer(
     },
   );
 
+  // Reads the canvas size of an application for read_canvas_size and update_canvas_size.
+  //  - It always makes its own upstream read. It never uses the application the git branch gate cached, so the
+  //    revision reflects what the server stores now.
+  //  - Every refusal is fixed text. No upstream error text and no field of the application reaches the answer.
+  async function readCanvasSize(
+    applicationId: string,
+  ): Promise<
+    | { ok: true; projection: ReturnType<typeof projectCanvasSize> }
+    | { ok: false; result: ToolResult }
+  > {
+    let application: unknown;
+
+    try {
+      application = await api.getApplication(applicationId);
+    } catch {
+      application = undefined;
+    }
+
+    // A failed read, and an answer that is not an application object, get the same text. For example a string.
+    if (!isApplicationObject(application)) {
+      return {
+        ok: false,
+        result: result({
+          error:
+            "Could not read the application. Check the applicationId and that you can open this application, then retry.",
+          code: "canvas_size_unavailable",
+        }),
+      };
+    }
+
+    if (!usesFixedLayout(application)) {
+      return {
+        ok: false,
+        result: result({
+          error:
+            "The canvas size is not supported for this application. The application does not use the fixed layout.",
+          code: "not_fixed_layout",
+        }),
+      };
+    }
+
+    return {
+      ok: true,
+      projection: projectCanvasSize(applicationId, application),
+    };
+  }
+
+  registerTool(
+    "read_canvas_size",
+    "Read the application's canvas size (FLUID, DESKTOP, TABLET_LARGE, TABLET or MOBILE) plus a revision token for a later update_canvas_size. Only for applications that use the fixed layout. Any other application gets the code not_fixed_layout. Nothing else from the application is returned.",
+    { applicationId: idSchema },
+    async ({ applicationId }) => {
+      const read = await readCanvasSize(applicationId);
+
+      return read.ok ? result(read.projection) : read.result;
+    },
+  );
+
   // Governed mutation tools require the Mongo+Redis governance coordinator (lock + revision + audit). When it is not
   // configured they are not registered at all, so a caller cannot perform a governed change without governance.
   if (governance) {
@@ -5992,6 +6085,98 @@ export function buildMcpServer(
           return result({ theme: value, revision: value.revision, changeId });
         } catch (error) {
           return governanceError(error) ?? compileError(error);
+        }
+      },
+    );
+
+    registerTool(
+      "update_canvas_size",
+      "Change the application's canvas size to FLUID, DESKTOP, TABLET_LARGE, TABLET or MOBILE, using a revision from read_canvas_size. Only for applications that use the fixed layout. The change is saved to the edit copy. Publish the application to show it in the deployed app. An open editor shows it after a reload. A git-connected application also needs a commit. Returns the new size, the previous size, the new revision and a change id.",
+      {
+        applicationId: idSchema,
+        revision: z.string().regex(/^[a-f0-9]{64}$/),
+        branch: gitBranchParamSchema.optional(),
+        size: canvasSizeSchema,
+      },
+      async ({ applicationId, branch, revision, size }) => {
+        const gate = await gitBranchGate(applicationId, branch);
+
+        if (!gate.ok) return gate.result;
+
+        // A fresh read, after the gate. The gate may have answered from its cache.
+        const read = await readCanvasSize(applicationId);
+
+        if (!read.ok) return read.result;
+
+        const current = read.projection;
+
+        try {
+          const { changeId, value } = await gov.execute({
+            actorId,
+            organizationId,
+            entityKey: `canvas-size:${applicationId}`,
+            operation: "update_canvas_size",
+            expectedRevision: revision,
+            currentRevision: current.revision,
+            mutate: async () => {
+              const stored = (await api.updateCanvasSize(
+                applicationId,
+                size,
+              )) as { type?: unknown } | null | undefined;
+              // The size the server stored, when it names one. Otherwise the size that was sent.
+              const nextSize = knownCanvasSize(stored?.type) ?? size;
+              const revisionAfter = fingerprintCanvasSize(
+                applicationId,
+                nextSize,
+              );
+
+              return {
+                value: { size: nextSize, revision: revisionAfter },
+                revisionAfter,
+                // The old and the new size only. No rollback record is kept.
+                summary: { previousSize: current.size, size: nextSize },
+              };
+            },
+          });
+
+          return result({
+            size: value.size,
+            previousSize: current.size,
+            revision: value.revision,
+            changeId,
+            // The publish sentence is left out when the git warning is set. The warning says what to do instead.
+            deployNote: `Saved to the app's edit copy.${gate.gitWarning ? "" : " The deployed app keeps the previous canvas size until the app is published. Use prepare_publish -> confirm_publish, or tell the user to click Deploy in the Appsmith editor."} An editor that is already open shows the new size after a reload.`,
+            ...(gate.gitWarning ? { gitWarning: gate.gitWarning } : {}),
+          });
+        } catch (error) {
+          // The shared text for a stale revision names a page. This tool names the canvas size.
+          if (error instanceof GovernanceRevisionConflictError) {
+            return result({
+              error:
+                "The canvas size revision is stale. Call read_canvas_size, then retry.",
+              code: "revision_conflict",
+            });
+          }
+
+          const governed = governanceError(error);
+
+          if (governed) return governed;
+
+          // Fixed text for every upstream failure. The upstream error body is never read, and the error message
+          // is not put in the answer.
+          if (error instanceof AppsmithApiError && error.status === 403) {
+            return result({
+              error:
+                "This Appsmith server does not support changing the canvas size through MCP. Tell the user to ask their Appsmith administrator to upgrade the server.",
+              code: "canvas_size_update_unsupported",
+            });
+          }
+
+          return result({
+            error:
+              "Appsmith did not apply the canvas size change. Check that you can edit this application, read the canvas size again (read_canvas_size), then retry.",
+            code: "canvas_size_update_failed",
+          });
         }
       },
     );

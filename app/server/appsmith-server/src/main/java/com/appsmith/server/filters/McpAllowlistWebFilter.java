@@ -59,6 +59,9 @@ public class McpAllowlistWebFilter implements WebFilter {
             rule(HttpMethod.POST, "/api/v1/applications/import/{workspaceId}"),
             rule(HttpMethod.POST, "/api/v1/applications/import/partial/{workspaceId}/{applicationId}"),
             rule(HttpMethod.POST, "/api/v1/applications/publish/{applicationId}"),
+            // update_canvas_size sets the layout type through this one sub-path. The general application update
+            // (PUT /api/v1/applications/{id}) has no rule.
+            rule(HttpMethod.PUT, "/api/v1/applications/{id}/app-layout"),
             rule(HttpMethod.GET, "/api/v1/pages"),
             rule(HttpMethod.GET, "/api/v1/pages/{pageId}"),
             rule(HttpMethod.POST, "/api/v1/pages"),

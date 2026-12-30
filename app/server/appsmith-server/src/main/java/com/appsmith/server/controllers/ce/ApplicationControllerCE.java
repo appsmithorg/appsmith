@@ -15,6 +15,7 @@ import com.appsmith.server.dtos.ApplicationAccessDTO;
 import com.appsmith.server.dtos.ApplicationCreationDTO;
 import com.appsmith.server.dtos.ApplicationImportDTO;
 import com.appsmith.server.dtos.ApplicationJson;
+import com.appsmith.server.dtos.ApplicationLayoutDTO;
 import com.appsmith.server.dtos.ApplicationPagesDTO;
 import com.appsmith.server.dtos.ArtifactImportDTO;
 import com.appsmith.server.dtos.BuildingBlockDTO;
@@ -23,6 +24,8 @@ import com.appsmith.server.dtos.GitAuthDTO;
 import com.appsmith.server.dtos.PartialExportFileDTO;
 import com.appsmith.server.dtos.ReleaseItemsDTO;
 import com.appsmith.server.dtos.ResponseDTO;
+import com.appsmith.server.exceptions.AppsmithError;
+import com.appsmith.server.exceptions.AppsmithException;
 import com.appsmith.server.exports.internal.ExportService;
 import com.appsmith.server.exports.internal.partial.PartialExportService;
 import com.appsmith.server.fork.internal.ApplicationForkingService;
@@ -157,6 +160,23 @@ public class ApplicationControllerCE {
         return service.changeViewAccessForAllBranchesByBranchedApplicationId(
                         branchedApplicationId, applicationAccessDTO)
                 .map(application -> new ResponseDTO<>(HttpStatus.OK, application));
+    }
+
+    /**
+     * Sets the layout type of the edit version of one application. The body holds the type only,
+     * and the answer holds the stored type only. A body with any other property is refused.
+     */
+    @JsonView(Views.Public.class)
+    @PutMapping("/{branchedApplicationId}/app-layout")
+    public Mono<ResponseDTO<ApplicationLayoutDTO>> updateAppLayout(
+            @PathVariable String branchedApplicationId, @RequestBody ApplicationLayoutDTO body) {
+        log.debug("Going to update the layout type for application {}", branchedApplicationId);
+        if (body.hasUnknownProperty()) {
+            return Mono.error(new AppsmithException(
+                    AppsmithError.GENERIC_BAD_REQUEST, "the request body has an unsupported property"));
+        }
+        return service.updateUnpublishedAppLayoutType(branchedApplicationId, body.getType())
+                .map(appLayout -> new ResponseDTO<>(HttpStatus.OK, appLayout));
     }
 
     @JsonView(Views.Public.class)

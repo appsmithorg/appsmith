@@ -10,6 +10,36 @@ mutating/destructive operations go through a prepare/confirm handshake.
 
 ## Release notes
 
+### Reading and changing the canvas size (APP-17014)
+
+Two tools for the canvas size of an application. The size is one of `FLUID`, `DESKTOP`, `TABLET_LARGE`, `TABLET`
+or `MOBILE`.
+
+- **`read_canvas_size`** `{ applicationId }` returns `{ size, revision }` and nothing else from the application.
+  A stored value that is missing or not in the list reads as `FLUID`.
+- **`update_canvas_size`** `{ applicationId, revision, size, branch? }` changes the size. It returns
+  `{ size, previousSize, revision, changeId, deployNote, gitWarning? }`.
+  - It needs governance (Mongo and Redis). Without governance the tool is not registered.
+  - `revision` comes from `read_canvas_size`. A stale revision gives `revision_conflict`. Read again, then retry.
+  - A size outside the list is refused by the input schema before the tool runs.
+  - A git-connected application needs `branch`, as every other write does. Its answer has `gitWarning`, and
+    `deployNote` leaves out the publish step.
+- **Only for applications that use the fixed layout.** Any other application gets the code `not_fixed_layout`
+  from both tools.
+- **Showing the change:**
+  - The change is saved to the edit copy. Publish the application to show it in the deployed app.
+  - An editor that is already open shows the new size after a reload.
+  - A git-connected application also needs a commit.
+- **Other codes:**
+  - `canvas_size_unavailable`, from both tools. The application could not be read. Check the `applicationId` and
+    that you can open the application, then retry.
+  - `canvas_size_update_failed`. The server refused the change or failed. Read again, then retry.
+- **Older servers:** `update_canvas_size` calls `PUT /api/v1/applications/{id}/app-layout`. A server without
+  that route gives the code `canvas_size_update_unsupported`. Ask the Appsmith administrator to upgrade the
+  server. `read_canvas_size` works on older servers.
+- A change is listed by `list_changes`. It has no rollback record. To undo it, call `update_canvas_size` with the
+  previous size.
+
 ### Building and checking an app with no browser (APP-16911)
 
 Gaps found while an agent built a data app through MCP alone. The vocabulary stays closed: an agent still writes
