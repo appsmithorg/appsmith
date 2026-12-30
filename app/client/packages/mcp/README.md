@@ -196,22 +196,25 @@ prior security decision, not a mis-classification.
 
 ### Authenticated MCP surface — off by default
 
-The MCP server, its **data layer** (datasource discovery + structured SQL/REST query creation + action reads), and
-**restricted JS objects** are all **disabled by default**, on new deployments and on upgrades alike. An existing
-instance must never acquire an agent-facing endpoint, a data layer, or JS authoring simply by taking an image
-upgrade — an administrator opts each layer in explicitly. Once enabled, the authenticated surface is still reachable
-only with a valid, user-scoped `mcp_…` token that the user creates for themselves.
+The MCP server is **disabled by default**, on new deployments and on upgrades alike. An existing instance never gets
+an agent-facing endpoint by taking an image upgrade: an administrator turns MCP Server on. Once enabled, the
+authenticated surface is still reachable only with a valid, user-scoped `mcp_…` token that the user creates for
+themselves.
 
-**How to enable.** Each layer is an Admin switch (Admin Settings → MCP Server, or the environment variables
-below). The `APPSMITH_MCP_ENABLED` gate is enforced server-side: the auth filter is evaluated per request, so while
-it is off `mcp_…` tokens are rejected (401) and cannot be created or rotated at all — not merely deprived of the
-`/mcp` route. (Applying the change restarts the backend process, which re-reads the configuration.)
+When MCP Server is on, its **data layer** (datasource discovery + structured SQL/REST query creation + action reads)
+and **restricted JS objects** are on too. An operator turns either one off by setting its environment variable to
+`false`.
+
+**How to enable.** Turn on MCP Server in Admin Settings → MCP Server. The `APPSMITH_MCP_ENABLED` gate is enforced
+server-side: the auth filter is evaluated per request, so while it is off `mcp_…` tokens are rejected (401) and
+cannot be created or rotated at all — not merely deprived of the `/mcp` route. (Applying the change restarts the
+backend process, which re-reads the configuration.)
 
 | Variable                    | Default | Effect when disabled                                                                                                                                         |
 | --------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `APPSMITH_MCP_ENABLED`      | **off** | Opt-in. While off, `/mcp` returns a 404 `mcp_disabled` JSON, `mcp_…` bearer tokens are rejected server-side (401), and users cannot create or rotate tokens. |
-| `APPSMITH_MCP_DATA_ENABLED` | **off** | Opt-in. While off, datasource/query tools are unregistered; spec authoring + reads remain.                                                                   |
-| `APPSMITH_MCP_JS_ENABLED`   | **off** | Opt-in. While off, restricted JS-object tools are unregistered.                                                                                              |
+| `APPSMITH_MCP_DATA_ENABLED` | **on**  | Set to `false` to turn off. While off, datasource/query tools are unregistered; spec authoring + reads remain.                                               |
+| `APPSMITH_MCP_JS_ENABLED`   | **on**  | Set to `false` to turn off. While off, restricted JS-object tools are unregistered.                                                                          |
 
 Governed and destructive tools additionally require a MongoDB + Redis backend (`APPSMITH_DB_URL` /
 `APPSMITH_MONGODB_URI` and `APPSMITH_REDIS_URL`); without them the server starts with read + spec-authoring tools only.
