@@ -135,7 +135,10 @@ import {
   SERVER_INSTRUCTIONS,
   WIDGET_REFERENCE,
 } from "./builder/instructions.js";
-import type { WidgetNode } from "./builder/layout.js";
+import {
+  repairEmptyBindingPathLists,
+  type WidgetNode,
+} from "./builder/layout.js";
 import { lintArtifact, lintDsl } from "./builder/lint.js";
 import { collectPageErrors, type PageError } from "./builder/pageErrors.js";
 import { overlapDelta, suggestedFix } from "./builder/occupancy.js";
@@ -893,19 +896,23 @@ export function createAppsmithApi(
       layoutId,
       dsl,
       expectedRevision,
-    ) =>
-      request(
+    ) => {
+      // Every layout save goes through here, so a stored page with the object form can be saved again.
+      const savedDsl = repairEmptyBindingPathLists(dsl);
+
+      return request(
         `/api/v1/layouts/${encodeURIComponent(layoutId)}/pages/${encodeURIComponent(pageId)}?applicationId=${encodeURIComponent(applicationId)}`,
         {
           method: "PUT",
           body: JSON.stringify(
             expectedRevision !== undefined
-              ? { dsl, expectedRevision }
-              : { dsl },
+              ? { dsl: savedDsl, expectedRevision }
+              : { dsl: savedDsl },
           ),
         },
         { extractErrorCode: true },
-      ),
+      );
+    },
     listDatasources: async (workspaceId) =>
       request(
         `/api/v1/datasources?workspaceId=${encodeURIComponent(workspaceId)}`,
@@ -4613,7 +4620,8 @@ export function buildMcpServer(
           typeof storedDsl === "object" &&
           !Array.isArray(storedDsl)
           ? (storedDsl as WidgetNode)
-          : params.newDsl,
+          : // The save sends the repaired form, so the fallback is the revision of that form.
+            repairEmptyBindingPathLists(params.newDsl),
       );
 
       return { layout, diagnostics, revisionAfter };
@@ -6241,7 +6249,8 @@ export function buildMcpServer(
             return result({ error: "could not read the current page layout" });
           }
 
-          const snapshot = rollback.dsl;
+          // Repair the snapshot here too, so the revision recorded below is the revision of the page as saved.
+          const snapshot = repairEmptyBindingPathLists(rollback.dsl);
           const { changeId: newChangeId } = await gov.execute({
             actorId,
             organizationId,
@@ -13072,9 +13081,11 @@ export interface McpHttpServerOptions {
   maxSessionsPerUser?: number;
   now?: () => number;
   sessionTtlMs?: number;
-  // Gate for the M4 data layer (APPSMITH_MCP_DATA_ENABLED). Off by default: data tools are not registered.
+  // Gate for the M4 data layer (APPSMITH_MCP_DATA_ENABLED). Off when omitted here: data tools are not registered.
+  // `server.ts` passes true unless the env var is "false".
   dataEnabled?: boolean;
-  // Gate for restricted JS objects (APPSMITH_MCP_JS_ENABLED). Off by default.
+  // Gate for restricted JS objects (APPSMITH_MCP_JS_ENABLED). Off when omitted here. `server.ts` passes true unless
+  // the env var is "false".
   jsEnabled?: boolean;
   // Governance coordinator (present only when Mongo+Redis are configured). When absent, governed/destructive tools
   // are not registered and normal mutations run unlocked (still revision-checked).
