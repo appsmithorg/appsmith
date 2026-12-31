@@ -56,7 +56,14 @@ defaults:
 
 jobs:
   server-build:
-    runs-on: ubuntu-22.04-8core
+    # Standard runners are free for public repositories. A build without tests keeps the larger runner.
+    runs-on: ${{ inputs.skip-tests == 'true' && 'ubuntu-22.04-8core' || 'ubuntu-22.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Only use group 1 if tests are skipped, otherwise use all groups. To change the number of
+        # groups, change only this list: scripts/server-test-groups.js splits the tests over them.
+        group: ${{ fromJSON(inputs.skip-tests == 'true' && '["1"]' || '["1", "2", "3", "4"]') }}
 
     # Service containers to run with this job. Required for running tests
     services:
@@ -120,7 +127,7 @@ jobs:
         with:
           path: |
             ~/run_result
-          key: ${{ github.run_id }}-${{ github.job }}-server-junit
+          key: ${{ github.run_id }}-${{ github.job }}-${{ matrix.group }}-server-junit
 
       # Fetch prior run result
       - name: Get the previous run result
@@ -137,7 +144,7 @@ jobs:
         if: steps.run_result.outputs.run_result == 'failedtest'
         uses: actions/download-artifact@v4
         with:
-          name: failed-server-tests
+          name: failed-server-tests-group-${{ matrix.group }}
           path: ~/failed-server-tests
 
       - name: Extract the tests for rerun
@@ -174,6 +181,18 @@ jobs:
           key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
           restore-keys: ${{ runner.os }}-m2
 
+      # Every group runs the test classes that scripts/server-test-groups.js gives it
+      - name: Select the tests of this group
+        id: set-pattern
+        if: inputs.skip-tests != 'true' && steps.run_result.outputs.run_result != 'failedtest'
+        env:
+          GROUP: ${{ matrix.group }}
+          GROUP_COUNT: ${{ strategy.job-total }}
+        run: |
+          pattern=$(node "$GITHUB_WORKSPACE/.github/workflows/scripts/server-test-groups.js" plan \
+            --root . --durations test-durations.json --groups "$GROUP_COUNT" --group "$GROUP")
+          echo "pattern=$pattern" >> "$GITHUB_OUTPUT"
+
       # Build the code
       - name: Build
         if: steps.run_result.outputs.run_result != 'success'
@@ -190,6 +209,7 @@ jobs:
           APPSMITH_ENCRYPTION_SALT: "salt"
           APPSMITH_ENVFILE_PATH: /tmp/dummy.env
           APPSMITH_VERBOSE_LOGGING_ENABLED: false
+          TEST_PATTERN: ${{ steps.set-pattern.outputs.pattern }}
         run: |
           if [[ "${{ inputs.is-pg-build }}" == "true" ]]; then
               export APPSMITH_DB_URL="postgresql://postgres:password@localhost:5432/postgres"
@@ -197,11 +217,15 @@ jobs:
               export APPSMITH_DB_URL="mongodb://localhost:27017/mobtools"
           fi
 
-          args=()
+          args=("-DfailIfNoTests=false" "-Dsurefire.failIfNoSpecifiedTests=false")
+          # The Build step compiled this checkout. Without this, Maven compiles every module again.
+          args+=("-Dmaven.compiler.useIncrementalCompilation=false")
 
           if [[ "${{ steps.run_result.outputs.run_result }}" == "failedtest" ]]; then
               failed_tests="${{ steps.failed_tests.outputs.tests }}"
-              args+=("-DfailIfNoTests=false" "-Dsurefire.failIfNoSpecifiedTests=false" "-Dtest=${failed_tests}")
+              args+=("-Dtest=${failed_tests}")
+          else
+              args+=("-Dtest=$TEST_PATTERN")
           fi
 
           # Run tests and capture logs
@@ -280,6 +304,34 @@ jobs:
               exit 1
           fi
 
+      # A standard runner has less disk than the larger one
+      - name: Report the free disk space and memory
+        if: always()
+        run: |
+          df -h "$GITHUB_WORKSPACE"
+          free -h
+
+      # To refresh test-durations.json, run "server-test-groups.js refresh" on these artifacts
+      - name: Record the test class durations
+        id: record-durations
+        if: inputs.skip-tests != 'true' && steps.run_result.outputs.run_result != 'failedtest'
+        continue-on-error: true
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          node "$GITHUB_WORKSPACE/.github/workflows/scripts/server-test-groups.js" record --root . \
+            > "$RUNNER_TEMP/server-test-durations-$GROUP.json"
+
+      - name: Upload the test class durations
+        if: steps.record-durations.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-test-durations-group-${{ matrix.group }}
+          path: ${{ runner.temp }}/server-test-durations-${{ matrix.group }}.json
+          overwrite: true
+          retention-days: 14
+
       # Set status = failedtest
       - name: Set fail if there are test failures
         if: failure()
@@ -294,13 +346,13 @@ jobs:
         with:
           path: |
             ~/run_result
-          key: ${{ github.run_id }}-${{ github.job }}-server-junit
+          key: ${{ github.run_id }}-${{ github.job }}-${{ matrix.group }}-server-junit
 
       - name: Upload the failed tests report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: failed-server-tests
+          name: failed-server-tests-group-${{ matrix.group }}
           path: app/server/failed-server-tests.txt
           if-no-files-found: ignore
           overwrite: true
@@ -318,6 +370,7 @@ jobs:
 
       # Upload the build artifact so that it can be used by the test & deploy job in the workflow
       - name: Upload server build bundle
+        if: matrix.group == 1
         uses: actions/upload-artifact@v4
         with:
           name: server-build
