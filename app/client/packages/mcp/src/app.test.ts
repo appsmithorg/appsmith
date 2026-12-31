@@ -6928,6 +6928,66 @@ describe("governance-wrapped layout mutations", () => {
       expect(updateCanvasSize).not.toHaveBeenCalled();
     });
 
+    it("update_canvas_size answers not_fixed_layout when the layout changes between its read and the lock", async () => {
+      const updateCanvasSize = jest.fn(async () => ({ type: "MOBILE" }));
+      const getApplication = jest
+        .fn()
+        // The git branch gate makes the first read, and the tool makes the second before the lock.
+        .mockResolvedValueOnce(storedApp("DESKTOP"))
+        .mockResolvedValueOnce(storedApp("DESKTOP"))
+        .mockResolvedValue(storedApp("DESKTOP", "AUTO"));
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplication,
+        updateCanvasSize,
+      };
+      const store = new MemoryGovernanceStore();
+      const { body } = await callTool(
+        governedServer(api, store),
+        "update_canvas_size",
+        {
+          applicationId: "app1",
+          revision: revisionOf("DESKTOP"),
+          size: "MOBILE",
+        },
+      );
+
+      expect(body.code).toBe("not_fixed_layout");
+      expect(getApplication).toHaveBeenCalledTimes(3);
+      expect(updateCanvasSize).not.toHaveBeenCalled();
+      expect(store.changes).toHaveLength(0);
+    });
+
+    it("update_canvas_size answers canvas_size_unavailable when the read under the lock fails", async () => {
+      const updateCanvasSize = jest.fn(async () => ({ type: "MOBILE" }));
+      const getApplication = jest
+        .fn()
+        .mockResolvedValueOnce(storedApp("DESKTOP"))
+        .mockResolvedValueOnce(storedApp("DESKTOP"))
+        .mockRejectedValue(new Error(UPSTREAM_MARKER));
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplication,
+        updateCanvasSize,
+      };
+      const store = new MemoryGovernanceStore();
+      const { body, text } = await callTool(
+        governedServer(api, store),
+        "update_canvas_size",
+        {
+          applicationId: "app1",
+          revision: revisionOf("DESKTOP"),
+          size: "MOBILE",
+        },
+      );
+
+      expect(body.code).toBe("canvas_size_unavailable");
+      expect(text).not.toContain(UPSTREAM_MARKER);
+      expect(getApplication).toHaveBeenCalledTimes(3);
+      expect(updateCanvasSize).not.toHaveBeenCalled();
+      expect(store.changes).toHaveLength(0);
+    });
+
     it("update_canvas_size does not put the message of a failed write in its answer", async () => {
       const api: AppsmithApi = {
         ...createApi()(),

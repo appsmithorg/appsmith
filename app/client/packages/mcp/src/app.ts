@@ -6109,6 +6109,8 @@ export function buildMcpServer(
         if (!read.ok) return read.result;
 
         const current = read.projection;
+        // The answer of the read under the lock, when that read is refused.
+        let lockReadRefusal: ToolResult | undefined;
 
         try {
           const { changeId, value } = await gov.execute({
@@ -6122,14 +6124,22 @@ export function buildMcpServer(
               // The size was read before the lock. Read it again under the lock and refuse when it changed.
               // This narrows the window to this read and the write below. The route has no compare-and-set.
               const live = await readCanvasSize(applicationId);
-              const liveRevision = live.ok
-                ? live.projection.revision
-                : "unreadable";
 
-              if (liveRevision !== current.revision) {
+              // A read that is refused here keeps its own answer. For example, the application no longer uses
+              // the fixed layout. Nothing is written and no change is recorded. The message and code of the error
+              // below are not returned. The catch returns the answer of the read.
+              if (!live.ok) {
+                lockReadRefusal = live.result;
+                throw new GovernedRefusalError(
+                  "The canvas size could not be read under the lock.",
+                  "canvas_size_read_refused",
+                );
+              }
+
+              if (live.projection.revision !== current.revision) {
                 throw new GovernanceRevisionConflictError(
                   current.revision,
-                  liveRevision,
+                  live.projection.revision,
                 );
               }
 
@@ -6163,6 +6173,9 @@ export function buildMcpServer(
             ...(gate.gitWarning ? { gitWarning: gate.gitWarning } : {}),
           });
         } catch (error) {
+          // Set only when the read under the lock was refused. Nothing was written then.
+          if (lockReadRefusal) return lockReadRefusal;
+
           // The shared text for a stale revision names a page. This tool names the canvas size.
           if (error instanceof GovernanceRevisionConflictError) {
             return result({
