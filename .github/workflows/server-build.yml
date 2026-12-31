@@ -181,7 +181,9 @@ jobs:
           key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
           restore-keys: ${{ runner.os }}-m2
 
-      # Every group runs the test classes that scripts/server-test-groups.js gives it
+      # Every group runs the test classes that scripts/server-test-groups.js gives it. The jobs of one run
+      # can check out different commits, and with different recorded times a class could be in no group. So
+      # every group plans from GITHUB_SHA, which stays the same for the whole run and its reruns.
       - name: Select the tests of this group
         id: set-pattern
         if: inputs.skip-tests != 'true'
@@ -189,8 +191,11 @@ jobs:
           GROUP: ${{ matrix.group }}
           GROUP_COUNT: ${{ strategy.job-total }}
         run: |
-          pattern=$(node "$GITHUB_WORKSPACE/.github/workflows/scripts/server-test-groups.js" plan \
-            --root . --durations test-durations-ce.json --groups "$GROUP_COUNT" --group "$GROUP")
+          git cat-file -e "$GITHUB_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/workflows/scripts/server-test-groups.js" > "$RUNNER_TEMP/server-test-groups.js"
+          git show "$GITHUB_SHA:app/server/test-durations-ce.json" > "$RUNNER_TEMP/test-durations.json"
+          pattern=$(node "$RUNNER_TEMP/server-test-groups.js" plan --root . \
+            --durations "$RUNNER_TEMP/test-durations.json" --groups "$GROUP_COUNT" --group "$GROUP")
           echo "pattern=$pattern" >> "$GITHUB_OUTPUT"
 
       # Build the code
@@ -232,11 +237,11 @@ jobs:
           # Run tests and capture logs
           mvn test "${args[@]}" | tee mvn_test.log
 
-          # Check for "BUILD FAILURE" in the mvn_test.log
-          if grep -q "BUILD FAILURE" mvn_test.log; then
-              test_result="failed"
-          else
+          # Maven prints no result when it is killed, for example out of memory. Count that as a failure.
+          if grep -q "BUILD SUCCESS" mvn_test.log; then
               test_result="passed"
+          else
+              test_result="failed"
           fi
 
           echo "test_result variable value: ${test_result}"
