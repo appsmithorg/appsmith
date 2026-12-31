@@ -6119,6 +6119,20 @@ export function buildMcpServer(
             expectedRevision: revision,
             currentRevision: current.revision,
             mutate: async () => {
+              // The size was read before the lock. Read it again under the lock and refuse when it changed.
+              // This narrows the window to this read and the write below. The route has no compare-and-set.
+              const live = await readCanvasSize(applicationId);
+              const liveRevision = live.ok
+                ? live.projection.revision
+                : "unreadable";
+
+              if (liveRevision !== current.revision) {
+                throw new GovernanceRevisionConflictError(
+                  current.revision,
+                  liveRevision,
+                );
+              }
+
               const stored = (await api.updateCanvasSize(
                 applicationId,
                 size,
@@ -6174,7 +6188,7 @@ export function buildMcpServer(
 
           return result({
             error:
-              "Appsmith did not apply the canvas size change. Check that you can edit this application, read the canvas size again (read_canvas_size), then retry.",
+              "The canvas size change could not be confirmed. It may or may not be saved. Read the canvas size again (read_canvas_size) before anything else. If the size did not change, check that you can edit this application, then retry.",
             code: "canvas_size_update_failed",
           });
         }

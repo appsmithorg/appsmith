@@ -33,7 +33,8 @@ or `MOBILE`.
 - **Other codes:**
   - `canvas_size_unavailable`, from both tools. The application could not be read. Check the `applicationId` and
     that you can open the application, then retry.
-  - `canvas_size_update_failed`. The server refused the change or failed. Read again, then retry.
+  - `canvas_size_update_failed`. The change could not be confirmed. It may or may not be saved. Read again
+    first. Retry only when the size did not change.
 - **Older servers:** `update_canvas_size` calls `PUT /api/v1/applications/{id}/app-layout`. A server without
   that route gives the code `canvas_size_update_unsupported`. Ask the Appsmith administrator to upgrade the
   server. `read_canvas_size` works on older servers.

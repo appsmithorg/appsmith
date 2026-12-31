@@ -6897,6 +6897,35 @@ describe("governance-wrapped layout mutations", () => {
       expect(store.changes).toHaveLength(0);
     });
 
+    it("update_canvas_size refuses when the size changes between its read and the lock", async () => {
+      const updateCanvasSize = jest.fn(async () => ({ type: "MOBILE" }));
+      const getApplication = jest
+        .fn()
+        .mockResolvedValueOnce(storedApp("DESKTOP"))
+        .mockResolvedValue(storedApp("TABLET"));
+      const api: AppsmithApi = {
+        ...createApi()(),
+        getApplication,
+        updateCanvasSize,
+      };
+      const { body } = await callTool(
+        governedServer(api),
+        "update_canvas_size",
+        {
+          applicationId: "app1",
+          revision: revisionOf("DESKTOP"),
+          size: "MOBILE",
+        },
+      );
+
+      expect(body.code).toBe("revision_conflict");
+      expect(body.error).toBe(
+        "The canvas size revision is stale. Call read_canvas_size, then retry.",
+      );
+      expect(getApplication).toHaveBeenCalledTimes(2);
+      expect(updateCanvasSize).not.toHaveBeenCalled();
+    });
+
     it("update_canvas_size does not put the message of a failed write in its answer", async () => {
       const api: AppsmithApi = {
         ...createApi()(),
