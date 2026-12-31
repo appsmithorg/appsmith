@@ -151,6 +151,23 @@ class WidgetListFieldTypesTest {
     }
 
     @Test
+    void should_return400AndStoreNoPage_when_createdLayoutIsNull() {
+        // Given
+        long before = pageCount();
+
+        // When
+        WebTestClient.ResponseSpec response = createPageWithLayouts("[null]");
+
+        // Then
+        response.expectStatus()
+                .isBadRequest()
+                .expectBody()
+                .jsonPath("$.responseMeta.error.code")
+                .isEqualTo(AppsmithErrorCode.VALIDATION_FAILURE.getCode());
+        assertThat(pageCount()).isEqualTo(before);
+    }
+
+    @Test
     void should_storeEmptyLists_when_savedListFieldsAreEmptyObjects() {
         // Given
         String dsl = root("\"dynamicBindingPathList\":{},\"children\":["
@@ -297,11 +314,15 @@ class WidgetListFieldTypesTest {
     }
 
     private WebTestClient.ResponseSpec createPage(String dsl) {
+        return createPageWithLayouts("[{\"dsl\":" + dsl + "}]");
+    }
+
+    private WebTestClient.ResponseSpec createPageWithLayouts(String layouts) {
         return client().post()
                 .uri("/api/v1/pages")
                 .contentType(MediaType.APPLICATION_JSON)
-                .bodyValue("{\"name\":\"Second\",\"applicationId\":\"" + applicationId + "\",\"layouts\":[{\"dsl\":"
-                        + dsl + "}]}")
+                .bodyValue(
+                        "{\"name\":\"Second\",\"applicationId\":\"" + applicationId + "\",\"layouts\":" + layouts + "}")
                 .exchange();
     }
 

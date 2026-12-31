@@ -5,6 +5,7 @@ import com.appsmith.server.domains.Layout;
 import com.appsmith.server.meta.validations.FileName;
 import com.appsmith.server.meta.validations.FileNameValidator;
 import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import net.minidev.json.JSONObject;
 
@@ -14,7 +15,7 @@ import java.util.Set;
 public record PageCreationDTO(
         @FileName(message = FileNameValidator.INVALID_PAGE_NAME_MESSAGE, isNullValid = false) @Size(max = 30) String name,
         @NotEmpty @Size(min = 24, max = 50) String applicationId,
-        @NotEmpty List<LayoutDTO> layouts) {
+        @NotEmpty List<@NotNull LayoutDTO> layouts) {
 
     public record LayoutDTO(JSONObject dsl, List<Set<DslExecutableDTO>> layoutOnLoadActions) {}
 
