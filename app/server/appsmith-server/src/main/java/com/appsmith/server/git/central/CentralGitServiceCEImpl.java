@@ -235,8 +235,14 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
         ArtifactJsonTransformationDTO jsonDTOPostRefCreation =
                 new ArtifactJsonTransformationDTO(workspaceId, placeholder, repoName);
 
-        Mono<Boolean> isRepositoryPrivateMonoCached =
-                gitHandlingService.isRepoPrivate(gitConnectDTO).cache();
+        Mono<Boolean> validateWorkspacePresenceMono = workspaceService
+                .getById(workspaceId)
+                .switchIfEmpty(Mono.error(
+                        new AppsmithException(AppsmithError.NO_RESOURCE_FOUND, FieldName.WORKSPACE, workspaceId)))
+                .thenReturn(TRUE);
+
+        Mono<Boolean> isRepositoryPrivateMonoCached = validateWorkspacePresenceMono.then(
+                gitHandlingService.isRepoPrivate(gitConnectDTO).cache());
 
         Mono<Boolean> isRepositoryLimitReachedForWorkspaceMono = isRepositoryPrivateMonoCached.flatMap(
                 isRepositoryPrivate -> isRepositoryLimitReachedForWorkspace(workspaceId, isRepositoryPrivate));
