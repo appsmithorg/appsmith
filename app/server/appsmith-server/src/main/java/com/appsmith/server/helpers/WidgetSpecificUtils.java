@@ -12,11 +12,8 @@ import java.util.Set;
 public class WidgetSpecificUtils {
 
     public static JSONObject escapeTableWidgetPrimaryColumns(JSONObject dsl, Set<String> escapedWidgetNames) {
-        Set<String> keySet = dsl.keySet();
-
-        if (keySet.contains(FieldName.PRIMARY_COLUMNS)) {
-            Map primaryColumns = (Map) dsl.get(FieldName.PRIMARY_COLUMNS);
-
+        // A client can send any JSON type here. Only an object has column names to change.
+        if (dsl.get(FieldName.PRIMARY_COLUMNS) instanceof Map primaryColumns) {
             Map newPrimaryColumns = new HashMap();
 
             Boolean updateRequired = false;
@@ -42,11 +39,8 @@ public class WidgetSpecificUtils {
 
     public static JSONObject unEscapeTableWidgetPrimaryColumns(JSONObject dsl) {
 
-        Set<String> keySet = dsl.keySet();
-
-        if (keySet.contains(FieldName.PRIMARY_COLUMNS)) {
-            Map primaryColumns = (Map) dsl.get(FieldName.PRIMARY_COLUMNS);
-
+        // A client can send any JSON type here. Only an object has column names to change.
+        if (dsl.get(FieldName.PRIMARY_COLUMNS) instanceof Map primaryColumns) {
             Map newPrimaryColumns = new HashMap();
 
             Boolean updateRequired = false;
