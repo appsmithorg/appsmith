@@ -251,38 +251,12 @@ jobs:
           rm -f "$OUTPUT_FILE"
           touch "$OUTPUT_FILE"
 
-          skipped_modules=()
-
-          # Process mvn_test.log for FAILURE and SKIPPED statuses
-          while IFS= read -r line; do
-              if [[ $line == *"SKIPPED"* ]]; then
-                  module_name=$(echo "$line" | awk '{print $2}')
-                  skipped_modules+=("$module_name")
-              fi
-          done < mvn_test.log
-
-          echo "Skipped Modules: ${skipped_modules[*]}"
-
-          # Handle older approach for reading failed tests from XML files
+          # Read the failed tests from the XML reports
           failed_tests_from_xml="$PWD/failed-tests-from-xml.txt"
           gawk -F\" '/<testcase / {cur_test = $4 "#" $2} /<(failure|error) / {print cur_test}' $(find . -type f -name 'TEST-*.xml') \
             | sort -u \
             | tee "$failed_tests_from_xml"
 
-          # Include all skipped module test files in the final list
-          for module in "${skipped_modules[@]}"; do
-              module_directories=$(find . -path "*/${module}*/src/test/java/*" -type f -name "*Test.java" -exec dirname {} \; | sort -u)
-              for module_directory in $module_directories; do
-                  test_classes=$(find "$module_directory" -type f -name "*Test.java" | sed 's|.*/src/test/java/||; s|\.java$||; s|/|.|g')
-                  for class_name in $test_classes; do
-                      if [[ ${#class_name} -le 240 ]] && ! grep -Fxq "$class_name#" "$OUTPUT_FILE"; then
-                          echo "${class_name}#" >> "$OUTPUT_FILE"
-                      fi
-                  done
-              done
-          done
-
-          # Combine the XML file test cases and skipped module test files into the final output file
           cat "$failed_tests_from_xml" >> "$OUTPUT_FILE"
 
           # Print the final output
@@ -302,6 +276,12 @@ jobs:
                   --data "$(jq -n --arg body "$content" '$ARGS.named')" \
                   "https://api.github.com/repos/$GITHUB_REPOSITORY/issues/${{ inputs.pr }}/comments" \
                   > /dev/null
+          fi
+
+          # After a failed module, Maven skips the later ones. A rerun of only the failed tests would leave
+          # their tests out, so clear the list: with an empty list, a rerun runs all tests of this group.
+          if grep -Eq '^\[INFO\] .* SKIPPED$' mvn_test.log; then
+              : > "$OUTPUT_FILE"
           fi
 
           # Fail the script if tests did not pass
