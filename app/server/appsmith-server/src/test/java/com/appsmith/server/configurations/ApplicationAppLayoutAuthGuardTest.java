@@ -37,6 +37,7 @@ import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextImpl;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import reactor.core.publisher.Mono;
+import reactor.test.StepVerifier;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -154,12 +155,12 @@ class ApplicationAppLayoutAuthGuardTest {
         String workspaceId = createWorkspace();
         String applicationId = createApplication(workspaceId);
         assignWorkspaceRole(workspaceId, FieldName.VIEWER, otherUser);
-        Application asViewer = runAs(
-                        applicationService.findById(applicationId, AclPermission.READ_APPLICATIONS), otherUser)
-                .block();
-        assertThat(asViewer.getUserPermissions())
-                .contains(AclPermission.READ_APPLICATIONS.getValue())
-                .doesNotContain(AclPermission.MANAGE_APPLICATIONS.getValue());
+        StepVerifier.create(
+                        runAs(applicationService.findById(applicationId, AclPermission.READ_APPLICATIONS), otherUser))
+                .assertNext(asViewer -> assertThat(asViewer.getUserPermissions())
+                        .contains(AclPermission.READ_APPLICATIONS.getValue())
+                        .doesNotContain(AclPermission.MANAGE_APPLICATIONS.getValue()))
+                .verifyComplete();
         Application before = storedApplication(applicationId);
 
         // When
