@@ -123,6 +123,7 @@ function apiInvocations(
     executeAction: async () => api.executeAction(PARAM),
     getCurrentTheme: async () => api.getCurrentTheme(PARAM),
     updateTheme: async () => api.updateTheme(PARAM, body),
+    updateCanvasSize: async () => api.updateCanvasSize(PARAM, "DESKTOP"),
     createPage: async () => api.createPage(body),
     updatePage: async () => api.updatePage(PARAM, body),
     deletePage: async () => api.deletePage(PARAM),
@@ -525,6 +526,15 @@ describe("MCP <-> Spring route contract (F5)", () => {
     expect({ offendingMcpRoutes: offenders }).toEqual({
       offendingMcpRoutes: [],
     });
+  });
+
+  it("changes the canvas size through the app-layout route only, never a whole-application write", async () => {
+    const { routes: mcpRoutes } = await collectMcpRoutes();
+    const allowed = collectAllowlistedRoutes();
+
+    expect(mcpRoutes.has("PUT /api/v1/applications/:id/app-layout")).toBe(true);
+    expect(mcpRoutes.has("PUT /api/v1/applications/:id")).toBe(false);
+    expect(allowed.has("PUT /api/v1/applications/:id")).toBe(false);
   });
 
   it("has teeth: it would have caught the pre-M9 getApplication 405", async () => {

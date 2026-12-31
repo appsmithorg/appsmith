@@ -43,6 +43,7 @@ function stubApi(): AppsmithApi {
     "executeAction",
     "getCurrentTheme",
     "updateTheme",
+    "updateCanvasSize",
     "createPage",
     "updatePage",
     "deletePage",

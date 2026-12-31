@@ -5,6 +5,7 @@ import com.appsmith.server.domains.Application;
 import com.appsmith.server.domains.ApplicationMode;
 import com.appsmith.server.domains.Artifact;
 import com.appsmith.server.dtos.ApplicationAccessDTO;
+import com.appsmith.server.dtos.ApplicationLayoutDTO;
 import com.appsmith.server.dtos.GitAuthDTO;
 import com.appsmith.server.services.CrudService;
 import org.springframework.http.codec.multipart.Part;
@@ -38,6 +39,8 @@ public interface ApplicationServiceCE extends CrudService<Application, String> {
     Mono<Application> updateApplicationWithPresets(String branchedApplicationId, Application application);
 
     Mono<Integer> updateByBranchedIdAndFieldsMap(String branchedApplicationId, Map<String, Object> fieldNameValueMap);
+
+    Mono<ApplicationLayoutDTO> updateUnpublishedAppLayoutType(String branchedApplicationId, String type);
 
     Mono<Application> createBaseApplication(Application object);
 

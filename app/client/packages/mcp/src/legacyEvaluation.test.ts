@@ -464,6 +464,8 @@ describe("the API client checks every write route", () => {
       async (api) => api.updateActionCollectionBody("c1", { body: BAD }),
     ],
     ["createDatasource", async (api) => api.createDatasource({ name: BAD })],
+    // updateCanvasSize has no row. Its payload builder parses the size against a fixed list and throws before
+    // request(), so its body can never hold BAD.
   ];
   const checked = writes;
 
