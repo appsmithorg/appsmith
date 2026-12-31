@@ -6901,6 +6901,8 @@ describe("governance-wrapped layout mutations", () => {
       const updateCanvasSize = jest.fn(async () => ({ type: "MOBILE" }));
       const getApplication = jest
         .fn()
+        // The git branch gate makes the first read, and the tool makes the second before the lock.
+        .mockResolvedValueOnce(storedApp("DESKTOP"))
         .mockResolvedValueOnce(storedApp("DESKTOP"))
         .mockResolvedValue(storedApp("TABLET"));
       const api: AppsmithApi = {
@@ -6922,7 +6924,7 @@ describe("governance-wrapped layout mutations", () => {
       expect(body.error).toBe(
         "The canvas size revision is stale. Call read_canvas_size, then retry.",
       );
-      expect(getApplication).toHaveBeenCalledTimes(2);
+      expect(getApplication).toHaveBeenCalledTimes(3);
       expect(updateCanvasSize).not.toHaveBeenCalled();
     });
 
