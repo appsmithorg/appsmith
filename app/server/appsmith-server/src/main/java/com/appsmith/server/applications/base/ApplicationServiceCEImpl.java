@@ -468,7 +468,10 @@ public class ApplicationServiceCEImpl extends BaseService<ApplicationRepository,
 
                     return verifyIfForkingIsAllowed(branchedApplication, application)
                             .then(updateApplication(application, branchedApplication));
-                });
+                })
+                // Both the read above and update() can complete empty.
+                .switchIfEmpty(Mono.error(new AppsmithException(
+                        AppsmithError.ACL_NO_RESOURCE_FOUND, FieldName.APPLICATION, branchedApplicationId)));
     }
 
     private static boolean hasPermission(Application application, AclPermission permission) {
@@ -1029,6 +1032,8 @@ public class ApplicationServiceCEImpl extends BaseService<ApplicationRepository,
     @Override
     public Mono<Application> saveAppNavigationLogo(String branchedApplicationId, Part filePart) {
         return this.findById(branchedApplicationId, applicationPermission.getEditPermission())
+                .switchIfEmpty(Mono.error(new AppsmithException(
+                        AppsmithError.ACL_NO_RESOURCE_FOUND, FieldName.APPLICATION, branchedApplicationId)))
                 .flatMap(branchedApplication -> {
                     branchedApplication.setUnpublishedApplicationDetail(ObjectUtils.defaultIfNull(
                             branchedApplication.getUnpublishedApplicationDetail(), new ApplicationDetail()));
@@ -1087,6 +1092,8 @@ public class ApplicationServiceCEImpl extends BaseService<ApplicationRepository,
     @Override
     public Mono<Void> deleteAppNavigationLogo(String branchedApplicationId) {
         return this.findById(branchedApplicationId, applicationPermission.getEditPermission())
+                .switchIfEmpty(Mono.error(new AppsmithException(
+                        AppsmithError.ACL_NO_RESOURCE_FOUND, FieldName.APPLICATION, branchedApplicationId)))
                 .flatMap(branchedApplication -> {
                     branchedApplication.setUnpublishedApplicationDetail(ObjectUtils.defaultIfNull(
                             branchedApplication.getUnpublishedApplicationDetail(), new ApplicationDetail()));
