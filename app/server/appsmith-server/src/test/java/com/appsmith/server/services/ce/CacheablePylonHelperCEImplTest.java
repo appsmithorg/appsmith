@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.redis.core.ReactiveRedisOperations;
 import reactor.test.StepVerifier;
 
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -31,8 +32,11 @@ class CacheablePylonHelperCEImplTest {
     @Mock
     ReleaseNotesService releaseNotesService;
 
+    @Mock
+    ReactiveRedisOperations<String, String> redisOperations;
+
     private CacheablePylonHelperCEImpl newHelper() {
-        return new CacheablePylonHelperCEImpl(configService, cloudServicesConfig, releaseNotesService);
+        return new CacheablePylonHelperCEImpl(configService, cloudServicesConfig, releaseNotesService, redisOperations);
     }
 
     @Test
@@ -40,7 +44,7 @@ class CacheablePylonHelperCEImplTest {
         User user = new User();
         // email left null
         StepVerifier.create(newHelper().getEmailHash(user)).verifyComplete();
-        verifyNoInteractions(configService, cloudServicesConfig, releaseNotesService);
+        verifyNoInteractions(configService, cloudServicesConfig, releaseNotesService, redisOperations);
     }
 
     @Test
@@ -48,7 +52,7 @@ class CacheablePylonHelperCEImplTest {
         User user = new User();
         user.setEmail("   ");
         StepVerifier.create(newHelper().getEmailHash(user)).verifyComplete();
-        verifyNoInteractions(configService, cloudServicesConfig, releaseNotesService);
+        verifyNoInteractions(configService, cloudServicesConfig, releaseNotesService, redisOperations);
     }
 
     @Test
@@ -59,6 +63,6 @@ class CacheablePylonHelperCEImplTest {
         user.setEmail("anonymousUser");
         user.setIsAnonymous(true);
         StepVerifier.create(newHelper().getEmailHash(user)).verifyComplete();
-        verifyNoInteractions(configService, cloudServicesConfig, releaseNotesService);
+        verifyNoInteractions(configService, cloudServicesConfig, releaseNotesService, redisOperations);
     }
 }

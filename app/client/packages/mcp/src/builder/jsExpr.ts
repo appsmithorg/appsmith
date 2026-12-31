@@ -130,6 +130,58 @@ const bindingIdentifier = z
 // Dot-separated identifiers with prototype / method segments refused (shared with events.ts and editPatch.ts).
 const propertyPath = entityPropertyPath;
 
+type KeyedMember = readonly [key: string, schema: z.ZodTypeAny];
+
+// A union whose member is picked by a key of the value, so each value is parsed once.
+// - An object is parsed by the first member whose key the object has. An object with none of the keys is refused.
+// - Any other value is parsed by `other`, or refused when there is none.
+// The issues of the member that was picked are reported with their paths.
+function keyedUnion<T>(
+  kind: string,
+  members: () => readonly KeyedMember[],
+  other?: z.ZodTypeAny,
+): z.ZodType<T> {
+  let built: readonly KeyedMember[] | undefined;
+
+  return z.unknown().transform((value, context) => {
+    built ??= members();
+
+    let schema = other;
+
+    if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+      schema = built.find(([key]) => Object.hasOwn(value, key))?.[1];
+
+      if (schema === undefined) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `not a known ${kind}: expected an object with one of the keys ${built.map(([key]) => key).join(", ")}`,
+        });
+
+        return z.NEVER;
+      }
+    }
+
+    if (schema === undefined) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `not a known ${kind}: expected an object`,
+      });
+
+      return z.NEVER;
+    }
+
+    const parsed = schema.safeParse(value);
+
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) context.addIssue(issue);
+
+      return z.NEVER;
+    }
+
+    return parsed.data as T;
+  }) as unknown as z.ZodType<T>;
+}
+
 export const literalSchema = z.union([
   z
     .string()
@@ -259,6 +311,18 @@ const FNS = Object.freeze({
   // A date as display text from a literal pattern, in UTC or a literal IANA time zone. Workflows run on the server,
   // where there is no viewer time zone, so UTC is the default.
   formatDate: [2, 3],
+  // A value as JSON text, for a request value that an API reads as JSON.
+  toJson: [1, 1],
+  // Lists: join several into one, or remove one level of nesting. A value that is not a list counts as empty.
+  concatArrays: [2, 8],
+  flatten: [1, 1],
+  // Text with `[[name]]` or `[[name|fallback]]` placeholders, filled from the keys of an object.
+  replaceTokens: [2, 2],
+  // CSV text as a list of rows, one object for each row, keyed by the header row.
+  parseCsv: [1, 1],
+  // Text checks. `includes` is for lists; `contains` is for text.
+  contains: [2, 2],
+  isEmail: [1, 1],
 } as const);
 
 export type Fn = keyof typeof FNS;
@@ -439,6 +503,9 @@ export type Expr =
   | { store: string }
   // A field of the signed-in viewer (`appsmith.user.name`).
   | { user: UserField }
+  // The HTTP status of the query that failed, as a number, or null when there is none. Only inside the onError
+  // steps of a run.
+  | { errorStatus: true }
   | { op: Op; args: Expr[] }
   // `{ sep }` is admitted only as split's second argument, and a GroupAggregate only as groupBy's third (enforced in
   // exprProblem).
@@ -508,13 +575,19 @@ const groupAggregateArg = z.union([
   z.object({ avg: z.string().max(128) }).strict(),
 ]);
 
-export const exprSchema: z.ZodType<Expr> = z.lazy(() =>
-  z.union([
-    literalSchema,
-    z.object({ param: localName }).strict(),
-    z.object({ var: localName }).strict(),
-    z.object({ item: z.literal(true) }).strict(),
+// One schema per expression kind, by the key that names the kind. A value is parsed by one schema only: the one
+// its key picks. A plain union would try every member on every node, and the members that share a key (`args` in
+// op, fn and call) would each parse the nested nodes again, so the time doubled or more with each level of nesting.
+const exprMembers = (): readonly KeyedMember[] => [
+  ["param", z.object({ param: localName }).strict()],
+  ["var", z.object({ var: localName }).strict()],
+  ["item", z.object({ item: z.literal(true) }).strict()],
+  [
+    "widget",
     z.object({ widget: bindingIdentifier, property: propertyPath }).strict(),
+  ],
+  [
+    "table",
     z
       .object({
         table: bindingIdentifier,
@@ -522,22 +595,38 @@ export const exprSchema: z.ZodType<Expr> = z.lazy(() =>
         row: z.literal("triggered").optional(),
       })
       .strict(),
+  ],
+  [
+    "query",
     z
       .object({ query: bindingIdentifier, field: propertyPath.optional() })
       .strict(),
-    z.object({ constant: memberName }).strict(),
-    z.object({ store: storeKeySchema }).strict(),
-    z.object({ user: z.enum(USER_FIELDS) }).strict(),
+  ],
+  ["constant", z.object({ constant: memberName }).strict()],
+  ["store", z.object({ store: storeKeySchema }).strict()],
+  ["user", z.object({ user: z.enum(USER_FIELDS) }).strict()],
+  ["errorStatus", z.object({ errorStatus: z.literal(true) }).strict()],
+  [
+    "op",
     z
       .object({ op: z.enum(OPS), args: z.array(exprSchema).min(1).max(8) })
       .strict(),
+  ],
+  [
+    "fn",
     z
       .object({
         fn: z.enum(FN_NAMES),
         args: z.array(z.union([exprSchema, sepArg, groupAggregateArg])).max(8),
       })
       .strict(),
+  ],
+  [
+    "if",
     z.object({ if: exprSchema, then: exprSchema, else: exprSchema }).strict(),
+  ],
+  [
+    "object",
     z
       .object({
         object: z
@@ -545,19 +634,34 @@ export const exprSchema: z.ZodType<Expr> = z.lazy(() =>
           .refine((o) => Object.keys(o).length <= 40, "at most 40 keys"),
       })
       .strict(),
-    z.object({ array: z.array(exprSchema).max(50) }).strict(),
+  ],
+  ["array", z.object({ array: z.array(exprSchema).max(50) }).strict()],
+  [
+    "call",
     z
       .object({
         call: callTarget,
         args: z.array(exprSchema).max(CALL_MAX_ARGS).optional(),
       })
       .strict(),
-  ]),
+  ],
+];
+
+export const exprSchema: z.ZodType<Expr> = keyedUnion<Expr>(
+  "expression",
+  exprMembers,
+  literalSchema,
 );
 
 // --- Statements -------------------------------------------------------------------------------------------------
 
 export const STEPS_MAX = 40;
+// The most passes of one `repeat` loop. A repeat cannot sit inside another repeat or a forEach, and cannot call
+// another function, so one repeat never starts a second loop. A function that holds a repeat can still be called
+// once for each item of a forEach in another function.
+export const REPEAT_MAX = 1000;
+// The longest single `wait`, in milliseconds.
+export const WAIT_MAX_MS = 10_000;
 export const STEP_MAX_DEPTH = 4;
 export const PARAMS_MAX = 8;
 
@@ -573,6 +677,10 @@ export type Step =
     }
   | { if: Expr; then: Step[]; else?: Step[] }
   | { forEach: Expr; as: string; do: Step[] }
+  // A bounded loop: runs `do` up to `repeat` times, and stops early when `while` is false at the start of a pass.
+  | { repeat: number; while?: Expr; do: Step[] }
+  // Pause for a number of milliseconds.
+  | { wait: number }
   | { throw: string }
   | { return: Expr }
   | { showAlert: Expr; style?: "info" | "success" | "warning" | "error" }
@@ -597,10 +705,11 @@ const safeMessage = z
   .max(300)
   .refine((v) => !RAW_EXPRESSION.test(v), "must not contain template syntax");
 
-export const stepSchema: z.ZodType<Step> = z.lazy(() =>
-  z.union([
-    z.object({ let: localName, value: exprSchema }).strict(),
-    z.object({ set: localName, value: exprSchema }).strict(),
+const stepMembers = (): readonly KeyedMember[] => [
+  ["let", z.object({ let: localName, value: exprSchema }).strict()],
+  ["set", z.object({ set: localName, value: exprSchema }).strict()],
+  [
+    "run",
     z
       .object({
         run: bindingIdentifier,
@@ -612,6 +721,9 @@ export const stepSchema: z.ZodType<Step> = z.lazy(() =>
         onError: z.array(stepSchema).min(1).max(STEPS_MAX).optional(),
       })
       .strict(),
+  ],
+  [
+    "if",
     z
       .object({
         if: exprSchema,
@@ -619,6 +731,9 @@ export const stepSchema: z.ZodType<Step> = z.lazy(() =>
         else: z.array(stepSchema).min(1).max(STEPS_MAX).optional(),
       })
       .strict(),
+  ],
+  [
+    "forEach",
     z
       .object({
         forEach: exprSchema,
@@ -626,8 +741,25 @@ export const stepSchema: z.ZodType<Step> = z.lazy(() =>
         do: z.array(stepSchema).min(1).max(STEPS_MAX),
       })
       .strict(),
-    z.object({ throw: safeMessage }).strict(),
-    z.object({ return: exprSchema }).strict(),
+  ],
+  [
+    "repeat",
+    z
+      .object({
+        repeat: z.number().int().min(1).max(REPEAT_MAX),
+        while: exprSchema.optional(),
+        do: z.array(stepSchema).min(1).max(STEPS_MAX),
+      })
+      .strict(),
+  ],
+  [
+    "wait",
+    z.object({ wait: z.number().int().min(1).max(WAIT_MAX_MS) }).strict(),
+  ],
+  ["throw", z.object({ throw: safeMessage }).strict()],
+  ["return", z.object({ return: exprSchema }).strict()],
+  [
+    "showAlert",
     z
       .object({
         // A literal message, or an expression rendered through String(...) at run time (the corpus shows a
@@ -640,11 +772,17 @@ export const stepSchema: z.ZodType<Step> = z.lazy(() =>
         style: z.enum(["info", "success", "warning", "error"]).optional(),
       })
       .strict(),
-    z.object({ log: exprSchema }).strict(),
+  ],
+  ["log", z.object({ log: exprSchema }).strict()],
+  [
+    "storeValue",
     z.object({ storeValue: storeKeySchema, value: exprSchema }).strict(),
-    z.object({ resetWidget: bindingIdentifier }).strict(),
-    z.object({ showModal: bindingIdentifier }).strict(),
-    z.object({ closeModal: bindingIdentifier }).strict(),
+  ],
+  ["resetWidget", z.object({ resetWidget: bindingIdentifier }).strict()],
+  ["showModal", z.object({ showModal: bindingIdentifier }).strict()],
+  ["closeModal", z.object({ closeModal: bindingIdentifier }).strict()],
+  [
+    "navigate",
     z
       .object({
         navigate: pageNameSchema,
@@ -658,6 +796,9 @@ export const stepSchema: z.ZodType<Step> = z.lazy(() =>
           .optional(),
       })
       .strict(),
+  ],
+  [
+    "call",
     z
       .object({
         call: callTarget,
@@ -665,8 +806,44 @@ export const stepSchema: z.ZodType<Step> = z.lazy(() =>
         into: localName.optional(),
       })
       .strict(),
-  ]),
+  ],
+];
+
+// Parsed by the key that names the step, for the same reason as exprSchema.
+export const stepSchema: z.ZodType<Step> = keyedUnion<Step>(
+  "step",
+  stepMembers,
 );
+
+// The key that names each expression kind and each step kind. An edition that allows only part of the grammar
+// lists every kind as allowed or refused, and its tests read these to find a kind it has not listed.
+export const exprKinds = (): string[] => exprMembers().map(([key]) => key);
+export const stepKinds = (): string[] => stepMembers().map(([key]) => key);
+
+// The keys each kind accepts, by kind. A value is parsed by the first kind whose key it has, so no kind may accept
+// a key that names another kind. A test reads this to check that rule.
+const keysByKind = (
+  members: readonly KeyedMember[],
+): Record<string, string[]> =>
+  Object.fromEntries(
+    members.map(([key, schema]) => {
+      let inner = schema as z.ZodTypeAny & {
+        _def: { schema?: z.ZodTypeAny };
+        shape?: Record<string, unknown>;
+      };
+
+      while (inner.shape === undefined && inner._def.schema !== undefined) {
+        inner = inner._def.schema as typeof inner;
+      }
+
+      return [key, Object.keys(inner.shape ?? {})];
+    }),
+  );
+
+export const exprKindKeys = (): Record<string, string[]> =>
+  keysByKind(exprMembers());
+export const stepKindKeys = (): Record<string, string[]> =>
+  keysByKind(stepMembers());
 
 // --- Validation beyond the schema: arity, scoping, `item` placement, bounds ----------------------------------------
 
@@ -680,6 +857,12 @@ export interface ExprContext {
   // mutual recursion across siblings or objects is not detected).
   self?: string;
   allowItem: boolean;
+  // Set inside the onError steps of a run: { errorStatus } is valid there.
+  inOnError?: boolean;
+  // Set inside the steps of a repeat: another repeat and a call are refused there.
+  inRepeat?: boolean;
+  // Set inside the steps of a forEach: a repeat is refused there.
+  inForEach?: boolean;
 }
 
 function isLiteral(expr: Expr): expr is Literal {
@@ -759,6 +942,11 @@ export function exprProblem(
       return "call is not allowed inside map / filter / some / every / find";
     }
 
+    // A called function can hold a repeat of its own, so the passes would multiply.
+    if (ctx.inRepeat) {
+      return "call is not allowed inside a repeat. Run the queries in the repeat, and call other functions before or after it";
+    }
+
     if (typeof expr.call === "string" && !ctx.functions.has(expr.call)) {
       return `unknown function "${expr.call}" on this object`;
     }
@@ -800,6 +988,12 @@ export function exprProblem(
     return ctx.allowItem
       ? undefined
       : "{ item } is only valid inside map / filter / some / every / find";
+  }
+
+  if ("errorStatus" in expr) {
+    return ctx.inOnError
+      ? undefined
+      : "{ errorStatus } is only valid inside the onError steps of a run";
   }
 
   if ("constant" in expr) {
@@ -990,6 +1184,12 @@ export function exprProblem(
   }
 
   if ("object" in expr) {
+    // JSON.stringify calls a `toJSON` member of the value it writes. With this key, an object could make toJson
+    // (or anything else that writes JSON) call a function the grammar never checked.
+    if (Object.hasOwn(expr.object, "toJSON")) {
+      return '"toJSON" is not allowed as an object key';
+    }
+
     for (const value of Object.values(expr.object)) {
       const problem = exprProblem(value, ctx, depth + 1);
 
@@ -1117,7 +1317,7 @@ function stepProblem(
     if (step.onError) {
       const problem = stepsProblem(
         step.onError,
-        local,
+        { ...local, inOnError: true },
         depth + 1,
         counter,
         undefined,
@@ -1169,7 +1369,33 @@ function stepProblem(
       prefixed(validateExpr(step.forEach, local)) ??
       stepsProblem(
         step.do,
-        { ...local, vars: inner },
+        { ...local, vars: inner, inForEach: true },
+        depth + 1,
+        counter,
+        undefined,
+        `${at}.do`,
+      )
+    );
+  }
+
+  if ("repeat" in step) {
+    if (local.inRepeat) {
+      return `${at}: a repeat cannot be inside another repeat`;
+    }
+
+    // A forEach runs once for each item of a list of any length, so a repeat in it has no fixed cap.
+    if (local.inForEach) {
+      return `${at}: a repeat cannot be inside a forEach`;
+    }
+
+    return (
+      // `while` runs at the start of every pass, so the rules of the loop body apply to it: no call.
+      (step.while === undefined
+        ? undefined
+        : prefixed(validateExpr(step.while, { ...local, inRepeat: true }))) ??
+      stepsProblem(
+        step.do,
+        { ...local, inRepeat: true },
         depth + 1,
         counter,
         undefined,
@@ -1332,6 +1558,72 @@ const WHOLE_OF =
 const ADD_MONTHS =
   "((d, n) => { if (d === null || n === null) { return null; } const day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth() + n); const last = new Date(d.getTime()); last.setMonth(last.getMonth() + 1, 0); d.setDate(Math.min(day, last.getDate())); return d; })";
 
+// The HTTP status of a failed query as a number. The client stores it as text, such as "404" or "404 NOT_FOUND".
+// A value with no leading number, such as a plugin error code, gives null.
+const ERROR_STATUS_OF =
+  '((s) => { const n = Number.parseInt(String(s ?? ""), 10); return Number.isFinite(n) ? n : null; })';
+// The onError blocks being compiled, innermost last. `readsStatus` is set when the block holds { errorStatus }.
+// Compilation is synchronous, so the stack cannot leak into another compile.
+const errorHandlers: { readsStatus: boolean }[] = [];
+
+// Compiles an onError block. `capture` is the statement that goes first in the `catch`, or "" when the block
+// does not read { errorStatus }.
+// - The status is read once, before the handler runs. A rerun of the query in the handler stores a new status
+//   on the query, and that must not change what { errorStatus } gives.
+// - `$s` cannot be shadowed by a local of the handler, because a name of the caller holds no dollar sign. A
+//   nested onError declares its own `$s` in its own `catch` block.
+// - The caller puts the handler in a block of its own after the capture. A handler local with the name of the
+//   query would otherwise be in the same block, and the capture would read it before it is declared.
+function withErrorHandler<T>(
+  query: string,
+  compile: () => T,
+): { compiled: T; capture: string } {
+  const handler = { readsStatus: false };
+
+  errorHandlers.push(handler);
+
+  try {
+    const compiled = compile();
+
+    return {
+      compiled,
+      capture: handler.readsStatus
+        ? `const $s = ${ERROR_STATUS_OF}(${query}.responseMeta?.statusCode);`
+        : "",
+    };
+  } finally {
+    errorHandlers.pop();
+  }
+}
+
+// A column or placeholder name as a key: lower case, with each run of other characters than a-z and 0-9 as one
+// `_`, and no `_` at either end. A name that starts with a digit gets a leading `_`. So "First name" and
+// "first-name" are both first_name, and every key can be read with `get`.
+const KEY_OF =
+  '((name) => { const k = String(name).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, ""); return /^[0-9]/.test(k) ? "_" + k : k; })';
+
+// replaceTokens: fills `[[name]]` and `[[name|fallback]]` in text from an object.
+// - The name is turned into a key with KEY_OF, so `[[First name]]` reads the key first_name.
+// - Only an own key of the object is read. A missing, null or empty value gives the fallback, or nothing.
+// - The regex is fixed, has no nested repeat, and runs in linear time.
+const REPLACE_TOKENS = `((text, values) => { const KEY_OF = ${KEY_OF}; return String(text ?? "").replace(/\\[\\[([^\\[\\]|]+)(?:\\|([^\\[\\]]*))?\\]\\]/g, (match, name, fallback) => { const key = KEY_OF(name); const v = values !== null && typeof values === "object" && Object.hasOwn(values, key) ? values[key] : undefined; return v === undefined || v === null || v === "" ? fallback ?? "" : String(v); }); })`;
+
+// isEmail: text that has the shape of one email address (something@domain.tld, no spaces). It does not prove the
+// address exists. Text over 254 characters is not an address, which also bounds the work of the regex.
+const IS_EMAIL =
+  '((v) => typeof v === "string" && v.length <= 254 && /^[^\\s@]+@[^\\s@.]+(\\.[^\\s@.]+)+$/.test(v))';
+
+export const PARSE_CSV_MAX_CHARS = 5_000_000;
+// parseCsv: CSV text as a list of objects, keyed by the header row. Each header is turned into a key with KEY_OF.
+// A header with no letter or digit is column_<position>. One pass over the text.
+// - A cell may be quoted. A quoted cell may hold commas, line breaks and doubled quotes.
+// - A row with only empty cells is skipped. A missing cell is "".
+// - Two headers that give the same key throw. Without that, the later column would replace the earlier one.
+//   The check keeps its keys in a set (`k`), so it stays linear for a very wide header row.
+// - Object.fromEntries defines each key as an own property, so a header such as __proto__ is only a key.
+// - Text over PARSE_CSV_MAX_CHARS throws.
+const PARSE_CSV = `((text) => { const s = String(text ?? ""); if (s.length > ${PARSE_CSV_MAX_CHARS}) { throw new Error("parseCsv: the text is longer than ${PARSE_CSV_MAX_CHARS} characters"); } const rows = []; let row = []; let cell = ""; let quoted = false; for (let i = s.charCodeAt(0) === 65279 ? 1 : 0; i < s.length; i += 1) { const c = s[i]; if (quoted) { if (c !== "\\"") { cell += c; } else if (s[i + 1] === "\\"") { cell += c; i += 1; } else { quoted = false; } } else if (c === "\\"" && cell === "") { quoted = true; } else if (c === ",") { row.push(cell); cell = ""; } else if (c === "\\n" || c === "\\r") { if (c === "\\r" && s[i + 1] === "\\n") { i += 1; } row.push(cell); cell = ""; rows.push(row); row = []; } else { cell += c; } } if (cell !== "" || row.length > 0) { row.push(cell); rows.push(row); } const filled = rows.filter((cells) => cells.some((v) => v.trim() !== "")); if (filled.length < 2) { return []; } const KEY_OF = ${KEY_OF}; const names = filled[0].map((name, index) => KEY_OF(name) || "column_" + (index + 1)); const k = new Set(); for (const key of names) { if (k.has(key)) { throw new Error("parseCsv: two columns have the name " + key + ". Rename one of them"); } k.add(key); } return filled.slice(1).map((cells) => Object.fromEntries(names.map((name, index) => [name, cells[index] ?? ""]))); })`;
+
 // Refuses to call a query with an undefined parameter (see the run step in compileSteps).
 const PARAMS_GUARD =
   '(($p) => { for (const $k of Object.keys($p)) { if ($p[$k] === undefined) { throw new Error("missing query parameter: " + $k); } } return $p; })';
@@ -1480,6 +1772,14 @@ export function compileExpr(expr: Expr): string {
       return `(await ${callee}(${args}))`;
     }
 
+    // The readable layout reads the counter as `this[$d]`. The editor's linter reports `this.mcpCallDepth` as a
+    // property that does not exist in the object, because the counter is not a declared member. It cannot check a
+    // computed read through a local, so the same guard passes. The one-line layout below keeps its text: a body
+    // with a marker is recognised by that text.
+    if (readableExpressions) {
+      return `(await (async () => { const $d = ${q(CALL_DEPTH_MEMBER)}; if ((this[$d] ?? 0) >= ${CALL_DEPTH_LIMIT}) { throw new Error("JS-object call depth exceeded ${CALL_DEPTH_LIMIT}: a cycle of calls was stopped"); } this[$d] = (this[$d] ?? 0) + 1; try { return await ${callee}(${args}); } finally { this[$d] -= 1; } })())`;
+    }
+
     // An arrow IIFE keeps `this` (the JS object) and lets the guard wrap the awaited call as one expression. The
     // counter is checked BEFORE it is incremented and is never reset: every frame that incremented also decrements
     // in its finally, so the counter returns to exactly 0 after a trip (a reset-then-throw would leave it at -LIMIT
@@ -1508,6 +1808,19 @@ export function compileExpr(expr: Expr): string {
   }
 
   if ("constant" in expr) return `this.${expr.constant}`;
+
+  if ("errorStatus" in expr) {
+    const handler = errorHandlers[errorHandlers.length - 1];
+
+    // exprProblem refuses the node outside onError, so this only guards a direct caller.
+    if (handler === undefined) {
+      throw new Error("{ errorStatus } is only valid inside onError");
+    }
+
+    handler.readsStatus = true;
+
+    return "$s";
+  }
 
   if ("store" in expr) return `appsmith.store.${expr.store}`;
 
@@ -1706,6 +2019,21 @@ export function compileExpr(expr: Expr): string {
         return `((a, b) => { if (a === null || b === null) { return null; } a.setHours(0, 0, 0, 0); b.setHours(0, 0, 0, 0); return Math.round((b.getTime() - a.getTime()) / 86400000); })(${LOCAL_DATE_OF}(${a[0]}), ${LOCAL_DATE_OF}(${a[1]}))`;
       case "isoDate":
         return `((d) => d === null ? null : String(d.getFullYear()).padStart(4, "0") + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"))(${LOCAL_DATE_OF}(${a[0]}))`;
+      case "toJson":
+        // JSON.stringify gives undefined for a missing value. The text "null" keeps the result a string.
+        return `((v) => v === undefined ? "null" : JSON.stringify(v))(${a[0]})`;
+      case "concatArrays":
+        return `[${a.join(", ")}].flatMap(${ARRAY_OF})`;
+      case "flatten":
+        return `${list(0)}.flat()`;
+      case "replaceTokens":
+        return `${REPLACE_TOKENS}(${a[0]}, ${a[1]})`;
+      case "parseCsv":
+        return `${PARSE_CSV}(${a[0]})`;
+      case "contains":
+        return `${text(0)}.includes(${text(1)})`;
+      case "isEmail":
+        return `${IS_EMAIL}(${a[0]})`;
       case "formatDate":
         return compileFormatDate(
           a[0],
@@ -1757,12 +2085,26 @@ export function compileStepsBlock(steps: Step[], indent: string): string[] {
       // do not clash. Without parameters there is no $a, so no extra block is needed.
       const tryCatch = (at: string) => {
         const deeper = `${at}\t`;
+        const compileHandler = (handlerIndent: string) =>
+          withErrorHandler(step.run, () =>
+            compileStepsBlock(step.onError ?? [], handlerIndent),
+          );
+        const plain = compileHandler(deeper);
+        // A handler that reads { errorStatus } is compiled again, one level deeper, for its own block.
+        const recover = plain.capture
+          ? [
+              `${deeper}${plain.capture}`,
+              `${deeper}{`,
+              ...compileHandler(`${deeper}\t`).compiled,
+              `${deeper}}`,
+            ]
+          : plain.compiled;
 
         return [
           `${at}try {`,
           `${deeper}${attempt}`,
           `${at}} catch ($e) {`,
-          ...compileStepsBlock(step.onError ?? [], deeper),
+          ...recover,
           `${at}}`,
         ].join("\n");
       };
@@ -1828,6 +2170,19 @@ export function compileStepsBlock(steps: Step[], indent: string): string[] {
           body(step.do),
         ),
       );
+    } else if ("repeat" in step) {
+      statements.push(
+        block(`for (let $i = 0; $i < ${step.repeat}; $i += 1)`, [
+          ...(step.while === undefined
+            ? []
+            : [
+                `${inner}if (!(${stripOuterParens(compileExpr(step.while))})) {`,
+                `${inner}\tbreak;`,
+                `${inner}}`,
+              ]),
+          ...body(step.do),
+        ]),
+      );
     } else {
       // Every other statement is a single line, identical to the one-line layout.
       for (const line of compileSteps([step])) {
@@ -1868,7 +2223,12 @@ export function compileSteps(steps: Step[]): string[] {
         const attempt = step.into
           ? `${step.into} = await ${step.run}.run(${args});`
           : `await ${step.run}.run(${args});`;
-        const recover = compileSteps(step.onError).join(" ");
+        const handler = withErrorHandler(step.run, () =>
+          compileSteps(step.onError ?? []).join(" "),
+        );
+        const recover = handler.capture
+          ? `${handler.capture} { ${handler.compiled} }`
+          : handler.compiled;
         const prelude = step.with ? `const $a = ${params}; ` : "";
 
         lines.push(
@@ -1888,6 +2248,21 @@ export function compileSteps(steps: Step[]): string[] {
     } else if ("forEach" in step) {
       lines.push(
         `for (let ${step.as} of ${ARRAY_OF}(${compileExpr(step.forEach)})) { ${compileSteps(step.do).join(" ")} }`,
+      );
+    } else if ("repeat" in step) {
+      // `$i` cannot collide with a name of the caller (identifiers admit no dollar sign). The count is a checked
+      // whole number, so the loop always ends.
+      const guard =
+        step.while === undefined
+          ? ""
+          : `if (!(${compileExpr(step.while)})) { break; } `;
+
+      lines.push(
+        `for (let $i = 0; $i < ${step.repeat}; $i += 1) { ${guard}${compileSteps(step.do).join(" ")} }`,
+      );
+    } else if ("wait" in step) {
+      lines.push(
+        `await new Promise((resolve) => setTimeout(resolve, ${step.wait}));`,
       );
     } else if ("throw" in step) {
       lines.push(`throw new Error(${q(step.throw)});`);

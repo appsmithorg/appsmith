@@ -20,10 +20,9 @@
         <dependency>
             <groupId>org.postgresql</groupId>
             <artifactId>postgresql</artifactId>
-            <!-- Overriding Spring Boot's managed version (42.7.10) to pull in the fix for CVE-2026-42198
-                 (SCRAM-SHA-256 PBKDF2 client-side DoS via malicious PostgreSQL servers).
-                 Remove once Spring Boot manages org.postgresql:postgresql >= 42.7.11. -->
-            <version>42.7.12</version>
+            <!-- Overrides the version that Spring Boot manages. 42.7.15 has security fixes that 42.7.14 and earlier
+                 lack. Remove this version once Spring Boot manages 42.7.15 or later. -->
+            <version>42.7.15</version>
         </dependency>
 
         <dependency>
@@ -54,6 +53,12 @@
         <dependency>
             <groupId>org.assertj</groupId>
             <artifactId>assertj-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.mockito</groupId>
+            <artifactId>mockito-junit-jupiter</artifactId>
+            <version>${mockito.version}</version>
             <scope>test</scope>
         </dependency>
 

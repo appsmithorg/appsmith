@@ -56,6 +56,24 @@ public class User extends BaseDomain implements UserDetails, OidcUser {
     @JsonView(Views.Public.class)
     private Boolean isEnabled = true;
 
+    // An operator sets this to keep the account signed out. No sign-in path, activation link or invitation clears it.
+    // `isEnabled` = false means only that the account is not activated yet, and a sign-in or a link can activate it.
+    @JsonView(Views.Internal.class)
+    private Boolean isBlocked;
+
+    // Set in the same write that removes the account's unproven password at a first SSO sign-in
+    // (SsoIdentityLinkService). An access reset is then pending: it ends the account's sessions and revokes its MCP
+    // tokens, and clears this field. While it is set, no new MCP token is issued for the account, and every SSO
+    // sign-in to the account runs the access reset first.
+    @JsonView(Views.Internal.class)
+    private Instant accessResetPendingSince;
+
+    // The generation of the account's MCP tokens. A token is accepted only while it carries this value
+    // (McpToken.generation). The write that marks an access reset as pending raises it, so every token issued before
+    // stops being accepted with that write. Missing counts as 0.
+    @JsonView(Views.Internal.class)
+    private Integer mcpTokenGeneration;
+
     @JsonView(Views.Public.class)
     private Boolean emailVerificationRequired;
 
@@ -121,7 +139,8 @@ public class User extends BaseDomain implements UserDetails, OidcUser {
     @Override
     @JsonView(Views.Public.class)
     public boolean isAccountNonLocked() {
-        return this.isEnabled;
+        // Form login refuses a locked account before it checks the password.
+        return this.isEnabled && !isBlocked();
     }
 
     @Override
@@ -161,6 +180,13 @@ public class User extends BaseDomain implements UserDetails, OidcUser {
     @JsonView(Views.Internal.class)
     public boolean isAnonymous() {
         return Boolean.TRUE.equals(isAnonymous);
+    }
+
+    /** Whether an operator blocked the account. Every sign-in path refuses a blocked account. */
+    @Transient
+    @JsonView(Views.Internal.class)
+    public boolean isBlocked() {
+        return Boolean.TRUE.equals(isBlocked);
     }
 
     @Transient

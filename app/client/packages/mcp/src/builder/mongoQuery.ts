@@ -2,8 +2,11 @@ import { z } from "zod";
 import {
   ISO_DATE,
   isoDateLiteral,
+  expectedShapes,
   RAW_EXPRESSION,
   storedId,
+  VALUE_SHAPES,
+  withValueShorthand,
 } from "./schema.js";
 
 // M4-T2 create_mongo_query — a STRUCTURED MongoDB query builder, the NoSQL analog of create_query. The agent never
@@ -140,12 +143,19 @@ const paramRef = z
     as: z.enum(["date"]).optional(),
   })
   .strict();
-const valueRef = z.union([
-  z.object({ literal: literalScalar }).strict(),
-  z.object({ date: dateLiteral }).strict(),
-  widgetRef,
-  paramRef,
-]);
+const valueRef = withValueShorthand(
+  z.union(
+    [
+      z.object({ literal: literalScalar }).strict(),
+      z.object({ date: dateLiteral }).strict(),
+      widgetRef,
+      paramRef,
+    ],
+    expectedShapes(
+      `${VALUE_SHAPES}, { date: <YYYY-MM-DD or ISO date-time> } or { param: <name> }`,
+    ),
+  ),
+);
 // `in` / `nin` take a literal LIST (each element a scalar literal) or a widget reference to an array-valued property
 // (a multiselect's selectedOptionValues) that smart substitution serializes as a JSON array.
 const listValueRef = z.union([

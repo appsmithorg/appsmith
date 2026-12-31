@@ -497,7 +497,7 @@ describe("GitGateCache — the binding per-session caching rules", () => {
     let now = 1_000;
     const cache = new GitGateCache(() => now);
 
-    cache.set("app1", { connected: true, branchName: "feature/x" });
+    cache.set("app1", { connected: true, branchName: "feature/x" }, true);
     now += 10 * GIT_GATE_NOT_CONNECTED_TTL_MS;
 
     expect(cache.get("app1")).toEqual({
@@ -510,7 +510,7 @@ describe("GitGateCache — the binding per-session caching rules", () => {
     let now = 1_000;
     const cache = new GitGateCache(() => now);
 
-    cache.set("app1", { connected: false });
+    cache.set("app1", { connected: false }, false);
     now += GIT_GATE_NOT_CONNECTED_TTL_MS - 1;
     expect(cache.get("app1")).toEqual({ connected: false });
 
@@ -521,9 +521,60 @@ describe("GitGateCache — the binding per-session caching rules", () => {
   it("never caches a connected-but-branchless stub", () => {
     const cache = new GitGateCache(() => 1_000);
 
-    cache.set("app1", { connected: true });
+    cache.set("app1", { connected: true }, true);
 
     expect(cache.get("app1")).toBeUndefined();
+  });
+
+  it("applicationOf answers the application kept with the state, and nothing once the state expires", () => {
+    let now = 1_000;
+    const cache = new GitGateCache(() => now);
+    const application = { id: "app1" };
+
+    expect(cache.applicationOf("app1")).toBeUndefined();
+
+    cache.set("app1", { connected: false }, false, application);
+    expect(cache.applicationOf("app1")).toBe(application);
+
+    // A state cached with no application has none.
+    cache.set("app2", { connected: false }, false);
+    expect(cache.applicationOf("app2")).toBeUndefined();
+
+    // A state that is never cached keeps no application.
+    cache.set("app3", { connected: true }, true, application);
+    expect(cache.applicationOf("app3")).toBeUndefined();
+
+    now += GIT_GATE_NOT_CONNECTED_TTL_MS;
+    expect(cache.get("app1")).toBeUndefined();
+    expect(cache.applicationOf("app1")).toBeUndefined();
+  });
+
+  it("setApplication adds the application without changing the state or when it expires", () => {
+    let now = 1_000;
+    const cache = new GitGateCache(() => now);
+    const application = { id: "app1" };
+
+    // Nothing is cached for the application yet, so nothing is kept.
+    cache.setApplication("app1", application);
+    expect(cache.get("app1")).toBeUndefined();
+    expect(cache.applicationOf("app1")).toBeUndefined();
+
+    cache.set("app1", { connected: false }, false);
+    now += GIT_GATE_NOT_CONNECTED_TTL_MS - 1;
+    cache.setApplication("app1", application);
+
+    expect(cache.applicationOf("app1")).toBe(application);
+    expect(cache.get("app1")).toEqual({ connected: false });
+    expect(cache.currentEvaluationOf("app1")).toBe(false);
+
+    // The state still expires at its first deadline, and the application goes with it.
+    now += 1;
+    expect(cache.get("app1")).toBeUndefined();
+    expect(cache.applicationOf("app1")).toBeUndefined();
+
+    // An expired state takes no application.
+    cache.setApplication("app1", application);
+    expect(cache.applicationOf("app1")).toBeUndefined();
   });
 });
 

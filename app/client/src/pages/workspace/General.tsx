@@ -7,7 +7,7 @@ import {
 } from "ee/actions/workspaceActions";
 import type { SaveWorkspaceRequest } from "ee/api/WorkspaceApi";
 import { debounce } from "lodash";
-import { Input } from "@appsmith/ads";
+import { Input, toast } from "@appsmith/ads";
 import { useSelector, useDispatch } from "react-redux";
 import {
   getCurrentError,
@@ -24,6 +24,14 @@ import {
   selectedWorkspaceLoadingStates,
 } from "ee/selectors/selectedWorkspaceSelectors";
 import type { AxiosProgressEvent } from "axios";
+import { convertSvgLogoToPng } from "utils/convertSvgLogoToPng";
+import {
+  createMessage,
+  LOGO_SVG_CONVERSION_ERROR,
+} from "ee/constants/messages";
+
+/** Largest workspace logo, in KB. The picker applies it to the picked file. */
+const MAX_LOGO_KB = 250;
 
 // This wrapper ensures that the scroll behaviour is consistent with the other tabs
 const ScrollWrapper = styled.div`
@@ -152,6 +160,7 @@ export function GeneralSettings() {
     file: File,
     setProgress: SetProgress,
     onUpload: UploadCallback,
+    onError?: () => void,
   ) => {
     const progress = (progressEvent: AxiosProgressEvent) => {
       if (progressEvent.total) {
@@ -172,8 +181,17 @@ export function GeneralSettings() {
         id: workspaceId as string,
         logo: file,
         progress: progress,
+        onError,
       }),
     );
+  };
+
+  // An SVG becomes a PNG before the picker previews and uploads it.
+  const prepareLogo = async (file: File) =>
+    convertSvgLogoToPng(file, MAX_LOGO_KB);
+
+  const onPrepareLogoError = () => {
+    toast.show(createMessage(LOGO_SVG_CONVERSION_ERROR), { kind: "error" });
   };
 
   const DeleteLogo = () => {
@@ -223,6 +241,8 @@ export function GeneralSettings() {
                 fileUploader={FileUploader}
                 logoUploadError={logoUploadError.message}
                 onFileRemoved={DeleteLogo}
+                onPrepareFileError={onPrepareLogoError}
+                prepareFile={prepareLogo}
                 url={currentWorkspace && currentWorkspace.logoUrl}
               />
             )}

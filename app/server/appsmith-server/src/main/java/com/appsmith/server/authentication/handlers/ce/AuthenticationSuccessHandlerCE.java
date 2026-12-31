@@ -6,12 +6,12 @@ import com.appsmith.server.constants.FieldName;
 import com.appsmith.server.constants.RateLimitConstants;
 import com.appsmith.server.constants.Security;
 import com.appsmith.server.domains.Application;
-import com.appsmith.server.domains.LoginSource;
 import com.appsmith.server.domains.User;
 import com.appsmith.server.dtos.ResendEmailVerificationDTO;
 import com.appsmith.server.helpers.RedirectHelper;
 import com.appsmith.server.helpers.UserSignupHelper;
 import com.appsmith.server.helpers.WorkspaceServiceHelper;
+import com.appsmith.server.helpers.ce.bridge.Bridge;
 import com.appsmith.server.instanceconfigs.helpers.InstanceVariablesHelper;
 import com.appsmith.server.ratelimiting.RateLimitService;
 import com.appsmith.server.repositories.UserRepository;
@@ -32,7 +32,6 @@ import org.springframework.security.web.server.WebFilterExchange;
 import org.springframework.security.web.server.authentication.ServerAuthenticationSuccessHandler;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
-import reactor.core.scheduler.Schedulers;
 
 import java.net.URI;
 import java.net.URLDecoder;
@@ -51,6 +50,13 @@ import static org.springframework.security.web.server.context.WebSessionServerSe
 @RequiredArgsConstructor
 public class AuthenticationSuccessHandlerCE implements ServerAuthenticationSuccessHandler {
 
+    /** Where a failed form login is sent. */
+    private static final String FORM_LOGIN_REFUSED_URL = "/user/login?error=true";
+
+    /** The exchange attribute that keeps the answer of {@link #formLoginStands} for the request. */
+    private static final String FORM_LOGIN_STANDS_ATTRIBUTE =
+            AuthenticationSuccessHandlerCE.class.getName() + ".formLoginStands";
+
     private final ServerRedirectStrategy redirectStrategy = new DefaultServerRedirectStrategy();
     private final RedirectHelper redirectHelper;
     private final SessionUserService sessionUserService;
@@ -64,6 +70,17 @@ public class AuthenticationSuccessHandlerCE implements ServerAuthenticationSucce
     private final WorkspaceServiceHelper workspaceServiceHelper;
     private final InstanceVariablesHelper instanceVariablesHelper;
     private final UserSignupHelper userSignupHelper;
+
+    /**
+     * Stores whether the account needs email verification, in one write that changes only that field and applies only
+     * while the account is not blocked, so a block set during this sign-in stays. Returns {@code required}.
+     */
+    private Mono<Boolean> storeEmailVerificationRequired(User user, Boolean required) {
+        user.setEmailVerificationRequired(required);
+        return userRepository
+                .updateUnlessBlocked(user.getId(), Bridge.update().set(User.Fields.emailVerificationRequired, required))
+                .thenReturn(required);
+    }
 
     private Mono<Boolean> isVerificationRequired(String userEmail, String method) {
         Mono<Boolean> emailVerificationEnabledMono =
@@ -79,15 +96,9 @@ public class AuthenticationSuccessHandlerCE implements ServerAuthenticationSucce
             verificationRequiredMono = emailVerificationEnabledMono.flatMap(emailVerificationEnabled -> {
                 // email verification is not enabled at the org, so verification not required
                 if (!TRUE.equals(emailVerificationEnabled)) {
-                    return userMono.flatMap(user -> {
-                        user.setEmailVerificationRequired(FALSE);
-                        return userRepository.save(user).then(Mono.just(FALSE));
-                    });
+                    return userMono.flatMap(user -> storeEmailVerificationRequired(user, FALSE));
                 } else {
-                    return userMono.flatMap(user -> {
-                        user.setEmailVerificationRequired(TRUE);
-                        return userRepository.save(user).then(Mono.just(TRUE));
-                    });
+                    return userMono.flatMap(user -> storeEmailVerificationRequired(user, TRUE));
                 }
             });
         } else if ("login".equals(method)) {
@@ -100,8 +111,7 @@ public class AuthenticationSuccessHandlerCE implements ServerAuthenticationSucce
                     return emailVerificationEnabledMono.flatMap(emailVerificationEnabled -> {
                         // email verification not enabled
                         if (!TRUE.equals(emailVerificationEnabled)) {
-                            user.setEmailVerificationRequired(FALSE);
-                            return userRepository.save(user).then(Mono.just(FALSE));
+                            return storeEmailVerificationRequired(user, FALSE);
                         } else {
                             // scenario when at the time of signup, the email verification was disabled but later on
                             // turned on, now when this user logs in, it will not be prompted to verify
@@ -110,8 +120,7 @@ public class AuthenticationSuccessHandlerCE implements ServerAuthenticationSucce
                             if (!TRUE.equals(user.getEmailVerificationRequired())) {
                                 return Mono.just(FALSE);
                             } else {
-                                user.setEmailVerificationRequired(TRUE);
-                                return userRepository.save(user).then(Mono.just(TRUE));
+                                return storeEmailVerificationRequired(user, TRUE);
                             }
                         }
                     });
@@ -235,7 +244,74 @@ public class AuthenticationSuccessHandlerCE implements ServerAuthenticationSucce
         return redirectionMono;
     }
 
+    /**
+     * Whether the sign-in may go on. It may not for a form login whose account no longer holds a password: the login
+     * was checked against the password before its session was stored, and a first SSO sign-in can remove an unproven
+     * password in between ({@code SsoIdentityLinkService}). The session, already stored, is then ended and the
+     * browser is sent where a failed login goes. The session is ended too when the account cannot be read. A removal
+     * after this read finds the stored session and ends it.
+     *
+     * <p>Every entry of the handler asks this before any other step, so a refused login resets no counter, sends no
+     * event and ends no other session. The answer is kept on the exchange, so the account is read once per request.
+     */
+    protected Mono<Boolean> formLoginStands(
+            WebFilterExchange webFilterExchange, Authentication authentication, boolean isFromSignup) {
+        if (authentication instanceof OAuth2AuthenticationToken || isFromSignup) {
+            return Mono.just(TRUE);
+        }
+        ServerWebExchange exchange = webFilterExchange.getExchange();
+        Boolean answered = exchange.getAttribute(FORM_LOGIN_STANDS_ATTRIBUTE);
+        if (answered != null) {
+            return Mono.just(answered);
+        }
+        User user = (User) authentication.getPrincipal();
+        return userRepository
+                .findById(user.getId())
+                .map(stored -> stored.getPassword() != null)
+                .defaultIfEmpty(FALSE)
+                // The stored session is not kept for a login that could not be checked.
+                .onErrorResume(error -> endSession(webFilterExchange).then(Mono.error(error)))
+                .flatMap(stands -> {
+                    exchange.getAttributes().put(FORM_LOGIN_STANDS_ATTRIBUTE, stands);
+                    return TRUE.equals(stands)
+                            ? Mono.just(TRUE)
+                            : refuseFormLogin(webFilterExchange, user).thenReturn(FALSE);
+                });
+    }
+
+    /** Ends the session the form login stored and answers as a failed login does. */
+    private Mono<Void> refuseFormLogin(WebFilterExchange webFilterExchange, User user) {
+        log.warn("Form login refused: the password of user {} was removed during the login", user.getId());
+        return endSession(webFilterExchange)
+                .then(redirectStrategy.sendRedirect(
+                        webFilterExchange.getExchange(), URI.create(FORM_LOGIN_REFUSED_URL)));
+    }
+
+    private static Mono<Void> endSession(WebFilterExchange webFilterExchange) {
+        return webFilterExchange.getExchange().getSession().flatMap(webSession -> {
+            webSession.getAttributes().remove(DEFAULT_SPRING_SECURITY_CONTEXT_ATTR_NAME);
+            return webSession.invalidate();
+        });
+    }
+
     public Mono<Void> onAuthenticationSuccess(
+            WebFilterExchange webFilterExchange,
+            Authentication authentication,
+            boolean createDefaultApplication,
+            boolean isFromSignup,
+            String defaultWorkspaceId) {
+        return formLoginStands(webFilterExchange, authentication, isFromSignup)
+                .flatMap(stands -> TRUE.equals(stands)
+                        ? completeSignIn(
+                                webFilterExchange,
+                                authentication,
+                                createDefaultApplication,
+                                isFromSignup,
+                                defaultWorkspaceId)
+                        : Mono.<Void>empty());
+    }
+
+    private Mono<Void> completeSignIn(
             WebFilterExchange webFilterExchange,
             Authentication authentication,
             boolean createDefaultApplication,
@@ -255,21 +331,9 @@ public class AuthenticationSuccessHandlerCE implements ServerAuthenticationSucce
             // If the user object was created within the last 5 seconds, we treat it as a new user.
             isFromSignup = user.getCreatedAt().isAfter(Instant.now().minusSeconds(5));
 
-            // Check the existing login source with the authentication source and then update the login source,
-            // if they are not the same.
-            // Also, since this is OAuth2 authentication, we remove the password from user resource object, in order to
-            // invalidate any password which may have been set during a form login.
-            LoginSource authenticationLoginSource = LoginSource.fromString(
-                    ((OAuth2AuthenticationToken) authentication).getAuthorizedClientRegistrationId());
-            if (!authenticationLoginSource.equals(user.getSource())) {
-                user.setPassword(null);
-                user.setSource(authenticationLoginSource);
-                // Update the user in separate thread
-                userRepository
-                        .save(user)
-                        .subscribeOn(Schedulers.boundedElastic())
-                        .subscribe();
-            }
+            // The account's password and login source are not changed here. A sign-in that links an existing account
+            // changes them where it is linked (SsoIdentityLinkService), and only when the account's email was never
+            // verified.
             if (isFromSignup) {
                 final boolean isFromSignupFinal = isFromSignup;
                 redirectionMono = workspaceServiceHelper

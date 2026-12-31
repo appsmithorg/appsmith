@@ -13,8 +13,8 @@ import { ASSETS_CDN_URL } from "constants/ThirdPartyConstants";
 import { getAssetUrl } from "ee/utils/airgapHelpers";
 import { LightModeTheme } from "@appsmith/wds-theming";
 
-/** MIME types allowed for the instance branding logo. The server rejects SVG. */
-export const LOGO_IMAGE_TYPES = ["image/jpeg", "image/png"];
+/** MIME types allowed for the instance branding logo. */
+export const LOGO_IMAGE_TYPES = ["image/jpeg", "image/png", "image/svg+xml"];
 
 const FAVICON_MAX_WIDTH = 48;
 const FAVICON_MAX_HEIGHT = 48;
@@ -97,7 +97,7 @@ export function createBrandColorsFromPrimaryColor(
  *
  *  checks:
  *  1. file size max 2MB
- *  2. file type - jpg, or png
+ *  2. file type - jpg, png or svg
  *
  * @param e
  * @param callback

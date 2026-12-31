@@ -3,6 +3,7 @@ import { getAnvilWidgetDOMId } from "layoutSystems/common/utils/LayoutElementPos
 import { LayoutSystemTypes } from "layoutSystems/types";
 import { selectFeatureFlagCheck } from "ee/selectors/featureFlagsSelectors";
 import { FEATURE_FLAG } from "ee/entities/FeatureFlag";
+import { getPersistedPositioningType } from "ee/selectors/layoutPositioningSelectors";
 
 /**
  * The Anvil isolation boundary (M0).
@@ -27,9 +28,7 @@ const isAnvilEnabled = (state: DefaultRootState) =>
  * @returns The layout system type.
  */
 export const getLayoutSystemType = (state: DefaultRootState) => {
-  const applicationLayoutSystemType =
-    state.ui.applications?.currentApplication?.applicationDetail?.appPositioning
-      ?.type;
+  const applicationLayoutSystemType = getPersistedPositioningType(state);
 
   // Check if the application has a defined appPositioning type
   if (applicationLayoutSystemType) {

@@ -9,7 +9,10 @@ import type { SaveActionNameParams } from "PluginActionEditor";
 import type { ReduxAction } from "actions/ReduxActionTypes";
 import type { JSAction, JSCollection } from "entities/JSCollection";
 import type { DropdownOnSelect } from "@appsmith/ads-old";
+import { Divider, Flex } from "@appsmith/ads";
 import { createMessage, JS_EDITOR_SETTINGS } from "ee/constants/messages";
+import { JSFormatCode } from "pages/Editor/JSEditor/JSEditorToolbar/components/JSFormatCode";
+import { JSFormatOnSaveSetting } from "pages/Editor/JSEditor/JSEditorToolbar/components/JSFormatOnSaveSetting";
 import { JSFunctionSettings } from "pages/Editor/JSEditor/JSEditorToolbar/components/JSFunctionSettings";
 import { convertJSActionsToDropdownOptions } from "pages/Editor/JSEditor/JSEditorToolbar/utils";
 import { JSObjectNameEditor } from "pages/Editor/JSEditor/JSEditorToolbar/JSObjectNameEditor";
@@ -70,6 +73,10 @@ export const JSEditorToolbar = (props: Props) => {
             showTooltip={!props.selected.data}
           />
         </div>
+        <JSFormatCode
+          disabled={!props.changePermitted}
+          jsCollectionId={props.jsCollection.id}
+        />
         {props.showSettings ? (
           <ToolbarSettingsPopover
             dataTestId={"t--js-settings-trigger"}
@@ -78,11 +85,15 @@ export const JSEditorToolbar = (props: Props) => {
             popoverWidth="345px"
             title={createMessage(JS_EDITOR_SETTINGS.TITLE)}
           >
-            <JSFunctionSettings
-              actions={props.jsActions}
-              disabled={!props.changePermitted}
-              onUpdateSettings={props.onUpdateSettings}
-            />
+            <Flex flexDirection="column" gap="spaces-4" w="100%">
+              <JSFunctionSettings
+                actions={props.jsActions}
+                disabled={!props.changePermitted}
+                onUpdateSettings={props.onUpdateSettings}
+              />
+              <Divider />
+              <JSFormatOnSaveSetting />
+            </Flex>
           </ToolbarSettingsPopover>
         ) : null}
 

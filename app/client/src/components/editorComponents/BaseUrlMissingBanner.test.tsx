@@ -6,7 +6,17 @@ import configureStore from "redux-mock-store";
 import { ThemeProvider } from "styled-components";
 import { BrowserRouter as Router } from "react-router-dom";
 import { lightTheme } from "selectors/themeSelectors";
+import { fireEvent, render as renderWithTestUtils } from "test/testUtils";
+import { testStore } from "store";
+import type { CampaignBannerData } from "entities/CampaignBanner";
+import { DefaultCurrentUserDetails } from "constants/userConstants";
+import PageHeader from "pages/common/PageHeader";
 import BaseUrlMissingBanner from "./BaseUrlMissingBanner";
+
+jest.mock("pages/common/SearchBar/EntitySearchBar", () => ({
+  __esModule: true,
+  default: () => null,
+}));
 
 const mockStore = configureStore([]);
 
@@ -80,5 +90,90 @@ describe("BaseUrlMissingBanner — GHSA-j9gf-vw2f-9hrw", () => {
     const { container } = renderBanner(SUPER_ADMIN);
 
     expect(container.firstChild).toBeNull();
+  });
+});
+
+describe("BaseUrlMissingBanner and campaign banner", () => {
+  const CAMPAIGN_BANNER = "t--campaign-banner";
+  const BASE_URL_BANNER = "t--base-url-missing-banner";
+  const critical: CampaignBannerData = {
+    key: "a",
+    title: "Critical",
+    tone: "CRITICAL",
+  };
+
+  const renderPageHeader = (url: string, banners: CampaignBannerData[]) => {
+    const base = testStore({}).getState();
+    const store = testStore({
+      ...base,
+      organization: {
+        ...base.organization,
+        organizationConfiguration: {
+          ...base.organization.organizationConfiguration,
+          instanceBaseUrlConfigurationHealthy: false,
+        },
+      },
+      ui: {
+        ...base.ui,
+        users: {
+          ...base.ui.users,
+          currentUser: { ...DefaultCurrentUserDetails, ...SUPER_ADMIN },
+        },
+        campaignBanners: { banners, dismissedKeys: [] },
+      },
+    });
+
+    return renderWithTestUtils(
+      <Provider store={store}>
+        <PageHeader />
+      </Provider>,
+      { url },
+    );
+  };
+
+  it("shows the base-URL bar when there is no campaign banner", () => {
+    renderPageHeader("/applications", []);
+
+    expect(screen.getByTestId(BASE_URL_BANNER)).toBeInTheDocument();
+    expect(screen.queryByTestId(CAMPAIGN_BANNER)).not.toBeInTheDocument();
+  });
+
+  it("hides the base-URL bar behind a CRITICAL campaign banner", () => {
+    renderPageHeader("/applications", [critical]);
+
+    expect(screen.getByTestId(CAMPAIGN_BANNER)).toBeInTheDocument();
+    expect(screen.queryByTestId(BASE_URL_BANNER)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("t--billing-banner")).not.toBeInTheDocument();
+  });
+
+  it("keeps the base-URL bar before a non-critical campaign banner", () => {
+    renderPageHeader("/applications", [{ ...critical, tone: "WARNING" }]);
+
+    expect(screen.getByTestId(BASE_URL_BANNER)).toBeInTheDocument();
+    expect(screen.queryByTestId(CAMPAIGN_BANNER)).not.toBeInTheDocument();
+  });
+
+  it("keeps the base-URL bar before a CRITICAL campaign banner that cannot be closed", () => {
+    renderPageHeader("/applications", [{ ...critical, dismissMode: "NONE" }]);
+
+    expect(screen.getByTestId(BASE_URL_BANNER)).toBeInTheDocument();
+    expect(screen.queryByTestId(CAMPAIGN_BANNER)).not.toBeInTheDocument();
+  });
+
+  it("shows the base-URL bar again after the campaign banner is closed", () => {
+    renderPageHeader("/applications", [critical]);
+    expect(screen.queryByTestId(BASE_URL_BANNER)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    expect(screen.getByTestId(BASE_URL_BANNER)).toBeVisible();
+    expect(screen.queryByTestId(CAMPAIGN_BANNER)).not.toBeInTheDocument();
+  });
+
+  it("keeps the base-URL bar on other routes", () => {
+    renderPageHeader("/license", [critical]);
+
+    expect(screen.getByTestId(BASE_URL_BANNER)).toBeInTheDocument();
+    expect(screen.queryByTestId(CAMPAIGN_BANNER)).not.toBeInTheDocument();
   });
 });

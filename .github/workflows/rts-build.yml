@@ -36,7 +36,7 @@ defaults:
     working-directory: app/client/packages/rts
 
 jobs:
-  build:
+  rts-build:
     runs-on: ubuntu-latest
     # Only run this workflow for internally triggered events
     if: |

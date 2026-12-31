@@ -93,5 +93,9 @@ public class McpTokenCache {
         return ttl;
     }
 
-    public record Entry(String userId, String tokenHash, Instant expiresAt) {}
+    /**
+     * @param generation the token's {@code McpToken.generation}; null in an entry written before the field existed,
+     *     which counts as 0
+     */
+    public record Entry(String userId, String tokenHash, Instant expiresAt, Integer generation) {}
 }

@@ -2,7 +2,8 @@
 #
 # By default the chart leaves the SAML engine unset, so Appsmith chooses it at
 # startup from the stored SAML state and uses native SAML once it can serve
-# sign-in (APP-16595). An engine set in the values is always written.
+# sign-in (APP-16595). An engine set in the values is always written. Appsmith
+# ignores it from v2.9.0 on, but the chart also serves v2.8.x images.
 
 suite: SAML engine
 templates:

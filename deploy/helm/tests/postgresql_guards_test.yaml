@@ -1,0 +1,65 @@
+# Tests for the PostgreSQL and Keycloak checks in import.yaml.
+#
+# Appsmith v2.8.x and older run Keycloak, which needs PostgreSQL for
+# autoscaling. Appsmith v2.9.0 and later have no Keycloak, and their real-time
+# server still uses PostgreSQL. The chart cannot tell which version the image
+# has, so it must install both.
+
+suite: PostgreSQL and Keycloak checks
+templates:
+  - import.yaml
+  - configMap.yaml
+  - headless-svc.yaml
+tests:
+  - it: allows the bundled PostgreSQL while Keycloak is turned off
+    set:
+      applicationConfig:
+        APPSMITH_DISABLE_EMBEDDED_KEYCLOAK: "1"
+    template: configMap.yaml
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: data.APPSMITH_KEYCLOAK_DB_URL
+          value: RELEASE-NAME-postgresql.NAMESPACE.svc.cluster.local:5432/keycloak
+
+  - it: names both ways out when autoscaling has Keycloak on and no PostgreSQL
+    set:
+      autoscaling:
+        enabled: true
+      postgresql:
+        enabled: false
+      applicationConfig:
+        APPSMITH_DISABLE_EMBEDDED_KEYCLOAK: "0"
+    template: import.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "Enable postgresql or set APPSMITH_KEYCLOAK_DB_URL.*v2.9.0 and later.*remove APPSMITH_DISABLE_EMBEDDED_KEYCLOAK"
+
+  - it: allows autoscaling without PostgreSQL when the Keycloak setting is absent
+    set:
+      autoscaling:
+        enabled: true
+      postgresql:
+        enabled: false
+    template: configMap.yaml
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses the bundled PostgreSQL together with an external one
+    set:
+      applicationConfig:
+        APPSMITH_KEYCLOAK_DB_DRIVER: postgresql
+        APPSMITH_KEYCLOAK_DB_URL: "postgresql://user:pass@external-host:5432/keycloak"
+    template: import.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "PostgreSQL needs to be disabled if using an external PostgreSQL instance"
+
+  - it: keeps the headless service with Keycloak turned off
+    set:
+      applicationConfig:
+        APPSMITH_DISABLE_EMBEDDED_KEYCLOAK: "1"
+    template: headless-svc.yaml
+    asserts:
+      - isKind:
+          of: Service

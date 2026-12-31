@@ -3,7 +3,12 @@ import styled from "styled-components";
 import { DocumentViewer } from "react-documents";
 import { includes, replace, split, get } from "lodash";
 import type { Renderer, ViewerType } from "../constants";
-import { SUPPORTED_EXTENSIONS, Renderers } from "../constants";
+import {
+  ALLOWED_DOCUMENT_PROTOCOLS,
+  SUPPORTED_EXTENSIONS,
+  Renderers,
+} from "../constants";
+import { hasAllowedURLProtocol, parseURL } from "utils/URLUtils";
 import { retryPromise } from "utils/AppsmithUtils";
 import Skeleton from "components/utils/Skeleton";
 
@@ -51,6 +56,12 @@ const checkUrlExtension = (docUrl: string) => {
 const getBlob = (docUrl: string) => {
   // Split into two parts
   const parts = docUrl.split(";base64,");
+
+  // A second marker would leave part of the data undecoded.
+  if (parts.length !== 2) {
+    return;
+  }
+
   // Hold the content type
   const mimeType = parts[0].split(":")[1];
 
@@ -102,6 +113,31 @@ const getFileExtensionFromBase64 = (docUrl: string) => {
   return extension;
 };
 
+// The base64 marker ends the media type of a data URL, before the first comma.
+// It is case-insensitive.
+const BASE64_MARKER = /^([^,]*);base64,/i;
+
+// The document frame loads the URL, so only web URLs and base64 data reach it.
+// The frame gives base64 data its own origin. Returns the value to use, with a
+// lowercase base64 marker, or null when the value is not allowed.
+const getAllowedDocumentURL = (docUrl: string): string | null => {
+  const parsedUrl = parseURL(docUrl);
+
+  if (!parsedUrl) {
+    return null;
+  }
+
+  if (parsedUrl.protocol === "data:") {
+    return BASE64_MARKER.test(docUrl)
+      ? docUrl.replace(BASE64_MARKER, "$1;base64,")
+      : null;
+  }
+
+  return hasAllowedURLProtocol(parsedUrl, ALLOWED_DOCUMENT_PROTOCOLS)
+    ? docUrl
+    : null;
+};
+
 interface ConfigResponse {
   url: string;
   blob?: Blob;
@@ -110,7 +146,7 @@ interface ConfigResponse {
   errorMessage?: string;
 }
 
-export const getDocViewerConfigs = (docUrl: string): ConfigResponse => {
+export const getDocViewerConfigs = (value: string): ConfigResponse => {
   /**
    * From user provided document url decide on which viewer to use
    * handle different cases for url hosts
@@ -123,6 +159,18 @@ export const getDocViewerConfigs = (docUrl: string): ConfigResponse => {
    *  need to verify urls with extention and use default viewer "url viewer" for them
    */
   let viewer = "url" as ViewerType;
+  const allowedDocUrl = value ? getAllowedDocumentURL(value) : value;
+
+  if (allowedDocUrl === null) {
+    return {
+      url: "",
+      viewer,
+      errorMessage: "Only http and https document URLs are supported",
+      renderer: Renderers.ERROR,
+    };
+  }
+
+  const docUrl = allowedDocUrl;
   let url = docUrl;
   let blob;
   let errorMessage = !!docUrl ? "" : "No document url provided for viewer";

@@ -432,6 +432,15 @@ public enum AppsmithError {
             "Invalid login method",
             ErrorType.INTERNAL_ERROR,
             null),
+    SSO_ACCOUNT_LINK_REFUSED(
+            401,
+            AppsmithErrorCode.SSO_ACCOUNT_LINK_REFUSED.getCode(),
+            "An account with this email already exists. Sign in the way you usually do, or ask your administrator"
+                    + " to allow this sign-in method for existing accounts.",
+            AppsmithErrorAction.DEFAULT,
+            "SSO sign-in not linked",
+            ErrorType.AUTHENTICATION_ERROR,
+            null),
     INVALID_GIT_CONFIGURATION(
             400,
             AppsmithErrorCode.INVALID_GIT_CONFIGURATION.getCode(),
@@ -455,6 +464,14 @@ public enum AppsmithError {
                     + "in your Git provider''s repository settings, then try again.",
             AppsmithErrorAction.DEFAULT,
             "No default branch found",
+            ErrorType.GIT_CONFIGURATION_ERROR,
+            null),
+    GIT_REMOTE_HOST_NOT_ALLOWED(
+            400,
+            AppsmithErrorCode.GIT_REMOTE_HOST_NOT_ALLOWED.getCode(),
+            "Appsmith can''t connect to this Git remote because its host is not allowed.",
+            AppsmithErrorAction.DEFAULT,
+            "Git remote host not allowed",
             ErrorType.GIT_CONFIGURATION_ERROR,
             null),
     INVALID_GIT_REPO(

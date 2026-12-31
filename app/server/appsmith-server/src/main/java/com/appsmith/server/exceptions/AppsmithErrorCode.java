@@ -101,6 +101,7 @@ public enum AppsmithErrorCode {
     INVALID_GIT_SSH_URL("AE-GIT-4050", "Invalid git ssh url"),
     REPOSITORY_NOT_FOUND("AE-GIT-4051", "Repository not found"),
     GIT_DEFAULT_BRANCH_NOT_FOUND("AE-GIT-4052", "Git default branch not found"),
+    GIT_REMOTE_HOST_NOT_ALLOWED("AE-GIT-4053", "Git remote host not allowed"),
     GIT_FILE_SYSTEM_ERROR("AE-GIT-5013", "Git file system error"),
     GIT_EXECUTION_TIMEOUT("AE-GIT-5014", "Git execution timeout"),
     GIT_GENERIC_ERROR("AE-GIT-5016", "Git generic error"),
@@ -112,6 +113,7 @@ public enum AppsmithErrorCode {
     ARTIFACT_IMPORT_DUPLICATE_KEY_WRITE_ERROR(
             "AE-JSN-5001", "Artifact import failed due to a duplicate key conflict during write operation"),
     INVALID_LOGIN_METHOD("AE-LGN-4000", "Invalid login method"),
+    SSO_ACCOUNT_LINK_REFUSED("AE-LGN-4001", "SSO sign-in not linked to an existing account"),
     PLUGIN_NOT_INSTALLED("AE-PLG-4001", "Plugin not installed"),
     PLUGIN_ID_NOT_GIVEN("AE-PLG-4002", "Plugin id not given"),
     PLUGIN_RUN_FAILED("AE-PLG-5003", "Plugin run failed"),

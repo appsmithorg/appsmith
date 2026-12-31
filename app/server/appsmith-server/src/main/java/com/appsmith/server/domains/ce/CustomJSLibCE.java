@@ -96,8 +96,8 @@ public class CustomJSLibCE extends BaseDomain {
      * Recomputes {@code uidString} from the current server-side {@code accessor} + {@code url}, discarding
      * any value a caller may have placed in the {@code uidString} field. {@code uidString} is the identity
      * key of a shared, instance-global library record, so it must never be taken from client input: doing
-     * so would let a caller target and overwrite a record it does not own. Call this at the persist
-     * boundary before any lookup/save so both the lookup key and the stored value are server-derived.
+     * so would let a caller target a record it does not own. The persist path builds a new record
+     * through the constructor, which derives {@code uidString} the same way.
      */
     public void recomputeUidString() {
         recomputeUid();

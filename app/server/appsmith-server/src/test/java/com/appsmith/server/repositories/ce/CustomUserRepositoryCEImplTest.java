@@ -4,11 +4,15 @@ import com.appsmith.external.models.BaseDomain;
 import com.appsmith.server.domains.LoginSource;
 import com.appsmith.server.domains.Organization;
 import com.appsmith.server.domains.User;
+import com.appsmith.server.helpers.ce.bridge.Bridge;
 import com.appsmith.server.repositories.OrganizationRepository;
 import com.appsmith.server.repositories.UserRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.mongodb.core.ReactiveMongoOperations;
@@ -263,5 +267,68 @@ public class CustomUserRepositoryCEImplTest {
         // Then
         StepVerifier.create(activated).expectNext(false).verifyComplete();
         assertThat(userRepository.findById(saved.getId()).block().getPassword()).isEqualTo("original");
+    }
+
+    @Test
+    void should_leaveAccountUnchanged_when_pendingAccountIsBlocked() {
+        // Given
+        User blocked = new User();
+        blocked.setEmail("blocked-pending-activation@test.com");
+        blocked.setIsEnabled(false);
+        blocked.setIsBlocked(true);
+        User saved = userRepository.save(blocked).block();
+        savedUsers.add(saved);
+
+        // When
+        Mono<Boolean> activated = userRepository.activatePendingAccount(saved.getId(), "encoded", LoginSource.FORM);
+
+        // Then
+        StepVerifier.create(activated).expectNext(false).verifyComplete();
+        User afterActivation = userRepository.findById(saved.getId()).block();
+        assertThat(afterActivation.getIsEnabled()).isFalse();
+        assertThat(afterActivation.getPassword()).isNull();
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(booleans = {false})
+    void should_applyTheUpdate_when_accountIsNotBlocked(Boolean isBlocked) {
+        // Given
+        User account = new User();
+        account.setEmail("update-unless-blocked-" + isBlocked + "@test.com");
+        account.setIsEnabled(false);
+        account.setIsBlocked(isBlocked);
+        User saved = userRepository.save(account).block();
+        savedUsers.add(saved);
+
+        // When
+        Mono<Boolean> updated = userRepository.updateUnlessBlocked(
+                saved.getId(), Bridge.update().set(User.Fields.isEnabled, true));
+
+        // Then
+        StepVerifier.create(updated).expectNext(true).verifyComplete();
+        assertThat(userRepository.findById(saved.getId()).block().getIsEnabled())
+                .isTrue();
+    }
+
+    @Test
+    void should_leaveAccountUnchanged_when_accountIsBlocked() {
+        // Given
+        User blocked = new User();
+        blocked.setEmail("update-unless-blocked-blocked@test.com");
+        blocked.setIsEnabled(false);
+        blocked.setIsBlocked(true);
+        User saved = userRepository.save(blocked).block();
+        savedUsers.add(saved);
+
+        // When
+        Mono<Boolean> updated = userRepository.updateUnlessBlocked(
+                saved.getId(), Bridge.update().set(User.Fields.isEnabled, true));
+
+        // Then
+        StepVerifier.create(updated).expectNext(false).verifyComplete();
+        User afterUpdate = userRepository.findById(saved.getId()).block();
+        assertThat(afterUpdate.getIsEnabled()).isFalse();
+        assertThat(afterUpdate.isBlocked()).isTrue();
     }
 }

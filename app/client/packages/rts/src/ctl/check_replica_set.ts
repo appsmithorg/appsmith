@@ -1,4 +1,6 @@
-import { MongoClient, MongoServerError } from "mongodb";
+import { MongoServerError, type MongoClient } from "mongodb";
+
+import { createMongoClient } from "../services/MongoClient";
 
 import { preprocessMongoDBURI } from "./utils";
 
@@ -7,7 +9,7 @@ import { preprocessMongoDBURI } from "./utils";
  * preprocessing the other ctl commands use. Does not connect.
  */
 export function createClient(uri: string) {
-  return new MongoClient(preprocessMongoDBURI(uri));
+  return createMongoClient(preprocessMongoDBURI(uri));
 }
 
 /**

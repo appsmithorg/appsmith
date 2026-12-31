@@ -1,8 +1,8 @@
 package com.appsmith.server.authentication.handlers;
 
 import com.appsmith.server.authentication.handlers.ce.CustomOAuth2UserServiceCEImpl;
-import com.appsmith.server.helpers.UserOrganizationHelper;
 import com.appsmith.server.repositories.UserRepository;
+import com.appsmith.server.services.SsoIdentityLinkService;
 import com.appsmith.server.services.UserService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -21,8 +21,8 @@ public class CustomOAuth2UserServiceImpl extends CustomOAuth2UserServiceCEImpl
 
     @Autowired
     public CustomOAuth2UserServiceImpl(
-            UserRepository repository, UserService userService, UserOrganizationHelper userOrganizationHelper) {
-        super(repository, userService, userOrganizationHelper);
+            UserRepository repository, UserService userService, SsoIdentityLinkService ssoIdentityLinkService) {
+        super(repository, userService, ssoIdentityLinkService);
         this.repository = repository;
         this.userService = userService;
     }

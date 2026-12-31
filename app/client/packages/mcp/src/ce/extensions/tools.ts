@@ -5,6 +5,7 @@ import type {
 import type { z, ZodRawShape } from "zod";
 import type { AppsmithApi, ServerContext, ToolResult } from "../../app.js";
 import type { CapabilityGates } from "../../builder/capabilities.js";
+import type { Issue } from "../../builder/lint.js";
 
 // Edition extension point for registering MCP tools (EE: workflows). The data describing those tools — catalog
 // entries, annotations, gate requirements, guides — lives in ce/extensions/catalog.ts; this module is the runtime half.
@@ -159,3 +160,49 @@ export const registerExtensionTools: (host: ExtensionToolHost) => void = () =>
 export const resolveExtensionGates: (
   api: AppsmithApi,
 ) => Promise<Readonly<Record<string, boolean>>> = async () => ({});
+
+// The lint findings for a page whose widgets the core lint does not know. Returns undefined when the core lint
+// applies, which is always the case in CE. An edition returns its own findings for its own pages, and the core
+// lint is then skipped for that page.
+export const extensionPageLint: (
+  dsl: Record<string, unknown>,
+) => Issue[] | undefined = () => undefined;
+
+// What extensionLayoutWriteRefusal receives about the page a core tool is about to write.
+export interface LayoutWriteRefusalInput {
+  // The caller's API client. An edition may read through it, for example the application.
+  api: AppsmithApi;
+  applicationId: string;
+  pageId: string;
+  // The page DSL the core tool read.
+  dsl: Record<string, unknown>;
+  // Resolves the application the tool works on. Prefer it to api.getApplication.
+  //  - It shares the cached read of the git branch gate. The gate and this call together make one upstream read for
+  //    as long as the gate keeps its answer for the application in the session.
+  //  - It rejects when the application cannot be read. The tool then answers the gate's own error, with code
+  //    git_state_unknown, whatever the check resolves.
+  //  - The object can be as old as the session. A check must rely only on fields that do not change, and must not
+  //    change the object.
+  //  - A core tool always passes it. It is optional so that a caller outside the core tools can leave it out.
+  // The CE default does not call it.
+  readApplication?: () => Promise<unknown>;
+}
+
+// Lets an edition refuse a layout write to a page that its own tools handle.
+//  - Resolves undefined when the core tools may write the page layout. This is always the case in CE.
+//  - Resolves a message when they may not. The core tool then writes nothing, prepares no approval, and answers
+//    { error: <message>, code: "layout_write_refused" }. The message is for the model, so say which tools to use.
+// The core tools call it on the page they read, before any write: edit_page, patch_widgets, wire_event,
+// prepare_remove_widgets and confirm_remove_widgets.
+// Rules for an edition:
+//  - It may read through `api`, because the page DSL alone does not always show whose tools handle the page.
+//    To read the application, it should call `readApplication`, which shares the cached read of the git
+//    branch gate.
+//  - It must write nothing.
+//  - If it cannot decide, for example because a read failed, it should resolve a message, which refuses the write.
+//    A check that throws or rejects also refuses the write, with a general message.
+// The rollback tools do not call it, because they restore a snapshot that an earlier write recorded.
+// The CE default reads nothing.
+export const extensionLayoutWriteRefusal: (
+  input: LayoutWriteRefusalInput,
+) => Promise<string | undefined> = async () => undefined;

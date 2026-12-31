@@ -336,6 +336,33 @@ class AccountActivationGuardTest {
     }
 
     @Test
+    void should_refuseSignup_when_configuredAdminAccountIsBlockedAndInstanceHasNoActiveAccount() {
+        // Given
+        String adminEmail = uniqueEmail("blocked-admin");
+        User blockedAccount = new User();
+        blockedAccount.setEmail(adminEmail);
+        blockedAccount.setIsEnabled(false);
+        blockedAccount.setIsBlocked(true);
+        blockedAccount.setOrganizationId(workspaceOwner.getOrganizationId());
+        savedAccountIds.add(userRepository.save(blockedAccount).block().getId());
+        commonConfig.setAdminEmails(adminEmail);
+        Mockito.doReturn(Mono.just(true)).when(userRepository).hasNoActivatedUser();
+
+        // When
+        WebTestClient.ResponseSpec response = signup(adminEmail);
+
+        // Then
+        response.expectStatus().is3xxRedirection().expectHeader().value(HttpHeaders.LOCATION, location -> assertThat(
+                        location)
+                .contains(SIGNUP_ERROR_PARAM));
+
+        User afterSignup = userRepository.findByEmail(adminEmail).block();
+        assertThat(afterSignup).isNotNull();
+        assertThat(afterSignup.getIsEnabled()).isFalse();
+        assertThat(afterSignup.getPassword()).isNull();
+    }
+
+    @Test
     @DisplayName("GHSA-27hq-mrc7-w4qf")
     void should_createFormAccountWithEncodedPassword_when_formSuppliesAccountFields() {
         // Given

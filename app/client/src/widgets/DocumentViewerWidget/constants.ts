@@ -12,6 +12,14 @@ export const SUPPORTED_EXTENSIONS = [
   "xls",
 ];
 
+// URL schemes that the document frame may load. Base64 documents are checked
+// separately: the component decodes docx, xlsx and xls data itself, and the frame
+// loads base64 PDF and text data in an origin of its own.
+export const ALLOWED_DOCUMENT_PROTOCOLS: ReadonlySet<string> = new Set([
+  "http:",
+  "https:",
+]);
+
 export const Renderers = {
   DOCUMENT_VIEWER: "DOCUMENT_VIEWER",
   DOCX_VIEWER: "DOCX_VIEWER",

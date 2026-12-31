@@ -5,14 +5,10 @@
 {{- end }}
 {{- end }}
 
-{{- /* Fail helm chart if keycloak is disabled and postgresql is enabled */ -}}
-{{- if and ( .Values.postgresql.enabled ) (eq .Values.applicationConfig.APPSMITH_DISABLE_EMBEDDED_KEYCLOAK "1" )}}
-{{- fail "Keycloak is disabled therefore postgresql is not required. Please disable postgres or to enable keycloak on Appsmith, set APPSMITH_DISABLE_EMBEDDED_KEYCLOAK to \"0\" Refer: https://docs.appsmith.com/getting-started/setup/installation-guides/kubernetes#install-appsmith" }}
-{{- end }}
-
-{{- /* Fail helm chart if autoscaling, keycloak is enabled and postgresql is disabled */ -}}
+{{- /* Fail helm chart if autoscaling, keycloak is enabled and postgresql is disabled. Only Appsmith v2.8.x and older
+      run Keycloak, and the chart cannot tell which version the image has. */ -}}
 {{- if and ( .Values.autoscaling.enabled ) ( not .Values.postgresql.enabled ) ( not .Values.applicationConfig.APPSMITH_KEYCLOAK_DB_URL ) (eq .Values.applicationConfig.APPSMITH_DISABLE_EMBEDDED_KEYCLOAK "0" )}}
-{{- fail "To enable autoscaling on Appsmith, PostgreSQL needs to be enabled or an external PostgreSQL has to be configured. Refer: https://docs.appsmith.com/getting-started/setup/installation-guides/kubernetes#install-appsmith" }}
+{{- fail "Appsmith v2.8.x and older run Keycloak, which needs PostgreSQL for autoscaling. Enable postgresql or set APPSMITH_KEYCLOAK_DB_URL to an external PostgreSQL. Appsmith v2.9.0 and later have no Keycloak: there, remove APPSMITH_DISABLE_EMBEDDED_KEYCLOAK from applicationConfig instead. Refer: https://docs.appsmith.com/getting-started/setup/installation-guides/kubernetes#install-appsmith" }}
 {{- end }}
 
 {{- /* Fail helm chart if mongodb is enabled along with APPSMITH_DB_URL in the ApplicationConfig */ -}}

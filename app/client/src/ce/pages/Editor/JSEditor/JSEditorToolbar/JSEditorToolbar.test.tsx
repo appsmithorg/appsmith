@@ -57,6 +57,35 @@ describe("JSEditorToolbar", () => {
     expect(screen.getByText("ContextMenu")).toBeInTheDocument();
   });
 
+  it("renders the Format code button", () => {
+    mockUseFeatureFlag.mockReturnValue(true);
+    render(<JSEditorToolbar {...defaultProps} />);
+
+    expect(screen.getByRole("button", { name: "Format code" })).toBeEnabled();
+  });
+
+  it("disables the Format code button when the user cannot edit", () => {
+    mockUseFeatureFlag.mockReturnValue(true);
+    render(<JSEditorToolbar {...defaultProps} changePermitted={false} />);
+
+    expect(screen.getByRole("button", { name: "Format code" })).toBeDisabled();
+  });
+
+  it("shows the Format on save setting in the settings popover", () => {
+    mockUseFeatureFlag.mockReturnValue(true);
+    render(<JSEditorToolbar {...defaultProps} />);
+
+    expect(
+      screen.queryByRole("switch", { name: "Format on save" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("t--js-settings-trigger"));
+
+    expect(
+      screen.getByRole("switch", { name: "Format on save" }),
+    ).toBeInTheDocument();
+  });
+
   it("does not render JSFunctionSettings when showSettings is false", () => {
     mockUseFeatureFlag.mockReturnValue(true);
     // Props can control the settings button visibility

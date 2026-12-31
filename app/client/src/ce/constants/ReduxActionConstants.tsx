@@ -704,6 +704,12 @@ const ApplicationActionTypes = {
   FETCH_FAVORITE_APPLICATIONS_SUCCESS: "FETCH_FAVORITE_APPLICATIONS_SUCCESS",
 };
 
+const CampaignBannerActionTypes = {
+  FETCH_CAMPAIGN_BANNERS_INIT: "FETCH_CAMPAIGN_BANNERS_INIT",
+  FETCH_CAMPAIGN_BANNERS_SUCCESS: "FETCH_CAMPAIGN_BANNERS_SUCCESS",
+  DISMISS_CAMPAIGN_BANNER: "DISMISS_CAMPAIGN_BANNER",
+};
+
 const ApplicationActionErrorTypes = {
   UPDATE_APPLICATION_ERROR: "UPDATE_APPLICATION_ERROR",
   UPDATE_APP_LAYOUT_ERROR: "UPDATE_APP_LAYOUT_ERROR",
@@ -1373,6 +1379,7 @@ export const ReduxActionTypes = {
   ...AppSettingsActionTypes,
   ...BatchUpdateActionTypes,
   ...BuildingBlocksActionTypes,
+  ...CampaignBannerActionTypes,
   ...CurlImportActionTypes,
   ...DatasourceEditorActionTypes,
   ...ErrorManagementActionTypes,

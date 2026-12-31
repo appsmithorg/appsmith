@@ -44,6 +44,7 @@ import type { JSCollectionDataState } from "ee/reducers/entityReducers/jsActions
 import type { CanvasSelectionState } from "reducers/uiReducers/canvasSelectionReducer";
 import type { JSObjectNameReduxState } from "reducers/uiReducers/jsObjectNameReducer";
 import type { GitSyncReducerState } from "reducers/uiReducers/gitSyncReducer";
+import type { CampaignBannersReduxState } from "reducers/uiReducers/campaignBannersReducer";
 import type { CrudInfoModalReduxState } from "reducers/uiReducers/crudInfoModalReducer";
 import type { FormEvaluationState } from "reducers/evaluationReducers/formEvaluationReducer";
 import type { widgetReflow } from "reducers/uiReducers/reflowReducer";
@@ -140,6 +141,7 @@ export interface AppState {
     jsObjectName: JSObjectNameReduxState;
     gitSync: GitSyncReducerState;
     crudInfoModal: CrudInfoModalReduxState;
+    campaignBanners: CampaignBannersReduxState;
     widgetReflow: widgetReflow;
     appTheming: AppThemingState;
     mainCanvas: MainCanvasReduxState;
