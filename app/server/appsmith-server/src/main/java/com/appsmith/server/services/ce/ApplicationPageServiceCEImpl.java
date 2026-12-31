@@ -1243,7 +1243,8 @@ public class ApplicationPageServiceCEImpl implements ApplicationPageServiceCE {
                     Mono<Boolean> archivePageMono;
 
                     if (!publishedPageIds.isEmpty()) {
-                        archivePageMono = newPageService.archiveByIds(publishedPageIds);
+                        archivePageMono =
+                                newPageService.archiveByIdsInApplication(application.getId(), publishedPageIds);
                     } else {
                         archivePageMono = Mono.just(Boolean.TRUE);
                     }
