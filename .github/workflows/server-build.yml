@@ -56,7 +56,14 @@ defaults:
 
 jobs:
   server-build:
-    runs-on: ubuntu-22.04-8core
+    # Standard runners are free for public repositories. A build without tests keeps the larger runner.
+    runs-on: ${{ inputs.skip-tests == 'true' && 'ubuntu-22.04-8core' || 'ubuntu-22.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Only use group 1 if tests are skipped, otherwise use all groups. To change the number of
+        # groups, change only this list: scripts/server-test-groups.js splits the tests over them.
+        group: ${{ fromJSON(inputs.skip-tests == 'true' && '["1"]' || '["1", "2", "3", "4"]') }}
 
     # Service containers to run with this job. Required for running tests
     services:
@@ -120,7 +127,7 @@ jobs:
         with:
           path: |
             ~/run_result
-          key: ${{ github.run_id }}-${{ github.job }}-server-junit
+          key: ${{ github.run_id }}-${{ github.job }}-${{ matrix.group }}-server-junit
 
       # Fetch prior run result
       - name: Get the previous run result
@@ -137,7 +144,7 @@ jobs:
         if: steps.run_result.outputs.run_result == 'failedtest'
         uses: actions/download-artifact@v4
         with:
-          name: failed-server-tests
+          name: failed-server-tests-group-${{ matrix.group }}
           path: ~/failed-server-tests
 
       - name: Extract the tests for rerun
@@ -174,6 +181,23 @@ jobs:
           key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
           restore-keys: ${{ runner.os }}-m2
 
+      # Every group runs the test classes that scripts/server-test-groups.js gives it. The jobs of one run
+      # can check out different commits, and with different recorded times a class could be in no group. So
+      # every group plans from GITHUB_SHA, which stays the same for the whole run and its reruns.
+      - name: Select the tests of this group
+        id: set-pattern
+        if: inputs.skip-tests != 'true'
+        env:
+          GROUP: ${{ matrix.group }}
+          GROUP_COUNT: ${{ strategy.job-total }}
+        run: |
+          git cat-file -e "$GITHUB_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/workflows/scripts/server-test-groups.js" > "$RUNNER_TEMP/server-test-groups.js"
+          git show "$GITHUB_SHA:app/server/test-durations-ce.json" > "$RUNNER_TEMP/test-durations.json"
+          pattern=$(node "$RUNNER_TEMP/server-test-groups.js" plan --root . \
+            --durations "$RUNNER_TEMP/test-durations.json" --groups "$GROUP_COUNT" --group "$GROUP")
+          echo "pattern=$pattern" >> "$GITHUB_OUTPUT"
+
       # Build the code
       - name: Build
         if: steps.run_result.outputs.run_result != 'success'
@@ -190,6 +214,7 @@ jobs:
           APPSMITH_ENCRYPTION_SALT: "salt"
           APPSMITH_ENVFILE_PATH: /tmp/dummy.env
           APPSMITH_VERBOSE_LOGGING_ENABLED: false
+          TEST_PATTERN: ${{ steps.set-pattern.outputs.pattern }}
         run: |
           if [[ "${{ inputs.is-pg-build }}" == "true" ]]; then
               export APPSMITH_DB_URL="postgresql://postgres:password@localhost:5432/postgres"
@@ -197,21 +222,26 @@ jobs:
               export APPSMITH_DB_URL="mongodb://localhost:27017/mobtools"
           fi
 
-          args=()
+          args=("-DfailIfNoTests=false" "-Dsurefire.failIfNoSpecifiedTests=false")
+          # The Build step compiled this checkout. Without this, Maven compiles every module again.
+          args+=("-Dmaven.compiler.useIncrementalCompilation=false")
 
           if [[ "${{ steps.run_result.outputs.run_result }}" == "failedtest" ]]; then
               failed_tests="${{ steps.failed_tests.outputs.tests }}"
-              args+=("-DfailIfNoTests=false" "-Dsurefire.failIfNoSpecifiedTests=false" "-Dtest=${failed_tests}")
+              # An empty `-Dtest` would run the tests of every group
+              args+=("-Dtest=${failed_tests:-$TEST_PATTERN}")
+          else
+              args+=("-Dtest=$TEST_PATTERN")
           fi
 
           # Run tests and capture logs
           mvn test "${args[@]}" | tee mvn_test.log
 
-          # Check for "BUILD FAILURE" in the mvn_test.log
-          if grep -q "BUILD FAILURE" mvn_test.log; then
-              test_result="failed"
-          else
+          # Maven prints no result when it is killed, for example out of memory. Count that as a failure.
+          if grep -q "BUILD SUCCESS" mvn_test.log; then
               test_result="passed"
+          else
+              test_result="failed"
           fi
 
           echo "test_result variable value: ${test_result}"
@@ -221,38 +251,12 @@ jobs:
           rm -f "$OUTPUT_FILE"
           touch "$OUTPUT_FILE"
 
-          skipped_modules=()
-
-          # Process mvn_test.log for FAILURE and SKIPPED statuses
-          while IFS= read -r line; do
-              if [[ $line == *"SKIPPED"* ]]; then
-                  module_name=$(echo "$line" | awk '{print $2}')
-                  skipped_modules+=("$module_name")
-              fi
-          done < mvn_test.log
-
-          echo "Skipped Modules: ${skipped_modules[*]}"
-
-          # Handle older approach for reading failed tests from XML files
+          # Read the failed tests from the XML reports
           failed_tests_from_xml="$PWD/failed-tests-from-xml.txt"
           gawk -F\" '/<testcase / {cur_test = $4 "#" $2} /<(failure|error) / {print cur_test}' $(find . -type f -name 'TEST-*.xml') \
             | sort -u \
             | tee "$failed_tests_from_xml"
 
-          # Include all skipped module test files in the final list
-          for module in "${skipped_modules[@]}"; do
-              module_directories=$(find . -path "*/${module}*/src/test/java/*" -type f -name "*Test.java" -exec dirname {} \; | sort -u)
-              for module_directory in $module_directories; do
-                  test_classes=$(find "$module_directory" -type f -name "*Test.java" | sed 's|.*/src/test/java/||; s|\.java$||; s|/|.|g')
-                  for class_name in $test_classes; do
-                      if [[ ${#class_name} -le 240 ]] && ! grep -Fxq "$class_name#" "$OUTPUT_FILE"; then
-                          echo "${class_name}#" >> "$OUTPUT_FILE"
-                      fi
-                  done
-              done
-          done
-
-          # Combine the XML file test cases and skipped module test files into the final output file
           cat "$failed_tests_from_xml" >> "$OUTPUT_FILE"
 
           # Print the final output
@@ -274,11 +278,42 @@ jobs:
                   > /dev/null
           fi
 
+          # After a failed module, Maven skips the later ones. A rerun of only the failed tests would leave
+          # their tests out, so clear the list: with an empty list, a rerun runs all tests of this group.
+          if grep -Eq '^\[INFO\] .* SKIPPED$' mvn_test.log; then
+              : > "$OUTPUT_FILE"
+          fi
+
           # Fail the script if tests did not pass
           if [[ "$test_result" == "failed" ]]; then
               echo "Tests failed, exiting with status 1."
               exit 1
           fi
+
+      # When the groups drift apart, refresh test-durations-ce.json from these artifacts:
+      #   gh run download <run-id> -R appsmithorg/appsmith -p 'server-test-durations-group-*' -D durations
+      #   node .github/workflows/scripts/server-test-groups.js refresh --root app/server \
+      #     --durations app/server/test-durations-ce.json $(find durations -name '*.json')
+      # The name differs from the EE file, test-durations.json, so that the CE to EE sync does not conflict.
+      - name: Record the test class durations
+        id: record-durations
+        if: inputs.skip-tests != 'true' && steps.run_result.outputs.run_result != 'failedtest'
+        continue-on-error: true
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          node "$GITHUB_WORKSPACE/.github/workflows/scripts/server-test-groups.js" record --root . \
+            > "$RUNNER_TEMP/server-test-durations-$GROUP.json"
+
+      - name: Upload the test class durations
+        if: steps.record-durations.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-test-durations-group-${{ matrix.group }}
+          path: ${{ runner.temp }}/server-test-durations-${{ matrix.group }}.json
+          overwrite: true
+          retention-days: 14
 
       # Set status = failedtest
       - name: Set fail if there are test failures
@@ -294,13 +329,13 @@ jobs:
         with:
           path: |
             ~/run_result
-          key: ${{ github.run_id }}-${{ github.job }}-server-junit
+          key: ${{ github.run_id }}-${{ github.job }}-${{ matrix.group }}-server-junit
 
       - name: Upload the failed tests report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: failed-server-tests
+          name: failed-server-tests-group-${{ matrix.group }}
           path: app/server/failed-server-tests.txt
           if-no-files-found: ignore
           overwrite: true
@@ -318,6 +353,7 @@ jobs:
 
       # Upload the build artifact so that it can be used by the test & deploy job in the workflow
       - name: Upload server build bundle
+        if: matrix.group == 1
         uses: actions/upload-artifact@v4
         with:
           name: server-build
