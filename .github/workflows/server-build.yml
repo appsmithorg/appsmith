@@ -140,8 +140,10 @@ jobs:
             echo "run_result=default" >> $GITHUB_OUTPUT
           fi
 
+      # A group that failed before its tests has no artifact. The rerun then runs the whole group.
       - name: Download the failed test artifact in case of rerun
         if: steps.run_result.outputs.run_result == 'failedtest'
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: failed-server-tests-group-${{ matrix.group }}
@@ -151,9 +153,13 @@ jobs:
         id: failed_tests
         if: steps.run_result.outputs.run_result == 'failedtest'
         run: |
-          failed_tests=$(awk '$0 != "" && !seen[$0]++ {printf("%s%s",sep,$0); sep=","}' ~/failed-server-tests/failed-server-tests.txt)
-          echo "$failed_tests"
-          echo "tests=$failed_tests" >> $GITHUB_OUTPUT
+          rerun_list=~/failed-server-tests/rerun-classes.txt
+          classes=""
+          if [[ -s "$rerun_list" ]]; then
+              classes=$(paste -sd, "$rerun_list")
+          fi
+          echo "Classes to rerun: ${classes:-the whole group}"
+          echo "classes=$classes" >> "$GITHUB_OUTPUT"
 
       # In case of prior failure run the job
       - if: steps.run_result.outputs.run_result != 'success'
@@ -215,6 +221,7 @@ jobs:
           APPSMITH_ENVFILE_PATH: /tmp/dummy.env
           APPSMITH_VERBOSE_LOGGING_ENABLED: false
           TEST_PATTERN: ${{ steps.set-pattern.outputs.pattern }}
+          RERUN_CLASSES: ${{ steps.failed_tests.outputs.classes }}
         run: |
           if [[ "${{ inputs.is-pg-build }}" == "true" ]]; then
               export APPSMITH_DB_URL="postgresql://postgres:password@localhost:5432/postgres"
@@ -226,13 +233,8 @@ jobs:
           # The Build step compiled this checkout. Without this, Maven compiles every module again.
           args+=("-Dmaven.compiler.useIncrementalCompilation=false")
 
-          if [[ "${{ steps.run_result.outputs.run_result }}" == "failedtest" ]]; then
-              failed_tests="${{ steps.failed_tests.outputs.tests }}"
-              # An empty `-Dtest` would run the tests of every group
-              args+=("-Dtest=${failed_tests:-$TEST_PATTERN}")
-          else
-              args+=("-Dtest=$TEST_PATTERN")
-          fi
+          # A rerun runs the classes that failed before, or the whole group when it has no list of them
+          args+=("-Dtest=${RERUN_CLASSES:-$TEST_PATTERN}")
 
           # Run tests and capture logs
           mvn test "${args[@]}" | tee mvn_test.log
@@ -244,20 +246,40 @@ jobs:
               test_result="failed"
           fi
 
+          # Maven also succeeds when -Dtest matches nothing. So check that every class of a rerun has a report.
+          if [[ "$test_result" == "passed" ]]; then
+              for class in ${RERUN_CLASSES//,/ }; do
+                  if [[ -z "$(find . -path "*/surefire-reports/TEST-$class.xml")" ]]; then
+                      echo "::error::$class did not run"
+                      test_result="failed"
+                  fi
+              done
+          fi
+
           echo "test_result variable value: ${test_result}"
 
-          # Prepare output file for failed tests and ensure a fresh file is created
+          # List the failed tests as <class>#<test>. The class is the name of the <testsuite>, because the
+          # classname of a <testcase> holds the text of @DisplayName when the class has one.
           OUTPUT_FILE="failed-server-tests.txt"
-          rm -f "$OUTPUT_FILE"
-          touch "$OUTPUT_FILE"
+          find . -path '*/surefire-reports/TEST-*.xml' -exec gawk -F\" '
+              /<testsuite / { for (i = 1; i < NF; i++) if ($i == " name=") suite = $(i + 1) }
+              /<testcase / { test = $2 }
+              /<(failure|error) / { print suite "#" test }' {} + | sort -u > "$OUTPUT_FILE"
 
-          # Read the failed tests from the XML reports
-          failed_tests_from_xml="$PWD/failed-tests-from-xml.txt"
-          gawk -F\" '/<testcase / {cur_test = $4 "#" $2} /<(failure|error) / {print cur_test}' $(find . -type f -name 'TEST-*.xml') \
-            | sort -u \
-            | tee "$failed_tests_from_xml"
-
-          cat "$failed_tests_from_xml" >> "$OUTPUT_FILE"
+          # A rerun runs whole classes, because -Dtest cannot select a single parameterized test. It runs only
+          # the failed classes when every other class ran. That is not so when Maven skipped a module, a JVM
+          # crashed or hung, or Maven was killed. The list then stays empty, and a rerun runs the whole group.
+          # Surefire ends with MojoFailureException for failed tests and MojoExecutionException for a crash.
+          RERUN_LIST="rerun-classes.txt"
+          : > "$RERUN_LIST"
+          if [[ "$test_result" == "failed" ]]; then
+              if grep -q "MojoFailureException" mvn_test.log &&
+                  ! grep -qE "SKIPPED|timeout in the fork" mvn_test.log; then
+                  cut -d'#' -f1 "$OUTPUT_FILE" | sort -u > "$RERUN_LIST"
+              else
+                  echo "Some tests did not run. A rerun runs the whole group." >> "$OUTPUT_FILE"
+              fi
+          fi
 
           # Print the final output
           cat "$OUTPUT_FILE"
@@ -276,12 +298,6 @@ jobs:
                   --data "$(jq -n --arg body "$content" '$ARGS.named')" \
                   "https://api.github.com/repos/$GITHUB_REPOSITORY/issues/${{ inputs.pr }}/comments" \
                   > /dev/null
-          fi
-
-          # After a failed module, Maven skips the later ones. A rerun of only the failed tests would leave
-          # their tests out, so clear the list: with an empty list, a rerun runs all tests of this group.
-          if grep -Eq '^\[INFO\] .* SKIPPED$' mvn_test.log; then
-              : > "$OUTPUT_FILE"
           fi
 
           # Fail the script if tests did not pass
@@ -336,7 +352,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: failed-server-tests-group-${{ matrix.group }}
-          path: app/server/failed-server-tests.txt
+          path: |
+            app/server/failed-server-tests.txt
+            app/server/rerun-classes.txt
           if-no-files-found: ignore
           overwrite: true
 
