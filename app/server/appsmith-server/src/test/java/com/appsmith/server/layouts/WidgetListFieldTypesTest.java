@@ -10,6 +10,7 @@ import com.appsmith.server.repositories.UserRepository;
 import com.appsmith.server.services.ApplicationPageService;
 import com.appsmith.server.services.WorkspaceService;
 import net.minidev.json.JSONObject;
+import net.minidev.json.JSONValue;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -111,7 +112,10 @@ class WidgetListFieldTypesTest {
                 Arguments.of(root("\"children\":[" + child("\"children\":true") + "]"), CHILDREN_LIST_RULE, "Child"),
                 Arguments.of("{\"children\":\"text\"}", NO_NAME_RULE, ""),
                 Arguments.of("{\"widgetName\":{\"a\":1},\"children\":\"text\"}", NO_NAME_RULE, ""),
-                Arguments.of("{\"widgetName\":\"a\\nb\",\"children\":\"text\"}", CHILDREN_LIST_RULE, "a b"),
+                Arguments.of(
+                        "{\"widgetName\":\"a\\nb\\u2028c\\u202ed\",\"children\":\"text\"}",
+                        CHILDREN_LIST_RULE,
+                        "a b c d"),
                 Arguments.of(
                         "{\"widgetName\":\"" + "w".repeat(5000) + "\",\"children\":\"text\"}",
                         CHILDREN_LIST_RULE,
@@ -227,7 +231,9 @@ class WidgetListFieldTypesTest {
 
         // Then
         response.expectStatus().isOk();
-        assertThat((List<?>) storedDsl(pageId).get("children")).hasSize(1);
+        Map<?, ?> table = (Map<?, ?>) ((List<?>) storedDsl(pageId).get("children")).get(0);
+        // The save leaves the value as it is.
+        assertThat(JSONValue.toJSONString(table.get("primaryColumns"))).isEqualTo(primaryColumns);
     }
 
     @Test

@@ -105,13 +105,14 @@ public class WidgetDslUtils {
 
     /**
      * Names the widget for an error message. The name comes from the client, and the message is also logged. So only a
-     * text name is used, without control characters and cut to {@link #MAX_NAME_LENGTH} characters.
+     * text name is used, cut to {@link #MAX_NAME_LENGTH} characters. Control characters, line breaks and characters
+     * that change the text direction become spaces.
      */
     private static String describe(Object widgetName) {
         if (!(widgetName instanceof String name)) {
             return "a widget without a valid name";
         }
         String shortName = name.length() > MAX_NAME_LENGTH ? name.substring(0, MAX_NAME_LENGTH) + "..." : name;
-        return "the widget " + shortName.replaceAll("\\p{Cntrl}", " ");
+        return "the widget " + shortName.replaceAll("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]", " ");
     }
 }
