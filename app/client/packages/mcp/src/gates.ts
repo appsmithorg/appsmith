@@ -2,8 +2,8 @@
 // use "1"/"0".
 
 // The ONE gate helper: a capability is enabled only for a recognized truthy value. Absent, blank, and unrecognized
-// all mean disabled, so no capability can be acquired by an upgrade or a typo. There is deliberately no default-ON
-// counterpart — every MCP gate is opt-in.
+// all mean disabled, so no capability can be acquired by an upgrade or a typo. Use it for every opt-in gate. The
+// data layer and restricted JS objects are not opt-in: they use `gateEnabledUnlessFalse` below.
 export function gateEnabled(value: string | undefined): boolean {
   return value !== undefined && /^(1|true|yes|on)$/i.test(value.trim());
 }

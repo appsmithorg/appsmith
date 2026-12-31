@@ -33492,10 +33492,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"tar@npm:^8.0.2":
-  version: 8.1.3
-  resolution: "tar@npm:8.1.3"
-  checksum: c3adecc8b795f9a0b76653db7d8d635be166aed84704dd72b67853811dead8ec5182a2e79184bf358e7a24985707fefcd1284b9af8043858c5a9b67b39b29602
+"tar@npm:^8.1.9":
+  version: 8.2.3
+  resolution: "tar@npm:8.2.3"
+  checksum: a863eba12c9f67816f5c9175a8bc299d658756395d24e04221c7169032f4f8ad02428a3c4317b7be9774f3d0c6e8370eeb488d56a30828f9cb87e9f9d0b92d3d
   languageName: node
   linkType: hard
 

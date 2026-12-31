@@ -138,6 +138,45 @@ export function createRootCanvas(): WidgetNode {
   };
 }
 
+// Returns the page DSL with every empty-object `dynamicBindingPathList` replaced by an empty list.
+// - Why: the server reads this field as a list and refuses the whole layout save when it is an object. Pages made
+//   by an older create_page store `{}` on the root canvas.
+// - Only an object with no keys is replaced. A non-empty object or any other type is sent as it is, and the server
+//   refuses it.
+// - The input is not changed. A DSL that needs no repair is returned as the same object.
+export function repairEmptyBindingPathLists<T extends Record<string, unknown>>(
+  node: T,
+): T {
+  const list = node.dynamicBindingPathList;
+  const listIsEmptyObject =
+    typeof list === "object" &&
+    list !== null &&
+    !Array.isArray(list) &&
+    Object.keys(list).length === 0;
+  const children: unknown = node.children;
+  let repairedChildren: unknown[] | undefined;
+
+  if (Array.isArray(children)) {
+    const next = children.map((child: unknown) =>
+      typeof child === "object" && child !== null && !Array.isArray(child)
+        ? repairEmptyBindingPathLists(child as Record<string, unknown>)
+        : child,
+    );
+
+    if (next.some((child, index) => child !== children[index])) {
+      repairedChildren = next;
+    }
+  }
+
+  if (!listIsEmptyObject && repairedChildren === undefined) return node;
+
+  return {
+    ...node,
+    ...(listIsEmptyObject ? { dynamicBindingPathList: [] } : {}),
+    ...(repairedChildren !== undefined ? { children: repairedChildren } : {}),
+  };
+}
+
 // An inner canvas's `rightColumn` is NOMINAL and never read as a width: the client rewrites it with the container's
 // pixel width at render and snaps every canvas to the 64-column grid (occupancy.canvasColumns ignores it). Three
 // values exist in the wild (editor: pixels; MCP before M6: the parent span; now: 64); none may be read as columns.

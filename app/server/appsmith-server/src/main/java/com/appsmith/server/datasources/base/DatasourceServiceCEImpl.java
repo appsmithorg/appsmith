@@ -260,6 +260,8 @@ public class DatasourceServiceCEImpl implements DatasourceServiceCE {
                         Mono<User> userMono = sessionUserService.getCurrentUser();
                         return generateAndSetDatasourcePolicies(userMono, datasource1, permission);
                     })
+                    // Reject invalid storages before insert so a failed Create cannot leave an empty datasource row.
+                    .flatMap(this::validateStoragesBeforeCreate)
                     .flatMap(datasourceInDb -> validateAndSaveDatasourceToRepository(datasourceInDb, isDryOps))
                     .flatMap(savedDatasource ->
                             analyticsService.sendCreateEvent(savedDatasource, getAnalyticsProperties(savedDatasource)));
@@ -300,6 +302,14 @@ public class DatasourceServiceCEImpl implements DatasourceServiceCE {
                     savedDatasource.setDatasourceStorages(savedStorages);
                     return savedDatasource;
                 }));
+    }
+
+    /**
+     * First-time Create only (called before the datasource row is saved). CE accepts the payload; EE rejects when
+     * every storage maps to a non-live environment so organise cannot leave a datasource without storages.
+     */
+    protected Mono<Datasource> validateStoragesBeforeCreate(@NotNull Datasource datasource) {
+        return Mono.just(datasource);
     }
 
     // this requires an EE override multiple environments
