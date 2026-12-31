@@ -167,6 +167,8 @@ class ApplicationUpdateNotFoundTest {
 
     @Test
     void should_updateApplication_when_callerCanEditIt() {
+        // Given: the application from setUp(), which belongs to the caller
+
         // When
         WebTestClient.ResponseSpec response = send(Route.UPDATE, applicationId, owner);
 
