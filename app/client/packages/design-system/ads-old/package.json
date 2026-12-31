@@ -6,7 +6,8 @@
   "sideEffects": false,
   "scripts": {
     "lint": "yarn g:lint",
-    "prettier": "yarn g:prettier"
+    "prettier": "yarn g:prettier",
+    "test:unit": "yarn g:jest"
   },
   "contributors": [
     "Albin <albin@appsmith.com>",

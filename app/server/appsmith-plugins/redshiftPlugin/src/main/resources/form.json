@@ -28,7 +28,7 @@
               "configProperty": "datasourceConfiguration.endpoints[*].host",
               "controlType": "KEYVALUE_ARRAY",
               "validationMessage": "Please enter a valid host",
-              "validationRegex": "^((?![/:]).)*$",
+              "validationRegex": "^[a-zA-Z0-9._-]*$",
               "placeholderText": "myapp.abcde.redshift.net"
             },
             {

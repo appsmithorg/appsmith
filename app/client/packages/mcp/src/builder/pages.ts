@@ -51,7 +51,8 @@ function buildBlankPageDsl(): Record<string, unknown> {
     type: "CANVAS_WIDGET",
     detachFromLayout: true,
     minHeight: 1292,
-    dynamicBindingPathList: {},
+    // This must be a list. The server refuses every later layout save of a page that stores an object here.
+    dynamicBindingPathList: [],
     parentColumnSpace: 1,
     leftColumn: 0,
     children: [],

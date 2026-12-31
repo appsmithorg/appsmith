@@ -13,7 +13,7 @@ public enum GitRouteOperation {
     COMMIT(true),
     CREATE_REF(true),
     CHECKOUT_REF(true),
-    DISCONNECT(true, true),
+    DISCONNECT(true, true, Permission.GIT_CONNECT),
     PULL(true),
     STATUS(true),
     FETCH_REMOTE_CHANGES(true),
@@ -39,7 +39,7 @@ public enum GitRouteOperation {
 
     // EE specific features
 
-    SET_DEFAULT_BRANCH(true),
+    SET_DEFAULT_BRANCH(true, Permission.DEFAULT_BRANCH),
     DEPLOY(true),
 
     TOGGLE_AUTO_DEPLOYMENT(false),
@@ -50,21 +50,41 @@ public enum GitRouteOperation {
     PUBLISH(true),
     ;
 
-    private final boolean requiresGitOperation;
-    private final boolean gitCleanUp;
-
-    GitRouteOperation() {
-        this(true, false);
+    /**
+     * Which artifact ACL the in-memory Git route uses when it loads the route artifact and its parent.
+     * The parent carries the same policies as the artifact, so one value covers both lookups.
+     * Absent when {@link GitRouteOperation#requiresGitOperation()} is false, because that operation never loads an
+     * artifact. {@link #EDIT} is the default for every other operation that loads an artifact and does not name a
+     * permission.
+     */
+    public enum Permission {
+        EDIT,
+        GIT_CONNECT,
+        DEFAULT_BRANCH
     }
 
+    private final boolean requiresGitOperation;
+    private final boolean gitCleanUp;
+    private final Permission permission;
+
     GitRouteOperation(boolean requiresGitOperation) {
-        this.requiresGitOperation = requiresGitOperation;
-        this.gitCleanUp = false;
+        this(requiresGitOperation, false, requiresGitOperation ? Permission.EDIT : null);
     }
 
     GitRouteOperation(boolean requiresGitOperation, boolean gitCleanUp) {
+        this(requiresGitOperation, gitCleanUp, requiresGitOperation ? Permission.EDIT : null);
+    }
+
+    GitRouteOperation(boolean requiresGitOperation, Permission permission) {
+        this(requiresGitOperation, false, permission);
+    }
+
+    GitRouteOperation(boolean requiresGitOperation, boolean gitCleanUp, Permission permission) {
         this.requiresGitOperation = requiresGitOperation;
         this.gitCleanUp = gitCleanUp;
+        // A whitelisted operation never reaches the artifact lookup, so a permission passed with it is dropped.
+        // An explicit null is kept when the operation does reach that lookup.
+        this.permission = requiresGitOperation ? permission : null;
     }
 
     public boolean requiresGitOperation() {
@@ -73,5 +93,9 @@ public enum GitRouteOperation {
 
     public boolean gitCleanUp() {
         return gitCleanUp;
+    }
+
+    public Permission getPermission() {
+        return permission;
     }
 }

@@ -156,3 +156,26 @@ reload-caddy
 # Let the window from earlier specs' requests expire before counting.
 sleep 2
 run-hurl rate-limit/*.hurl
+
+
+new-spec "Access log: a token query value is never written"
+# common/token-query-log.hurl sends these values in every spec above.
+if ! grep --quiet '/user/resetPassword' "$TMP/caddy.log"; then
+  echo "FAIL: the access log does not hold the test requests, so this check proves nothing." >&2
+  exit 1
+fi
+if grep --quiet 'route-test-secret-' "$TMP/caddy.log"; then
+  echo "FAIL: the access log holds a token query value." >&2
+  exit 1
+fi
+if ! grep --quiet 'token=REDACTED' "$TMP/caddy.log"; then
+  echo "FAIL: the access log does not show token=REDACTED for the test requests." >&2
+  exit 1
+fi
+for kept in 'other=kept-in-uri' 'other=kept"' 'https=kept'; do
+  if ! grep --quiet --fixed-strings "$kept" "$TMP/caddy.log"; then
+    echo "FAIL: the access log lost a query value that is not a token: $kept" >&2
+    exit 1
+  fi
+done
+echo "Access log check passed."

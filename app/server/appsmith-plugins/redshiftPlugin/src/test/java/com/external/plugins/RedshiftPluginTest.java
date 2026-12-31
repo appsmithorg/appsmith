@@ -1,5 +1,9 @@
 package com.external.plugins;
 
+import com.amazon.redshift.Driver;
+import com.amazon.redshift.RedshiftProperty;
+import com.amazon.redshift.jdbc.SslMode;
+import com.amazon.redshift.util.RedshiftProperties;
 import com.appsmith.external.configurations.connectionpool.ConnectionPoolConfig;
 import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginException;
 import com.appsmith.external.exceptions.pluginExceptions.StaleConnectionException;
@@ -9,14 +13,20 @@ import com.appsmith.external.models.DBAuth;
 import com.appsmith.external.models.DatasourceConfiguration;
 import com.appsmith.external.models.DatasourceStructure;
 import com.appsmith.external.models.Endpoint;
+import com.appsmith.external.models.Property;
 import com.appsmith.external.models.RequestParamDTO;
+import com.external.utils.RedshiftDatasourceUtils;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import lombok.extern.slf4j.Slf4j;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
@@ -39,6 +49,9 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static com.appsmith.external.constants.ActionConstants.ACTION_CONFIGURATION_BODY;
+import static com.external.utils.RedshiftDatasourceUtils.createConnectionPool;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -100,7 +113,230 @@ public class RedshiftPluginTest {
         DatasourceConfiguration dsConfig = new DatasourceConfiguration();
         dsConfig.setAuthentication(authDTO);
         dsConfig.setEndpoints(List.of(endpoint));
+        dsConfig.setConnection(new com.appsmith.external.models.Connection());
+        dsConfig.getConnection().setMode(com.appsmith.external.models.Connection.Mode.READ_WRITE);
         return dsConfig;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"primary?", "a,b", "host name", "[::1]", "host:5439", "jdbc://host"})
+    void should_rejectHost_when_itHasCharactersOutsideTheHostRule(String host) {
+        // Given
+        DatasourceConfiguration config = createDatasourceConfiguration();
+        config.setEndpoints(List.of(new Endpoint("first.example", null), new Endpoint(host, 5439L)));
+
+        try (var pools = Mockito.mockConstruction(HikariDataSource.class)) {
+            // When
+            Set<String> invalids = pluginExecutor.validateDatasource(config);
+
+            // Then
+            assertThat(invalids).containsExactly(RedshiftDatasourceUtils.INVALID_HOST_MESSAGE);
+            assertThatThrownBy(() -> createConnectionPool(config, 60))
+                    .isInstanceOf(AppsmithPluginException.class)
+                    .hasMessage(RedshiftDatasourceUtils.INVALID_HOST_MESSAGE);
+            assertThat(pools.constructed()).isEmpty();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"my_cluster.example,1", "10.0.0.12,65535", "cluster-1.abc.redshift.amazonaws.com.,5439"})
+    void should_acceptHostAndPort_when_theyAreWithinTheRules(String host, long port) {
+        // Given
+        DatasourceConfiguration config = createDatasourceConfiguration();
+        config.setEndpoints(List.of(new Endpoint(host, port)));
+
+        // When
+        Set<String> invalids = pluginExecutor.validateDatasource(config);
+
+        // Then
+        assertThat(invalids).isEmpty();
+        assertThat(capturePoolConfig(config).getJdbcUrl())
+                .isEqualTo("jdbc:redshift://" + host + ":" + port + "/dbName");
+    }
+
+    @Test
+    void should_reportEveryError_when_severalFieldsAreInvalid() {
+        // Given
+        DatasourceConfiguration config = createDatasourceConfiguration();
+        config.setEndpoints(List.of(new Endpoint("primary", 0L)));
+        ((DBAuth) config.getAuthentication()).setDatabaseName(null);
+
+        // When
+        Set<String> invalids = pluginExecutor.validateDatasource(config);
+
+        // Then
+        assertThat(invalids).containsExactly("Port must be between 1 and 65535.", "Missing database name.");
+        assertThatThrownBy(() -> createConnectionPool(config, 60))
+                .isInstanceOf(AppsmithPluginException.class)
+                .hasMessage("Port must be between 1 and 65535. Missing database name.");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "primary,65536,warehouse,Port must be between 1 and 65535.",
+        "primary,0,warehouse,Port must be between 1 and 65535.",
+        "primary,5439,,Missing database name."
+    })
+    void should_rejectInvalidConnectionFields_when_validatingOrOpeningPool(
+            String host, long port, String database, String expectedMessage) {
+        // Given
+        DatasourceConfiguration config = createDatasourceConfiguration();
+        config.setEndpoints(List.of(new Endpoint("first.example", null), new Endpoint(host, port)));
+        ((DBAuth) config.getAuthentication()).setDatabaseName(database);
+        config.getConnection().setMode(com.appsmith.external.models.Connection.Mode.READ_ONLY);
+
+        try (var pools = Mockito.mockConstruction(HikariDataSource.class)) {
+            // When
+            Set<String> invalids = pluginExecutor.validateDatasource(config);
+
+            // Then
+            assertThat(invalids).containsExactly(expectedMessage);
+            assertThatThrownBy(() -> createConnectionPool(config, 60))
+                    .isInstanceOf(AppsmithPluginException.class)
+                    .hasMessage(expectedMessage);
+            assertThat(pools.constructed()).isEmpty();
+        }
+    }
+
+    @Test
+    void should_preserveSupportedSettings_when_openingMultiHostPool() throws SQLException {
+        // Given
+        DatasourceConfiguration config = createDatasourceConfiguration();
+        config.setEndpoints(List.of(new Endpoint("first.example", null), new Endpoint("second.example", 5440L)));
+        config.getConnection().setMode(com.appsmith.external.models.Connection.Mode.READ_ONLY);
+        // When
+        HikariConfig pool = capturePoolConfig(config);
+
+        // Then
+        assertThat(pool.getJdbcUrl()).isEqualTo("jdbc:redshift://first.example:5439,second.example:5440/dbName");
+        RedshiftProperties parsed = parseDriverSettings(pool);
+        assertThat(parsed.getProperty("host")).isEqualTo("first.example,second.example");
+        assertThat(parsed.getProperty("port")).isEqualTo("5439,5440");
+        assertThat(parsed.getProperty("dbname")).isEqualTo("dbName");
+        assertThat(pool.getDriverClassName()).isEqualTo(RedshiftPlugin.JDBC_DRIVER);
+        assertThat(pool.getUsername()).isEqualTo(username);
+        assertThat(pool.getPassword()).isEqualTo(password);
+        assertThat(pool.isReadOnly()).isTrue();
+        assertThat(parsed.getProperty("socketTimeout")).isEqualTo("60");
+        assertThat(parsed.getProperty("readOnlyMode")).isEqualTo("always");
+    }
+
+    @Test
+    void should_leaveTlsModeToDriver_when_configuringPool() throws SQLException {
+        // Given
+        HikariConfig pool = capturePoolConfig(createDatasourceConfiguration());
+
+        // When
+        RedshiftProperties settings = parseDriverSettings(pool);
+
+        // Then
+        assertThat(RedshiftProperty.SSL_MODE.get(settings)).isNull();
+        assertThat(RedshiftProperty.AUTH_MECH.get(settings)).isNull();
+        assertThat(SslMode.of(settings)).isEqualTo(SslMode.VERIFY_FULL);
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "sales?quarter=1",
+                "sales;quarter=1",
+                "sales%3Bquarter=1",
+                "ware+house",
+                "Q4/#&@'–é",
+                "East Coast"
+            })
+    void should_preserveLiteralDatabaseName_when_driverParsesSettings(String database) throws SQLException {
+        // Given
+        DatasourceConfiguration config = createDatasourceConfiguration();
+        RedshiftProperties baseline = parseDriverSettings(capturePoolConfig(config));
+        ((DBAuth) config.getAuthentication()).setDatabaseName(database);
+
+        // When
+        RedshiftProperties settings = parseDriverSettings(capturePoolConfig(config));
+
+        // Then
+        assertThat(settings.getProperty("dbname")).isEqualTo(database);
+        baseline.setProperty("dbname", database);
+        assertThat(settings.stringPropertyNames()).isEqualTo(baseline.stringPropertyNames());
+        for (String key : baseline.stringPropertyNames()) {
+            assertThat(settings.getProperty(key)).isEqualTo(baseline.getProperty(key));
+        }
+    }
+
+    @Test
+    void should_ignoreBlankPropertyRows_when_buildingDriverSettings() throws SQLException {
+        // Given
+        DatasourceConfiguration config = createDatasourceConfiguration();
+        RedshiftProperties expected = parseDriverSettings(capturePoolConfig(config));
+        config.setProperties(Arrays.asList(null, new Property(), new Property("  ", "unused")));
+
+        // When
+        RedshiftProperties settings = parseDriverSettings(capturePoolConfig(config));
+
+        // Then
+        assertThat(settings.stringPropertyNames()).isEqualTo(expected.stringPropertyNames());
+        assertThat(pluginExecutor.validateDatasource(config)).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"missing mode", "control character"})
+    void should_returnConfigurationError_when_creatingInvalidDatasource(String scenario) {
+        // Given
+        DatasourceConfiguration config = createDatasourceConfiguration();
+        String message;
+        if (scenario.equals("missing mode")) {
+            config.setConnection(null);
+            message = "Missing connection mode.";
+        } else {
+            ((DBAuth) config.getAuthentication()).setDatabaseName("warehouse\narchive");
+            message = "Invalid Redshift database name.";
+        }
+
+        // When
+        Mono<HikariDataSource> result = pluginExecutor.datasourceCreate(config);
+
+        // Then
+        StepVerifier.create(result)
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOf(AppsmithPluginException.class)
+                        .hasMessage(message))
+                .verify();
+    }
+
+    private HikariConfig capturePoolConfig(DatasourceConfiguration config) {
+        List<HikariConfig> captured = new ArrayList<>();
+        try (var pools = Mockito.mockConstruction(
+                HikariDataSource.class,
+                (pool, context) ->
+                        captured.add((HikariConfig) context.arguments().get(0)))) {
+            createConnectionPool(config, 60);
+        }
+        return captured.getFirst();
+    }
+
+    private RedshiftProperties parseDriverSettings(HikariConfig pool) throws SQLException {
+        return Driver.parseURL(pool.getJdbcUrl(), new RedshiftProperties(pool.getDataSourceProperties(), null));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"url", "properties"})
+    void should_returnConfigurationError_when_testingCustomDriverSettings(String field) {
+        // Given
+        DatasourceConfiguration config = createDatasourceConfiguration();
+        if (field.equals("url")) {
+            config.setUrl("custom");
+        } else {
+            config.setProperties(List.of(new Property(), new Property("custom", "value")));
+        }
+
+        // When
+        var result = pluginExecutor.testDatasource(config);
+
+        // Then
+        StepVerifier.create(result)
+                .assertNext(response -> assertThat(response.getInvalids())
+                        .containsExactly(RedshiftDatasourceUtils.UNSUPPORTED_SETTINGS_MESSAGE))
+                .verifyComplete();
     }
 
     @Test
@@ -162,13 +398,10 @@ public class RedshiftPluginTest {
 
     @Test
     public void itShouldValidateDatasourceWithInvalidHostname() {
-        String hostname = "jdbc://localhost";
         DatasourceConfiguration dsConfig = createDatasourceConfiguration();
         dsConfig.getEndpoints().get(0).setHost("jdbc://localhost");
 
-        assertEquals(
-                Set.of("Host value cannot contain `/` or `:` characters. Found `" + hostname + "`."),
-                pluginExecutor.validateDatasource(dsConfig));
+        assertEquals(Set.of(RedshiftDatasourceUtils.INVALID_HOST_MESSAGE), pluginExecutor.validateDatasource(dsConfig));
     }
 
     /* 1. CREATE TABLE users (

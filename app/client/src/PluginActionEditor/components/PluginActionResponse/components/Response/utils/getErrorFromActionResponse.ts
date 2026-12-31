@@ -1,22 +1,34 @@
+// Third-party imports
+import { isNil } from "lodash";
+
 // Type imports
 import type { ActionResponse } from "api/ActionAPI";
 
 // Application-specific imports
 import { PluginType } from "entities/Plugin";
+import { getErrorAsString } from "sagas/ActionExecution/errorUtils";
 import { DEFAULT_ERROR_MESSAGE } from "../constants";
 
 /**
- * Checks if the plugin type is supported for detailed error handling
+ * Plugin types whose failed-run `body` is shown as the error message.
+ * For these types the server sets `body` to the execution error message
+ * (API actions: the HTTP response body). JS actions do not use this panel.
+ * Any other value, including a missing type, shows the generic message.
  */
+const PLUGIN_TYPES_WITH_ERROR_DETAILS: ReadonlySet<PluginType> = new Set([
+  PluginType.API,
+  PluginType.DB,
+  PluginType.SAAS,
+  PluginType.EXTERNAL_SAAS,
+  PluginType.REMOTE,
+  PluginType.AI,
+  PluginType.INTERNAL,
+]);
+
 const isSupportedPluginTypeForErrorDetails = (
   pluginType?: PluginType,
 ): boolean => {
-  return (
-    pluginType === PluginType.DB ||
-    pluginType === PluginType.SAAS ||
-    pluginType === PluginType.EXTERNAL_SAAS ||
-    pluginType === PluginType.API
-  );
+  return !!pluginType && PLUGIN_TYPES_WITH_ERROR_DETAILS.has(pluginType);
 };
 
 /**
@@ -45,8 +57,14 @@ export const getErrorMessageFromActionResponse = (
       pluginErrorDetails.appsmithErrorMessage;
   }
 
-  // For API plugin types, use status code as the title
-  const errorTitle = pluginType === PluginType.API ? statusCode : errorMessage;
+  // For API plugin types, use status code as the title. Other titles render
+  // as text, so a non-string body is serialized.
+  const errorTitle =
+    pluginType === PluginType.API
+      ? statusCode
+      : isNil(errorMessage)
+        ? errorMessage
+        : getErrorAsString(errorMessage);
 
   return [errorTitle, errorMessage];
 };

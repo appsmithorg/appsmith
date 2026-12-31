@@ -144,7 +144,7 @@ for prerequisites, step-by-step setup, and platform-specific instructions (EKS, 
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| postgresql.enabled | bool | `true` | Deploy the bundled Bitnami PostgreSQL subchart (used by Keycloak) |
+| postgresql.enabled | bool | `true` | Deploy the bundled Bitnami PostgreSQL subchart (used by the real-time server, and by Keycloak in v2.8.x and older) |
 | postgresql.auth.username | string | `"root"` | PostgreSQL application username |
 | postgresql.auth.password | string | `"password"` | PostgreSQL application user password |
 | postgresql.auth.postgresPassword | string | `"password"` | PostgreSQL admin (postgres) password |
@@ -219,7 +219,7 @@ for prerequisites, step-by-step setup, and platform-specific instructions (EKS, 
 | persistence.annotations | object | `{}` | Additional custom annotations for the PVC |
 | persistence.localStorage | bool | `false` | Use local storage for PVC |
 | persistence.storagePath | string | `"/tmp/hostpath_pv"` | Local storage path |
-| persistence.localCluster | object | `{}` | Local cluster configuration for local-storage scenarios |
+| persistence.localCluster | list | `[]` | Node hostnames the PV is pinned to when `localStorage` is true |
 | persistence.accessModes | list | `["ReadWriteMany"]` | PV Access Mode |
 | persistence.size | string | `"10Gi"` | PVC Storage Request |
 | persistence.reclaimPolicy | string | `"Retain"` | Reclaim policy for the PV |

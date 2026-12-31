@@ -7,7 +7,6 @@ import com.appsmith.external.exceptions.pluginExceptions.StaleConnectionExceptio
 import com.appsmith.external.models.ActionConfiguration;
 import com.appsmith.external.models.ActionExecutionRequest;
 import com.appsmith.external.models.ActionExecutionResult;
-import com.appsmith.external.models.DBAuth;
 import com.appsmith.external.models.DatasourceConfiguration;
 import com.appsmith.external.models.DatasourceStructure;
 import com.appsmith.external.models.Endpoint;
@@ -405,46 +404,7 @@ public class RedshiftPlugin extends BasePlugin {
         @Override
         public Set<String> validateDatasource(@NonNull DatasourceConfiguration datasourceConfiguration) {
             log.debug(Thread.currentThread().getName() + ": validateDatasource() called for Redshift plugin.");
-            Set<String> invalids = new HashSet<>();
-
-            if (CollectionUtils.isEmpty(datasourceConfiguration.getEndpoints())) {
-                invalids.add("Missing endpoint.");
-            } else {
-                for (final Endpoint endpoint : datasourceConfiguration.getEndpoints()) {
-                    if (StringUtils.isEmpty(endpoint.getHost())) {
-                        invalids.add("Missing hostname.");
-                    } else if (endpoint.getHost().contains("/")
-                            || endpoint.getHost().contains(":")) {
-                        invalids.add(
-                                "Host value cannot contain `/` or `:` characters. Found `" + endpoint.getHost() + "`.");
-                    }
-                }
-            }
-
-            if (datasourceConfiguration.getConnection() != null
-                    && datasourceConfiguration.getConnection().getMode() == null) {
-                invalids.add("Missing connection mode.");
-            }
-
-            if (datasourceConfiguration.getAuthentication() == null) {
-                invalids.add("Missing authentication details.");
-
-            } else {
-                DBAuth authentication = (DBAuth) datasourceConfiguration.getAuthentication();
-                if (StringUtils.isEmpty(authentication.getUsername())) {
-                    invalids.add("Missing username for authentication.");
-                }
-
-                if (StringUtils.isEmpty(authentication.getPassword())) {
-                    invalids.add("Missing password for authentication.");
-                }
-
-                if (StringUtils.isEmpty(authentication.getDatabaseName())) {
-                    invalids.add("Missing database name.");
-                }
-            }
-
-            return invalids;
+            return RedshiftDatasourceUtils.validateConnectionSettings(datasourceConfiguration);
         }
 
         @Override

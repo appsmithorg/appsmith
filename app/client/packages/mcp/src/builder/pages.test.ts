@@ -45,7 +45,8 @@ describe("page CRUD request builders", () => {
               type: "CANVAS_WIDGET",
               detachFromLayout: true,
               minHeight: 1292,
-              dynamicBindingPathList: {},
+              // A list, as the server reads it. An object here makes every later layout save fail.
+              dynamicBindingPathList: [],
               parentColumnSpace: 1,
               leftColumn: 0,
               children: [],

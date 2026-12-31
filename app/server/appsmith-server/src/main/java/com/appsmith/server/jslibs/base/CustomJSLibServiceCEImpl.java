@@ -24,6 +24,7 @@ import reactor.core.publisher.Mono;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -95,41 +96,54 @@ public class CustomJSLibServiceCEImpl extends BaseService<CustomJSLibRepository,
             Boolean isForceInstall,
             Map<DBOpsType, List<CustomJSLib>> customJSLibsDryOps,
             boolean isDryOps) {
-        // uidString is the identity key of a shared, instance-global library record. Recompute it from the
-        // server-side accessor + url and ignore any client-supplied value, so a caller cannot forge it to
-        // target and overwrite a record it does not own (and thereby change the script URL other
-        // applications load). This also covers the import path, which funnels through this method.
-        jsLib.recomputeUidString();
+        // A library record is shared by every application that installs the same library, so it is
+        // insert-only. The install and import paths create the record when none exists and otherwise use
+        // the stored record as it is. isForceInstall no longer changes a stored record.
+        //
+        // The copy keeps only the library fields, so the server derives the uidString from the accessor
+        // and url, and owns the id, the audit fields, deletedAt and the policies.
+        CustomJSLib libraryFields = copyLibraryFields(jsLib);
         return repository
-                .findUniqueCustomJsLib(jsLib)
+                .findUniqueCustomJsLib(libraryFields)
+                .flatMap(storedJSLib -> {
+                    // Different accessor and url values can map to one uidString, so compare the stored
+                    // fields before using the record.
+                    if (!isSameLibrary(storedJSLib, libraryFields)) {
+                        return Mono.error(new AppsmithException(AppsmithError.INVALID_PARAMETER, "url"));
+                    }
+                    return Mono.just(storedJSLib);
+                })
                 // Read more why Mono.defer is used here.
                 // https://stackoverflow.com/questions/54373920/mono-switchifempty-is-always-called
                 .switchIfEmpty(Mono.defer(() -> {
                     if (isDryOps) {
-                        jsLib.updateForBulkWriteOperation();
-                        DryOpsUtils.addDryOp(customJSLibsDryOps, DBOpsType.SAVE, jsLib);
-                        return Mono.just(jsLib);
+                        libraryFields.updateForBulkWriteOperation();
+                        DryOpsUtils.addDryOp(customJSLibsDryOps, DBOpsType.SAVE, libraryFields);
+                        return Mono.just(libraryFields);
                     }
-                    return repository.save(jsLib);
+                    return repository.save(libraryFields);
                 }))
-                .flatMap(foundJSLib -> {
-                    /*
-                       The first check is to make sure that we are able to detect any previously truncated data and overwrite it the next time we receive valid data.
-                       The second check provides us with a backdoor to overwrite any faulty data that would have come in any time earlier.
-                       Currently, once a custom JS lib data gets persisted there is no way to update it - the isForceInstall flag will allow a way to update this data.
-                    */
-                    if ((jsLib.getDefs().length() > foundJSLib.getDefs().length()) || isForceInstall) {
-                        jsLib.setId(foundJSLib.getId());
-                        if (isDryOps) {
-                            DryOpsUtils.addDryOp(customJSLibsDryOps, DBOpsType.SAVE, jsLib);
-                            return Mono.just(jsLib);
-                        }
-                        return repository.save(jsLib);
-                    }
-
-                    return Mono.just(foundJSLib);
-                })
                 .map(CustomJSLibContextDTO::getDTOFromCustomJSLib);
+    }
+
+    /**
+     * Returns a new, unsaved record that holds only the library fields of {@code jsLib}. The constructor
+     * derives the uidString from the accessor and url.
+     */
+    private static CustomJSLib copyLibraryFields(CustomJSLib jsLib) {
+        return new CustomJSLib(
+                jsLib.getName(),
+                jsLib.getAccessor(),
+                jsLib.getUrl(),
+                jsLib.getDocsUrl(),
+                jsLib.getVersion(),
+                jsLib.getDefs());
+    }
+
+    private static boolean isSameLibrary(CustomJSLib storedJSLib, CustomJSLib jsLib) {
+        Set<String> storedAccessor = storedJSLib.getAccessor() == null ? Set.of() : storedJSLib.getAccessor();
+        Set<String> accessor = jsLib.getAccessor() == null ? Set.of() : jsLib.getAccessor();
+        return storedAccessor.equals(accessor) && Objects.equals(storedJSLib.getUrl(), jsLib.getUrl());
     }
 
     @Override
@@ -209,6 +223,11 @@ public class CustomJSLibServiceCEImpl extends BaseService<CustomJSLibRepository,
         if (customJSLibs == null || customJSLibs.isEmpty()) {
             return Flux.empty();
         }
-        return repository.saveAll(customJSLibs);
+        // Library records are insert-only. A copy has no id, so saveAll inserts it, and a record that already
+        // exists fails on the unique uidString index instead of being replaced.
+        List<CustomJSLib> newRecords = customJSLibs.stream()
+                .map(CustomJSLibServiceCEImpl::copyLibraryFields)
+                .toList();
+        return repository.saveAll(newRecords);
     }
 }

@@ -94,7 +94,7 @@ class DatasourceContextInvalidationPublisherTest {
     }
 
     @Test
-    void should_putOnlyIdsOnTheWire_when_serializingMessage() throws Exception {
+    void should_putOnlyIdsAndSaveTimeOnTheWire_when_serializingMessage() throws Exception {
         // Given
         DatasourceStorage datasourceStorage = storage("ds-1", "env-1", "plugin-1");
         DatasourceConfiguration configuration = new DatasourceConfiguration();
@@ -112,7 +112,7 @@ class DatasourceContextInvalidationPublisherTest {
         JsonNode json = objectMapper.readTree(payload);
         List<String> fields = new ArrayList<>();
         json.fieldNames().forEachRemaining(fields::add);
-        assertThat(fields).containsExactlyInAnyOrder("datasourceId", "environmentId", "pluginId");
+        assertThat(fields).containsExactlyInAnyOrder("datasourceId", "environmentId", "pluginId", "updatedAtMillis");
         assertThat(payload).doesNotContain("do-not-broadcast").doesNotContain("app_user");
     }
 

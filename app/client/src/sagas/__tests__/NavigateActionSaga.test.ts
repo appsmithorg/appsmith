@@ -311,6 +311,99 @@ describe("NavigateActionSaga", () => {
     });
   });
 
+  // GHSA-7gw4-4cm3-pxwq, GHSA-72xq-q247-j56q
+  describe("external URL scheme allowlist", () => {
+    describe.each([
+      ["the same window", NavigationTargetType.SAME_WINDOW],
+      ["a new window", NavigationTargetType.NEW_WINDOW],
+    ])("in %s", (_label, target) => {
+      it.each([
+        "custom-app:open",
+        "CUSTOM-APP:open",
+        " custom-app:open",
+        "custom-\tapp:open",
+        "other-app:launch",
+        "data:text/plain,hello",
+        "blob:https://example.com/0000",
+        "file:///tmp/report.txt",
+      ])(
+        "GHSA-7gw4-4cm3-pxwq: rejects an external URL whose scheme is not allowed (%j)",
+        async (pageNameOrUrl) => {
+          const action: TNavigateToDescription = {
+            type: "NAVIGATE_TO",
+            payload: { pageNameOrUrl, params: {}, target },
+          };
+
+          await expect(
+            expectSaga(navigateActionSaga, action)
+              .provide([[select(getPageList), MOCK_PAGE_LIST]])
+              .run(),
+          ).rejects.toThrow(
+            new TriggerFailureError("Enter a valid URL or page name"),
+          );
+          expect(mockWindowLocationAssign).not.toHaveBeenCalled();
+          expect(mockWindowOpen).not.toHaveBeenCalled();
+        },
+      );
+
+      it("GHSA-7gw4-4cm3-pxwq: rejects a disallowed scheme when params are added", async () => {
+        const action: TNavigateToDescription = {
+          type: "NAVIGATE_TO",
+          payload: {
+            pageNameOrUrl: "custom-app:open",
+            params: { q: "test" },
+            target,
+          },
+        };
+
+        await expect(
+          expectSaga(navigateActionSaga, action)
+            .provide([[select(getPageList), MOCK_PAGE_LIST]])
+            .run(),
+        ).rejects.toThrow(
+          new TriggerFailureError("Enter a valid URL or page name"),
+        );
+        expect(mockWindowLocationAssign).not.toHaveBeenCalled();
+        expect(mockWindowOpen).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        "http://example.com/page",
+        "https://example.com/page",
+        "HTTPS://example.com/page",
+        "mailto:team@example.com",
+        "tel:+15555550100",
+        "sms:+15555550100",
+        "ftp://ftp.example.com/report.txt",
+      ])(
+        "navigates to an external URL with an allowed scheme (%s)",
+        async (pageNameOrUrl) => {
+          const action: TNavigateToDescription = {
+            type: "NAVIGATE_TO",
+            payload: { pageNameOrUrl, params: {}, target },
+          };
+
+          await expectSaga(navigateActionSaga, action)
+            .provide([[select(getPageList), MOCK_PAGE_LIST]])
+            .run();
+
+          if (target === NavigationTargetType.SAME_WINDOW) {
+            expect(mockWindowLocationAssign).toHaveBeenCalledWith(
+              pageNameOrUrl,
+            );
+            expect(mockWindowOpen).not.toHaveBeenCalled();
+          } else {
+            expect(mockWindowOpen).toHaveBeenCalledWith(
+              pageNameOrUrl,
+              "_blank",
+            );
+            expect(mockWindowLocationAssign).not.toHaveBeenCalled();
+          }
+        },
+      );
+    });
+  });
+
   describe("pushToHistory", () => {
     const payload: NavigateToAnotherPagePayload = {
       pageURL: "/app/page-1",

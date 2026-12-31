@@ -68,6 +68,7 @@ import GoogleSheetFilePicker from "./GoogleSheetFilePicker";
 import DatasourceInformation, {
   ViewModeWrapper,
 } from "./../DataSourceEditor/DatasourceSection";
+import DatasourceInvalidsCallout from "../DataSourceEditor/DatasourceInvalidsCallout";
 import type { ControlProps } from "components/formControls/BaseControl";
 import { DSFormHeader } from "../DataSourceEditor/DSFormHeader";
 import Debugger, {
@@ -694,6 +695,9 @@ class DatasourceSaaSEditor extends JSONtoForm<Props, State> {
                         />
                       ) : null}
                     </>
+                  )}
+                  {viewMode && !isInsideReconnectModal && datasource && (
+                    <DatasourceInvalidsCallout datasource={datasource} />
                   )}
                   {viewMode &&
                     !isInsideReconnectModal &&

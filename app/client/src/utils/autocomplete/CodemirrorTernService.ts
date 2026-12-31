@@ -25,6 +25,7 @@ import AnalyticsUtil from "ee/utils/AnalyticsUtil";
 import { findIndex, isString } from "lodash";
 import { renderTernTooltipContent } from "./ternDocTooltip";
 import { checkIfCursorInsideBinding } from "components/editorComponents/CodeEditor/codeEditorUtils";
+import { isAllowedDocumentationURL } from "utils/URLUtils";
 
 const bigDoc = 250;
 const cls = "CodeMirror-Tern-";
@@ -472,8 +473,8 @@ class CodeMirrorTernService {
     // TODO: Fix this the next time the file is edited
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     this.showContextInfo(cm, "documentation", (data: any) => {
-      if (data.url) {
-        window.open(data.url, "_blank");
+      if (isAllowedDocumentationURL(data.url)) {
+        window.open(data.url, "_blank", "noopener,noreferrer");
       }
     });
   }
@@ -792,7 +793,7 @@ class CodeMirrorTernService {
 
       if (data.doc) tip.appendChild(document.createTextNode(" — " + data.doc));
 
-      if (data.url) {
+      if (isAllowedDocumentationURL(data.url)) {
         tip.appendChild(document.createTextNode(" "));
         const child = tip.appendChild(this.elt("a", null, "[docs]"));
 
@@ -801,6 +802,9 @@ class CodeMirrorTernService {
 
         // @ts-expect-error: Types are not available
         child.target = "_blank";
+
+        // @ts-expect-error: Types are not available
+        child.rel = "noopener noreferrer";
       }
 
       this.tempTooltip(cm, tip);

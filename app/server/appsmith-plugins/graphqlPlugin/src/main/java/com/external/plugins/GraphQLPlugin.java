@@ -6,6 +6,7 @@ import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginException
 import com.appsmith.external.helpers.DataTypeStringUtils;
 import com.appsmith.external.helpers.MustacheHelper;
 import com.appsmith.external.helpers.restApiUtils.connections.APIConnection;
+import com.appsmith.external.helpers.restApiUtils.helpers.DatasourceOriginPolicy;
 import com.appsmith.external.helpers.restApiUtils.helpers.RequestCaptureFilter;
 import com.appsmith.external.models.ActionConfiguration;
 import com.appsmith.external.models.ActionExecutionRequest;
@@ -87,6 +88,9 @@ public class GraphQLPlugin extends BasePlugin {
                 ActionConfiguration actionConfiguration) {
 
             log.debug(Thread.currentThread().getName() + ": executeParameterized() called for GraphQL plugin.");
+            // Read the origin of the datasource URL before bindings are rendered.
+            final DatasourceOriginPolicy originPolicy =
+                    DatasourceOriginPolicy.from(datasourceConfiguration, connection);
             final List<Property> properties = actionConfiguration.getPluginSpecifiedTemplates();
             List<Map.Entry<String, String>> parameters = new ArrayList<>();
 
@@ -154,14 +158,16 @@ public class GraphQLPlugin extends BasePlugin {
             // Filter out any empty headers
             headerUtils.removeEmptyHeaders(actionConfiguration);
 
-            return this.executeCommon(connection, datasourceConfiguration, actionConfiguration, parameters);
+            return this.executeCommon(
+                    connection, datasourceConfiguration, actionConfiguration, parameters, originPolicy);
         }
 
         public Mono<ActionExecutionResult> executeCommon(
                 APIConnection apiConnection,
                 DatasourceConfiguration datasourceConfiguration,
                 ActionConfiguration actionConfiguration,
-                List<Map.Entry<String, String>> insertedParams) {
+                List<Map.Entry<String, String>> insertedParams,
+                DatasourceOriginPolicy originPolicy) {
 
             log.debug(Thread.currentThread().getName() + ": executeCommon() called for GraphQL plugin.");
             // Initializing object for error condition
@@ -185,6 +191,17 @@ public class GraphQLPlugin extends BasePlugin {
                         AppsmithPluginError.PLUGIN_EXECUTE_ARGUMENT_ERROR,
                         GraphQLErrorMessages.URI_SYNTAX_WRONG_ERROR_MSG,
                         e.getMessage()));
+                errorResult.setRequest(actionExecutionRequest);
+                return Mono.just(errorResult);
+            }
+
+            try {
+                originPolicy.checkRequest(uri);
+            } catch (AppsmithPluginException e) {
+                ActionExecutionRequest actionExecutionRequest = RequestCaptureFilter.populateRequestFields(
+                        actionConfiguration, null, insertedParams, objectMapper);
+                actionExecutionRequest.setUrl(url);
+                errorResult.setErrorInfo(e);
                 errorResult.setRequest(actionExecutionRequest);
                 return Mono.just(errorResult);
             }
@@ -270,7 +287,14 @@ public class GraphQLPlugin extends BasePlugin {
             Object requestBodyObj =
                     dataUtils.getRequestBodyObject(actionConfiguration, reqContentType, encodeParamsToggle, httpMethod);
             WebClient client = restAPIActivateUtils.getWebClient(
-                    webClientBuilder, apiConnection, reqContentType, EXCHANGE_STRATEGIES, requestCaptureFilter);
+                    webClientBuilder,
+                    apiConnection,
+                    originPolicy,
+                    datasourceConfiguration,
+                    actionConfiguration,
+                    reqContentType,
+                    EXCHANGE_STRATEGIES,
+                    requestCaptureFilter);
 
             /* Triggering the actual REST API call */
             Set<String> hintMessages = new HashSet<>();

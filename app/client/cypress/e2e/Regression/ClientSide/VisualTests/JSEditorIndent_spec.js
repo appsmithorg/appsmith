@@ -60,7 +60,7 @@ myFun2: async () => {
       );
       cy.get("div.CodeMirror").matchImageSnapshot("jsObjBeforePrettify6");
 
-      agHelper.ActionContextMenuWithInPane({ action: "Prettify code" });
+      agHelper.ActionContextMenuWithInPane({ action: "Format code" });
       agHelper.Sleep(2000); //allowing time to prettify!
 
       // taking a snap after clicking inside the editor to make sure prettify has not reverted
@@ -115,7 +115,7 @@ myFun2: async () => {
 
       cy.get("div.CodeMirror").matchImageSnapshot("jsObjBeforePrettify7");
 
-      agHelper.ActionContextMenuWithInPane({ action: "Prettify code" });
+      agHelper.ActionContextMenuWithInPane({ action: "Format code" });
       agHelper.Sleep(); //allowing time to prettify!
 
       // taking a snap after clicking inside the editor to make sure prettify has not reverted
@@ -127,9 +127,8 @@ myFun2: async () => {
       agHelper.Sleep(3000);
     });
 
-    it("1. TC 1864 : JSEditor validation for Prettify code with lint errors, triggered by menu option", () => {
-      jsEditor.CreateJSObject(
-        `export default {
+    it("1. TC 1864 : JSEditor validation for Format code with a syntax error, triggered by menu option", () => {
+      const codeWithSyntaxError = `export default {
 myVar1: [], myVar2: {},myFun1: () => {
 let allFuncs = [
 Genderize.run({ country: 'India' }),
@@ -142,28 +141,29 @@ Christmas.run()
 showAlert("Running all api's", "warning");
 return Promise.all(allFuncs).then(() => showAlert("Wonderful! all apis executed", "success")).catch(() => showAlert("Please check your api's again", "error")); },myFun2: async () => {
 //use async-await or promises}
-}`,
-        {
-          paste: true,
-          completeReplace: true,
-          toRun: false,
-          shouldCreateNewJSObj: true,
-          prettify: false,
-        },
+}`;
+
+      jsEditor.CreateJSObject(codeWithSyntaxError, {
+        paste: true,
+        completeReplace: true,
+        toRun: false,
+        shouldCreateNewJSObj: true,
+        prettify: false,
+      });
+
+      cy.get(jsEditor.jsObjectCodeMirrorLocator).matchImageSnapshot(
+        "jsObjBeforePrettify1",
       );
 
-      cy.get("div.CodeMirror").matchImageSnapshot("jsObjBeforePrettify1");
-
-      agHelper.ActionContextMenuWithInPane({ action: "Prettify code" });
-      agHelper.Sleep(2000); //allowing time to prettify!
-      cy.get("div.CodeMirror").matchImageSnapshot("jsObjAfterPrettify1");
-
-      // taking a snap after clicking inside the editor to make sure prettify has not reverted
-      agHelper.GetNClick("div.CodeMirror");
-      cy.get("div.CodeMirror").matchImageSnapshot("jsObjAfterPrettify1");
+      // The code has a syntax error, so "Format code" must leave it as it is
+      // and tell the user why. Compare the text and not a second snapshot.
+      // The editor has lost focus and a toast is on screen by now.
+      agHelper.ActionContextMenuWithInPane({ action: "Format code" });
+      agHelper.ValidateToastMessage("Could not format the code");
+      jsEditor.AssertJSObjectCode(codeWithSyntaxError);
     });
 
-    it("2. TC 1916, 1917 : JSEditor validation for Prettify code with no errors, triggered by menu option", () => {
+    it("2. TC 1916, 1917 : JSEditor validation for Format code with no errors, triggered by menu option", () => {
       jsEditor.CreateJSObject(
         `export default {
 myFun1: () => {
@@ -203,7 +203,7 @@ myFun2: async () => {
         },
       );
 
-      agHelper.ActionContextMenuWithInPane({ action: "Prettify code" });
+      agHelper.ActionContextMenuWithInPane({ action: "Format code" });
       agHelper.Sleep(2000); //allowing time to prettify!
 
       // taking a snap after clicking inside the editor to make sure prettify has not reverted
@@ -221,7 +221,7 @@ myFun2: async () => {
       agHelper.AssertContains("ran successfully", "not.exist");
     });
 
-    it("3. TC 1863 : JSEditor validation for Prettify code with lint errors, triggered by keyboard shortcut", () => {
+    it("3. TC 1863 : JSEditor validation for Format code with lint errors, triggered by keyboard shortcut", () => {
       jsEditor.CreateJSObject(
         `export default {
 myVar1: [],
@@ -262,7 +262,7 @@ myFun2: async () => {
       cy.get("div.CodeMirror").matchImageSnapshot("jsObjAfterPrettify3");
     });
 
-    it("4. TC 1863 : JSEditor validation for Prettify code with no errors, triggered by keyboard shortcut", () => {
+    it("4. TC 1863 : JSEditor validation for Format code with no errors, triggered by keyboard shortcut", () => {
       jsEditor.CreateJSObject(
         `export default {
 myVar1: [],

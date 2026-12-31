@@ -105,10 +105,7 @@ import {
   LINT_TOOLTIP_JUSTIFIED_LEFT_CLASS,
   LintTooltipDirection,
 } from "./constants";
-import {
-  autoIndentCode,
-  getAutoIndentShortcutKey,
-} from "./utils/autoIndentUtils";
+import { getAutoIndentShortcutKey } from "./utils/autoIndentUtils";
 import { getMoveCursorLeftKey } from "./utils/cursorLeftMovement";
 import { interactionAnalyticsEvent } from "utils/AppsmithUtils";
 import type { AdditionalDynamicDataTree } from "utils/autocomplete/customTreeTypeDefCreator";
@@ -129,10 +126,11 @@ import { CursorPositionOrigin } from "ee/reducers/uiReducers/editorContextReduce
 import type { PeekOverlayStateProps } from "./PeekOverlayPopup/PeekOverlayPopup";
 import { PeekOverlayPopUp } from "./PeekOverlayPopup/PeekOverlayPopup";
 import ConfigTreeActions from "utils/configTree";
+import { getSaveAndAutoIndentKey } from "./utils/saveAndAutoIndent";
 import {
-  getSaveAndAutoIndentKey,
-  saveAndAutoIndentCode,
-} from "./utils/saveAndAutoIndent";
+  runFormatShortcut,
+  runSaveShortcut,
+} from "./utils/formatJSObjectInEditor";
 import { getAssetUrl } from "ee/utils/airgapHelpers";
 import { selectFeatureFlags } from "ee/selectors/featureFlagsSelectors";
 import { AskAIButton } from "ee/components/editorComponents/GPT/AskAIButton";
@@ -410,8 +408,14 @@ class CodeEditor extends Component<Props, State> {
           this.props.lineCommentString!,
         ),
         [getSaveAndAutoIndentKey()]: (editor) => {
-          saveAndAutoIndentCode(editor);
-          AnalyticsUtil.logEvent("PRETTIFY_AND_SAVE_KEYBOARD_SHORTCUT");
+          void runSaveShortcut(editor, !!this.props.isJSObject).then(
+            (outcome) => {
+              this.saveShortcutChangeAfterBlur();
+              AnalyticsUtil.logEvent("PRETTIFY_AND_SAVE_KEYBOARD_SHORTCUT", {
+                outcome,
+              });
+            },
+          );
         },
         [getDeleteLineShortcut()]: () => {
           return;
@@ -430,8 +434,14 @@ class CodeEditor extends Component<Props, State> {
         const autoIndentKey = getAutoIndentShortcutKey();
 
         options.extraKeys[autoIndentKey] = (editor) => {
-          autoIndentCode(editor);
-          AnalyticsUtil.logEvent("PRETTIFY_CODE_KEYBOARD_SHORTCUT");
+          void runFormatShortcut(editor, !!this.props.isJSObject).then(
+            (outcome) => {
+              this.saveShortcutChangeAfterBlur();
+              AnalyticsUtil.logEvent("PRETTIFY_CODE_KEYBOARD_SHORTCUT", {
+                outcome,
+              });
+            },
+          );
         };
       }
 
@@ -926,6 +936,8 @@ class CodeEditor extends Component<Props, State> {
   };
 
   componentWillUnmount() {
+    this.isUnmounted = true;
+
     if (this.codeEditorTarget.current) {
       resizeObserver.unobserve(this.codeEditorTarget.current, [
         this.debounceEditorRefresh,
@@ -1309,6 +1321,37 @@ class CodeEditor extends Component<Props, State> {
         tooltip.classList.add(LINT_TOOLTIP_JUSTIFIED_LEFT_CLASS);
       }
     }
+  };
+
+  /**
+   * Saves the change of a format or save shortcut that finished after the
+   * editor lost focus.
+   *
+   * Both shortcuts finish after an await. `handleChange` saves a change only
+   * while the editor has focus. Without this save, the store keeps the old
+   * code and a later render puts it back in the editor.
+   *
+   * It saves nothing after the editor unmounts. The blur already saved the
+   * code as it was before the shortcut.
+   */
+  private isUnmounted = false;
+
+  saveShortcutChangeAfterBlur = () => {
+    if (
+      this.isUnmounted ||
+      this.state.isFocused ||
+      !this.editor ||
+      !this.props.input.onChange
+    ) {
+      return;
+    }
+
+    const value = this.editor.getValue() || "";
+
+    if (value === (this.props.input.value || "")) return;
+
+    this.props.startingEntityUpdate();
+    this.props.input.onChange(value);
   };
 
   handleChange = (

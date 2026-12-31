@@ -234,6 +234,75 @@ public enum AppsmithError {
             "Invalid password length",
             ErrorType.INTERNAL_ERROR,
             null),
+    // The five errors of a recovery link request. Each has its own code, so the client can tell them apart
+    // without reading the message.
+    ACCOUNT_RECOVERY_WRONG_PASSWORD(
+            400,
+            AppsmithErrorCode.ACCOUNT_RECOVERY_WRONG_PASSWORD.getCode(),
+            "Your current password is not correct.",
+            AppsmithErrorAction.DEFAULT,
+            "Wrong password",
+            ErrorType.AUTHENTICATION_ERROR,
+            null),
+    ACCOUNT_RECOVERY_PASSWORD_NOT_SET(
+            400,
+            AppsmithErrorCode.ACCOUNT_RECOVERY_PASSWORD_NOT_SET.getCode(),
+            "You sign in with single sign-on and have no password, so you cannot generate a recovery link here.",
+            AppsmithErrorAction.DEFAULT,
+            "No password to confirm",
+            ErrorType.AUTHENTICATION_ERROR,
+            null),
+    ACCOUNT_RECOVERY_ACCOUNT_NOT_ELIGIBLE(
+            400,
+            AppsmithErrorCode.ACCOUNT_RECOVERY_ACCOUNT_NOT_ELIGIBLE.getCode(),
+            "This account cannot be recovered with a link.",
+            AppsmithErrorAction.DEFAULT,
+            "Account cannot be recovered",
+            ErrorType.BAD_REQUEST,
+            null),
+    ACCOUNT_RECOVERY_FORM_LOGIN_DISABLED(
+            400,
+            AppsmithErrorCode.ACCOUNT_RECOVERY_FORM_LOGIN_DISABLED.getCode(),
+            "Form login is turned off for this instance, so recovery links are not available.",
+            AppsmithErrorAction.DEFAULT,
+            "Form login is turned off",
+            ErrorType.CONFIGURATION_ERROR,
+            null),
+    ACCOUNT_RECOVERY_BASE_URL_NOT_SET(
+            400,
+            AppsmithErrorCode.ACCOUNT_RECOVERY_BASE_URL_NOT_SET.getCode(),
+            "Set APPSMITH_BASE_URL on this instance before you generate a recovery link.",
+            AppsmithErrorAction.DEFAULT,
+            "Base URL is not set",
+            ErrorType.CONFIGURATION_ERROR,
+            null),
+    ACCOUNT_RECOVERY_ORIGIN_MISMATCH(
+            400,
+            AppsmithErrorCode.ACCOUNT_RECOVERY_ORIGIN_MISMATCH.getCode(),
+            "Open Appsmith through the address set in APPSMITH_BASE_URL, then generate the link again.",
+            AppsmithErrorAction.DEFAULT,
+            "Address does not match the base URL",
+            ErrorType.CONFIGURATION_ERROR,
+            null),
+    // The two errors that only the emergency account recovery route returns.
+    // - Every request without a valid proof gets the first one. Its message does not say which check failed.
+    // - The second one asks the operator to confirm a local password for a single sign-on administrator.
+    ACCOUNT_RECOVERY_PROOF_REJECTED(
+            403,
+            AppsmithErrorCode.ACCOUNT_RECOVERY_PROOF_REJECTED.getCode(),
+            "This request was refused. Run appsmithctl recover-account inside the Appsmith container.",
+            AppsmithErrorAction.DEFAULT,
+            "Request refused",
+            ErrorType.AUTHENTICATION_ERROR,
+            null),
+    ACCOUNT_RECOVERY_SSO_CONFIRMATION_REQUIRED(
+            400,
+            AppsmithErrorCode.ACCOUNT_RECOVERY_SSO_CONFIRMATION_REQUIRED.getCode(),
+            "This administrator signs in with single sign-on. Confirm that the account may get a local password.",
+            AppsmithErrorAction.DEFAULT,
+            "Confirmation needed",
+            ErrorType.BAD_REQUEST,
+            null),
     JSON_PROCESSING_ERROR(
             400,
             AppsmithErrorCode.JSON_PROCESSING_ERROR.getCode(),
@@ -363,6 +432,15 @@ public enum AppsmithError {
             "Invalid login method",
             ErrorType.INTERNAL_ERROR,
             null),
+    SSO_ACCOUNT_LINK_REFUSED(
+            401,
+            AppsmithErrorCode.SSO_ACCOUNT_LINK_REFUSED.getCode(),
+            "An account with this email already exists. Sign in the way you usually do, or ask your administrator"
+                    + " to allow this sign-in method for existing accounts.",
+            AppsmithErrorAction.DEFAULT,
+            "SSO sign-in not linked",
+            ErrorType.AUTHENTICATION_ERROR,
+            null),
     INVALID_GIT_CONFIGURATION(
             400,
             AppsmithErrorCode.INVALID_GIT_CONFIGURATION.getCode(),
@@ -386,6 +464,14 @@ public enum AppsmithError {
                     + "in your Git provider''s repository settings, then try again.",
             AppsmithErrorAction.DEFAULT,
             "No default branch found",
+            ErrorType.GIT_CONFIGURATION_ERROR,
+            null),
+    GIT_REMOTE_HOST_NOT_ALLOWED(
+            400,
+            AppsmithErrorCode.GIT_REMOTE_HOST_NOT_ALLOWED.getCode(),
+            "Appsmith can''t connect to this Git remote because its host is not allowed.",
+            AppsmithErrorAction.DEFAULT,
+            "Git remote host not allowed",
             ErrorType.GIT_CONFIGURATION_ERROR,
             null),
     INVALID_GIT_REPO(

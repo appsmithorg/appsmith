@@ -364,4 +364,99 @@ describe("Response", () => {
       container.querySelector("[data-testid='t--post-run-action-container']"),
     ).toBeNull();
   });
+
+  it.each([PluginType.REMOTE, PluginType.AI, PluginType.INTERNAL])(
+    "9. Should show the server error body for a failed %s action",
+    (pluginType) => {
+      const errorBody =
+        "Datasource configuration is invalid: Missing AWS access key";
+
+      const props = {
+        ...defaultProps,
+        action: {
+          ...defaultProps.action,
+          pluginType,
+        } as Action,
+        actionResponse: {
+          isExecutionSuccess: false,
+          body: errorBody,
+          statusCode: "AE-DTS-4013",
+        } as ActionResponse,
+      };
+
+      const { getByTestId } = render(
+        <Provider store={store}>
+          <ThemeProvider theme={lightTheme}>
+            <Router>
+              <Response {...props} />
+            </Router>
+          </ThemeProvider>
+        </Provider>,
+      );
+
+      expect(getByTestId("t--response-error").textContent).toBe(errorBody);
+    },
+  );
+
+  it.each([
+    ["an object", { errorMessage: "Task timed out", errorType: "Timeout" }],
+    ["false", false],
+    ["0", 0],
+  ])(
+    "10. Should show a non-string error body as text when it is %s",
+    (_, errorBody) => {
+      const props = {
+        ...defaultProps,
+        action: {
+          ...defaultProps.action,
+          pluginType: PluginType.REMOTE,
+        } as Action,
+        actionResponse: {
+          isExecutionSuccess: false,
+          body: errorBody,
+        } as unknown as ActionResponse,
+      };
+
+      const { getByTestId, getByText } = render(
+        <Provider store={store}>
+          <ThemeProvider theme={lightTheme}>
+            <Router>
+              <Response {...props} />
+            </Router>
+          </ThemeProvider>
+        </Provider>,
+      );
+
+      expect(getByTestId("t--response-error").textContent).toBe(
+        JSON.stringify(errorBody),
+      );
+      expect(getByText(/Request has failed to execute/).textContent).toBe(
+        "Request has failed to execute:",
+      );
+    },
+  );
+
+  it("11. Should show the generic error message when the action has no plugin type", () => {
+    const props = {
+      ...defaultProps,
+      actionResponse: {
+        isExecutionSuccess: false,
+        body: "Raw error body",
+      } as ActionResponse,
+    };
+
+    const { getByTestId } = render(
+      <Provider store={store}>
+        <ThemeProvider theme={lightTheme}>
+          <Router>
+            <Response {...props} />
+          </Router>
+        </ThemeProvider>
+      </Provider>,
+    );
+
+    expect(getByTestId("t--response-error").textContent).toBe(
+      "An unexpected error occurred",
+    );
+  });
 });

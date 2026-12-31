@@ -2,6 +2,7 @@ package com.appsmith.server.services.ce;
 
 import com.appsmith.server.acl.AclPermission;
 import com.appsmith.server.domains.User;
+import com.appsmith.server.dtos.PasswordResetLink;
 import com.appsmith.server.dtos.ResendEmailVerificationDTO;
 import com.appsmith.server.dtos.ResetUserPasswordDTO;
 import com.appsmith.server.dtos.UserProfileDTO;
@@ -22,6 +23,24 @@ public interface UserServiceCE extends CrudService<User, String> {
     Mono<User> findByEmailAndOrganizationId(String email, String organizationId);
 
     Mono<Boolean> forgotPasswordTokenGenerate(ResetUserPasswordDTO resetUserPasswordDTO);
+
+    /**
+     * Issues a reset token for the account and returns the link, without sending an email. The caller checks that
+     * the administrator may do this and that the account is eligible.
+     *
+     * @param issuedBy who generates the link: the user id of an instance administrator, or the marker of the
+     *                 emergency command.
+     */
+    Mono<PasswordResetLink> createPasswordResetLink(User user, String baseUrl, String issuedBy);
+
+    /**
+     * Issues a reset token that lets an instance administrator who signs in with single sign-on set a local
+     * password, and returns the link. No email is sent. Only the emergency account recovery route may call this.
+     * The caller checks that the account is an enabled instance administrator. The account is checked again when
+     * the link is used. The issuer of the token is always the emergency command, and a token of this type with
+     * another issuer is refused when it is used.
+     */
+    Mono<PasswordResetLink> createSsoLocalPasswordLink(User user, String baseUrl);
 
     Mono<Boolean> verifyPasswordResetToken(String token);
 

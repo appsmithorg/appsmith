@@ -2,6 +2,7 @@ import { useSelector } from "react-redux";
 import { useRouteMatch } from "react-router-dom";
 import { shouldShowLicenseBanner } from "ee/selectors/organizationSelectors";
 import { getShouldShowBaseUrlMissingBanner } from "selectors/usersSelectors";
+import { useVisibleCampaignBanner } from "./useVisibleCampaignBanner";
 
 /**
  * Single source of truth for "is a top-of-screen banner visible, so page chrome
@@ -13,7 +14,9 @@ import { getShouldShowBaseUrlMissingBanner } from "selectors/usersSelectors";
  * The license / trial banner is only rendered on the home (`/applications`) and
  * `/license` routes, so it is route-gated by default. The base-url-missing admin
  * banner (GHSA-j9gf-vw2f-9hrw) is a global instance signal shown on every route,
- * so it is always folded in.
+ * so it is always folded in. The campaign banner is the third bar. It shows only
+ * on `/applications`, and `useVisibleCampaignBanner` owns that route check, so
+ * `routeGated` does not affect it.
  *
  * Centralising this is the fix for APP-16059: previously each site recomputed the
  * flag independently and the Applications sidebar + onboarding view folded in only
@@ -31,6 +34,7 @@ export function useIsBannerVisible({
 }: { routeGated?: boolean } = {}): boolean {
   const showLicenseBanner = useSelector(shouldShowLicenseBanner);
   const showBaseUrlBanner = useSelector(getShouldShowBaseUrlMissingBanner);
+  const campaignBanner = useVisibleCampaignBanner();
   const isHomePage = Boolean(useRouteMatch("/applications")?.isExact);
   const isLicensePage = Boolean(useRouteMatch("/license")?.isExact);
 
@@ -38,5 +42,5 @@ export function useIsBannerVisible({
     ? showLicenseBanner && (isHomePage || isLicensePage)
     : showLicenseBanner;
 
-  return Boolean(licenseBannerVisible || showBaseUrlBanner);
+  return Boolean(licenseBannerVisible || showBaseUrlBanner || campaignBanner);
 }

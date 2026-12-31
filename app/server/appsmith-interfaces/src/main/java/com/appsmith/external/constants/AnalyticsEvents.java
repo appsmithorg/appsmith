@@ -115,6 +115,19 @@ public enum AnalyticsEvents {
     APPLICATION_SNAPSHOT_CREATED,
     /** Audit log for publishing an application as a template. */
     APPLICATION_PUBLISHED_AS_TEMPLATE,
+
+    /**
+     * A one-time recovery link was generated for an account. An instance administrator generated it, or the
+     * emergency command {@code appsmithctl recover-account} did.
+     */
+    ACCOUNT_RECOVERY_LINK_GENERATED,
+    /** A password was set with a recovery link from an instance administrator or the emergency command. */
+    ACCOUNT_RECOVERY_COMPLETED,
+    /**
+     * An SSO sign-in was linked to an account that existed before it: the account then signs in through that
+     * provider's user, whatever email the provider sends later.
+     */
+    SSO_ACCOUNT_LINKED,
     ;
 
     private final String eventName;

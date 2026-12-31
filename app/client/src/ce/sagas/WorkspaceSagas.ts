@@ -391,15 +391,18 @@ export function* createWorkspaceSaga(
 export function* uploadWorkspaceLogoSaga(
   action: ReduxAction<SaveWorkspaceLogo>,
 ) {
+  const request = action.payload;
+
   try {
-    const request = action.payload;
     const response: ApiResponse = yield call(
       WorkspaceApi.saveWorkspaceLogo,
       request,
     );
     const isValidResponse: boolean = yield validateResponse(response);
 
-    if (isValidResponse) {
+    if (!isValidResponse) {
+      request.onError?.();
+    } else {
       const allWorkspaces: Workspace[] = yield select(getFetchedWorkspaces);
       const currentWorkspace = allWorkspaces.filter(
         (el: Workspace) => el.id === request.id,
@@ -421,6 +424,7 @@ export function* uploadWorkspaceLogoSaga(
     }
   } catch (error) {
     log.error("Error occured while uploading the logo", error);
+    request.onError?.();
   }
 }
 

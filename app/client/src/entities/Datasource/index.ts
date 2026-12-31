@@ -166,6 +166,8 @@ export interface DatasourceStorage {
   environmentId: string;
   datasourceConfiguration: DatasourceConfiguration;
   isValid: boolean;
+  // Server-side validation errors for this storage; empty when isValid is true
+  invalids?: string[];
   structure?: DatasourceStructure;
   isConfigured?: boolean;
   toastMessage?: string;

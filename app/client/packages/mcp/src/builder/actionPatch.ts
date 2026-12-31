@@ -1,3 +1,4 @@
+import { runSettingsShape } from "./runSettings.js";
 import { z } from "zod";
 import {
   buildActionDto,
@@ -49,6 +50,7 @@ const sqlUpdateSchema = actionReferenceSchema
     // A SQL update is always compiled from the existing structured-query vocabulary; raw body text is not accepted.
     query: querySpecSchema.optional(),
     name: actionName.optional(),
+    ...runSettingsShape,
   })
   .strict();
 
@@ -59,6 +61,7 @@ const restUpdateSchema = actionReferenceSchema
     // base URLs, arbitrary headers, or a raw binding.
     rest: restApiSpecSchema.optional(),
     name: actionName.optional(),
+    ...runSettingsShape,
   })
   .strict();
 
@@ -68,6 +71,7 @@ const smtpUpdateSchema = actionReferenceSchema
     // An email is rebuilt from create_smtp_query's vocabulary. The SMTP server and credentials stay in the datasource.
     email: smtpQuerySpecSchema.optional(),
     name: actionName.optional(),
+    ...runSettingsShape,
   })
   .strict();
 
@@ -105,10 +109,16 @@ export const updateActionSpecSchema = z
   .superRefine((spec, context) => {
     const { key, source } = updateSource(spec);
 
-    if (spec.name === undefined && source === undefined) {
+    if (
+      spec.name === undefined &&
+      source === undefined &&
+      spec.runBehavior === undefined &&
+      spec.timeoutMs === undefined
+    ) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "must update a name or structured action configuration",
+        message:
+          "must update a name, the structured action configuration, runBehavior or timeoutMs",
       });
 
       return;
@@ -211,7 +221,9 @@ function buildUpdateAction(
   }
 
   const rest = source as RestApiSpec;
-  const compiled = buildRestActionDto(rest, compileRestApi(rest));
+  const compiled = buildRestActionDto(rest, compileRestApi(rest), undefined, {
+    keepRequest: true,
+  });
 
   return { id: spec.actionId, ...compiled };
 }

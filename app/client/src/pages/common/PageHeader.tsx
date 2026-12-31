@@ -9,6 +9,7 @@ import { useIsMobileDevice } from "utils/hooks/useDeviceDetect";
 import { getTemplateNotificationSeenAction } from "actions/templateActions";
 import { Banner } from "ee/utils/licenseHelpers";
 import BaseUrlMissingBanner from "components/editorComponents/BaseUrlMissingBanner";
+import CampaignBanner from "components/editorComponents/CampaignBanner";
 import bootPylon from "utils/bootPylon";
 import EntitySearchBar from "pages/common/SearchBar/EntitySearchBar";
 import {
@@ -68,15 +69,17 @@ export function PageHeader(props: PageHeaderProps) {
 
   // APP-16059 / GHSA-j9gf-vw2f-9hrw — single source of truth for whether a
   // top-of-screen banner is visible (the license/trial banner on the home and
-  // /license routes, or the global base-url-missing admin banner). When it is,
-  // the fixed page header is pushed down by DESKTOP_BANNER_OFFSET /
-  // MOBILE_BANNER_OFFSET instead of painting over the banner at top: 0.
+  // /license routes, the global base-url-missing admin banner, or the campaign
+  // banner on the home route). When it is, the fixed page header is pushed down
+  // by DESKTOP_BANNER_OFFSET / MOBILE_BANNER_OFFSET instead of painting over the
+  // banner at top: 0.
   const isAnyBannerVisible = useIsBannerVisible();
 
   return (
     <>
       <Banner />
       <BaseUrlMissingBanner />
+      <CampaignBanner />
       <StyledPageHeader
         data-testid="t--appsmith-page-header"
         hideShadow={props.hideShadow || false}

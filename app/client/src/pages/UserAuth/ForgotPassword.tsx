@@ -14,6 +14,8 @@ import {
   FORM_VALIDATION_EMPTY_EMAIL,
   FORM_VALIDATION_INVALID_EMAIL,
   FORGOT_PASSWORD_SUCCESS_TEXT,
+  FORGOT_PASSWORD_NO_EMAIL_SERVICE,
+  FORGOT_PASSWORD_CONFIGURE_EMAIL_LINK,
   createMessage,
   FORGOT_PASSWORD_PAGE_SUB_TITLE,
 } from "ee/constants/messages";
@@ -27,8 +29,6 @@ import type { ForgotPasswordFormValues } from "./helpers";
 import { forgotPasswordSubmitHandler } from "./helpers";
 import { getAppsmithConfigs } from "ee/configs";
 import Container from "./Container";
-
-const { mailEnabled } = getAppsmithConfigs();
 
 const validate = (values: ForgotPasswordFormValues) => {
   const errors: ForgotPasswordFormValues = {};
@@ -52,6 +52,7 @@ export const ForgotPassword = (props: ForgotPasswordProps) => {
   const { error, handleSubmit, submitFailed, submitSucceeded, submitting } =
     props;
   const dispatch = useDispatch();
+  const { mailEnabled } = getAppsmithConfigs();
 
   useEffect(() => {
     if (submitSucceeded) {
@@ -78,11 +79,13 @@ export const ForgotPassword = (props: ForgotPasswordProps) => {
   return (
     <Container
       footer={footerSection}
-      subtitle={createMessage(FORGOT_PASSWORD_PAGE_SUB_TITLE)}
+      subtitle={
+        mailEnabled ? createMessage(FORGOT_PASSWORD_PAGE_SUB_TITLE) : undefined
+      }
       title={createMessage(FORGOT_PASSWORD_PAGE_TITLE)}
     >
       <FormMessagesContainer>
-        {submitSucceeded && (
+        {mailEnabled && submitSucceeded && (
           <Callout kind="success">
             {createMessage(FORGOT_PASSWORD_SUCCESS_TEXT, props.emailValue)}
           </Callout>
@@ -94,40 +97,42 @@ export const ForgotPassword = (props: ForgotPasswordProps) => {
               {
                 to: "https://docs.appsmith.com/getting-started/setup/instance-configuration/email#configure-email",
                 target: "_blank",
-                children: "Configure email service",
+                children: createMessage(FORGOT_PASSWORD_CONFIGURE_EMAIL_LINK),
               },
             ]}
           >
-            You haven’t setup any email service yet. Please configure your email
-            service to receive a reset link
+            {createMessage(FORGOT_PASSWORD_NO_EMAIL_SERVICE)}
           </Callout>
         )}
         {submitFailed && error && <Callout kind="warning">{error}</Callout>}
       </FormMessagesContainer>
-      <StyledForm onSubmit={handleSubmit(forgotPasswordSubmitHandler)}>
-        <FormGroup
-          intent={error ? "danger" : "none"}
-          label={createMessage(FORGOT_PASSWORD_PAGE_EMAIL_INPUT_LABEL)}
-        >
-          <FormTextField
-            disabled={submitting}
-            name="email"
-            placeholder={createMessage(
-              FORGOT_PASSWORD_PAGE_EMAIL_INPUT_PLACEHOLDER,
-            )}
-          />
-        </FormGroup>
-        <FormActions>
-          <Button
-            isDisabled={!isEmail(props.emailValue)}
-            isLoading={submitting}
-            size="md"
-            type="submit"
+      {/* Without an email service no link can be sent, so there is nothing to submit. */}
+      {mailEnabled && (
+        <StyledForm onSubmit={handleSubmit(forgotPasswordSubmitHandler)}>
+          <FormGroup
+            intent={error ? "danger" : "none"}
+            label={createMessage(FORGOT_PASSWORD_PAGE_EMAIL_INPUT_LABEL)}
           >
-            {createMessage(FORGOT_PASSWORD_PAGE_SUBMIT_BUTTON_TEXT)}
-          </Button>
-        </FormActions>
-      </StyledForm>
+            <FormTextField
+              disabled={submitting}
+              name="email"
+              placeholder={createMessage(
+                FORGOT_PASSWORD_PAGE_EMAIL_INPUT_PLACEHOLDER,
+              )}
+            />
+          </FormGroup>
+          <FormActions>
+            <Button
+              isDisabled={!isEmail(props.emailValue)}
+              isLoading={submitting}
+              size="md"
+              type="submit"
+            >
+              {createMessage(FORGOT_PASSWORD_PAGE_SUBMIT_BUTTON_TEXT)}
+            </Button>
+          </FormActions>
+        </StyledForm>
+      )}
     </Container>
   );
 };

@@ -102,4 +102,14 @@ export default {
     "[data-testid='t--support-diagnostics-card-" + sectionId + "']",
   supportDiagnosticsDownloadReason:
     "[data-testid='t--support-diagnostics-download-reason']",
+  // Account recovery page
+  accountRecoveryTab: ".t--settings-category-account-recovery",
+  accountRecoveryOpen: "[data-testid='t--account-recovery-open']",
+  accountRecoveryEmail: "[data-testid='t--account-recovery-email']",
+  accountRecoveryPassword: "[data-testid='t--account-recovery-password']",
+  accountRecoverySubmit: "[data-testid='t--account-recovery-submit']",
+  accountRecoveryResult: "[data-testid='t--account-recovery-result']",
+  accountRecoveryLink: "[data-testid='t--account-recovery-link']",
+  accountRecoveryDone: "[data-testid='t--account-recovery-done']",
+  accountRecoveryModal: "[data-testid='t--account-recovery-modal']",
 };

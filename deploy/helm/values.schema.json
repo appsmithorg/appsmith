@@ -475,8 +475,15 @@
                     }
                 },
                 "localCluster": {
-                    "description": "Local cluster configuration for local-storage scenarios.",
-                    "type": "object"
+                    "description": "Node hostnames the PV is pinned to when localStorage is true.",
+                    "type": [
+                        "array",
+                        "object"
+                    ],
+                    "items": {
+                        "type": "string"
+                    },
+                    "maxProperties": 0
                 },
                 "localStorage": {
                     "description": "Use local storage for the PVC.",
@@ -557,7 +564,7 @@
             "type": "object",
             "properties": {
                 "enabled": {
-                    "description": "Deploy the bundled Bitnami postgresql subchart (used by Keycloak). Disable to use an external PostgreSQL.",
+                    "description": "Deploy the bundled Bitnami postgresql subchart (used by the real-time server, and by Keycloak in v2.8.x and older). Disable to use an external PostgreSQL.",
                     "type": "boolean"
                 }
             },

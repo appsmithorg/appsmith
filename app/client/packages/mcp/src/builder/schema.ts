@@ -303,6 +303,62 @@ const STORE_KEY_DENYLIST = new Set([
   "prototype",
 ]);
 
+// --- Short forms of a request or query value -----------------------------------------------------------------------
+//
+// A value of a query or a request is `{ literal }` or `{ widget, property }`. Two short forms are accepted
+// everywhere such a value is taken, so an agent does not have to learn a shape per tool:
+// - plain text, a number or a boolean means `{ literal: <it> }`;
+// - `{ store: "key" }` means the key of the Appsmith store. It becomes `{ widget: "appsmith", property:
+//   "store.key" }`, which every builder already compiles to the checked binding `{{ appsmith.store.key }}`.
+// The result is parsed by the builder's own schema, so a short form cannot carry anything the long form refuses.
+export const VALUE_SHAPES =
+  "{ literal: <text, number, true, false or null> }, { widget: <name>, property: <path> } or { store: <key> }";
+
+export function expandValueShorthand(value: unknown): unknown {
+  if (
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  ) {
+    return { literal: value };
+  }
+
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.keys(value).length === 1 &&
+    "store" in value &&
+    storeKeySchema.safeParse((value as { store: unknown }).store).success
+  ) {
+    return {
+      widget: "appsmith",
+      property: `store.${(value as { store: string }).store}`,
+    };
+  }
+
+  return value;
+}
+
+// The zod error map of a value union: one message that names the shapes, in place of "Invalid input".
+export function expectedShapes(shapes: string): { errorMap: z.ZodErrorMap } {
+  return {
+    errorMap: (issue, ctx) => ({
+      message:
+        issue.code === z.ZodIssueCode.invalid_union
+          ? `expected one of: ${shapes}`
+          : ctx.defaultError,
+    }),
+  };
+}
+
+// Wraps a value schema so that it also takes the short forms.
+export function withValueShorthand<T extends z.ZodTypeAny>(
+  schema: T,
+): z.ZodEffects<T, z.output<T>, unknown> {
+  return z.preprocess(expandValueShorthand, schema);
+}
+
 export const storeKeySchema = z
   .string()
   .min(1)

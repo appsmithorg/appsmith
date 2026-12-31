@@ -3,6 +3,7 @@ import { useSelector } from "react-redux";
 import styled from "styled-components";
 import { Banner } from "@appsmith/ads";
 import { getShouldShowBaseUrlMissingBanner } from "selectors/usersSelectors";
+import { useVisibleCampaignBanner } from "pages/common/useVisibleCampaignBanner";
 import { adminSettingsCategoryUrl } from "ee/RouteBuilder";
 import { SettingCategories } from "ee/pages/AdminSettings/config/types";
 import {
@@ -35,8 +36,9 @@ const StyledBanner = styled(Banner)`
 
 const BaseUrlMissingBanner: React.FC = () => {
   const shouldShow = useSelector(getShouldShowBaseUrlMissingBanner);
+  const campaignBanner = useVisibleCampaignBanner();
 
-  if (!shouldShow) return null;
+  if (!shouldShow || campaignBanner) return null;
 
   return (
     <StyledBanner

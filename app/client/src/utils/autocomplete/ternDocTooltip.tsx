@@ -5,6 +5,7 @@ import { ternDocsInfo } from "ee/utils/autocomplete/EntityDefinitions";
 import type { Completion, TernCompletionResult } from "./CodemirrorTernService";
 import { CodeEditorColors } from "components/editorComponents/CodeEditor/constants";
 import { Link } from "@appsmith/ads";
+import { isAllowedDocumentationURL } from "utils/URLUtils";
 
 export function renderTernTooltipContent(
   element: HTMLElement,
@@ -31,10 +32,11 @@ export function TernDocToolTip(props: {
     <div className="flex flex-col pb-1 t--tern-doc">
       <div className="flex items-center justify-between px-2 p-1 border-b border-mercury text-sm font-semibold">
         {displayText}
-        {url && (
+        {isAllowedDocumentationURL(url) && (
           <Link
             className="text-xs doc-link"
             kind="primary"
+            rel="noopener noreferrer"
             target="_blank"
             to={url}
           >

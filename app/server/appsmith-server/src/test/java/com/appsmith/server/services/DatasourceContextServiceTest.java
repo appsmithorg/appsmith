@@ -54,6 +54,7 @@ import reactor.test.StepVerifier;
 import java.util.HashMap;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -216,6 +217,46 @@ public class DatasourceContextServiceTest {
                     assertEquals("connection_2", dsContext1.getConnection());
                 })
                 .verifyComplete();
+
+        // Once before the storage is archived, and once after it for queries that connected in between.
+        Mockito.verify(datasourceContextService, Mockito.times(2)).invalidateDatasourceContext(datasourceStorage);
+    }
+
+    @Test
+    @WithUserDetails(value = "api_user")
+    void should_archiveDatasource_when_connectionCleanupAfterStorageArchiveFails() {
+        // Given
+        DatasourceStorage datasourceStorage = new DatasourceStorage();
+        datasourceStorage.setDatasourceId("id1");
+        datasourceStorage.setEnvironmentId(defaultEnvironmentId);
+        Datasource datasource = new Datasource();
+        datasource.setId("id1");
+        datasource.setWorkspaceId("workspaceId1");
+        doReturn(Mono.just(datasource))
+                .when(datasourceRepository)
+                .findById("id1", datasourcePermission.getDeletePermission().block());
+        doReturn(Mono.just(0L)).when(newActionRepository).countByDatasourceId("id1");
+        doReturn(Mono.just(datasource)).when(datasourceRepository).archive(datasource);
+        doReturn(Flux.just(datasourceStorage)).when(datasourceStorageService).findStrictlyByDatasourceId("id1");
+        List<String> steps = new CopyOnWriteArrayList<>();
+        doReturn(Mono.just(datasourceStorage).doOnSuccess(s -> steps.add("archive storage")))
+                .when(datasourceStorageService)
+                .archive(datasourceStorage);
+        doReturn(
+                        Mono.empty().doOnSubscribe(s -> steps.add("first cleanup")),
+                        Mono.error(new IllegalStateException("close failed"))
+                                .doOnSubscribe(s -> steps.add("second cleanup")))
+                .when(datasourceContextService)
+                .invalidateDatasourceContext(any());
+
+        // When
+        Mono<Datasource> result = datasourceService.archiveById("id1");
+
+        // Then
+        StepVerifier.create(result)
+                .assertNext(deleted -> assertThat(deleted.getId()).isEqualTo("id1"))
+                .verifyComplete();
+        assertThat(steps).containsExactly("first cleanup", "archive storage", "second cleanup");
     }
 
     @Test

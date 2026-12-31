@@ -38,7 +38,7 @@ describe(
       cy.get("@dsName").then(($dsName) => {
         dsName = $dsName;
         dataSources.CreateQueryAfterDSSaved(
-          "Create database fakeapi;",
+          "IF DB_ID('fakeapi') IS NULL CREATE DATABASE fakeapi;",
           "MsSQL_queries",
         );
         dataSources.RunQuery();
@@ -47,7 +47,8 @@ describe(
         dataSources.EnterQuery(query);
         dataSources.RunQuery();
 
-        query = `CREATE TABLE amazon_sales(
+        query = `IF OBJECT_ID('amazon_sales', 'U') IS NOT NULL DROP TABLE amazon_sales;
+        CREATE TABLE amazon_sales(
         uniq_id                                    VARCHAR(32) NOT NULL PRIMARY KEY
        ,product_name                               VARCHAR(536) NOT NULL
        ,manufacturer                               VARCHAR(48)
@@ -72,7 +73,8 @@ describe(
         dataSources.EnterQuery(query);
         dataSources.RunQuery();
 
-        query = `CREATE TABLE Simpsons(
+        query = `IF OBJECT_ID('Simpsons', 'U') IS NOT NULL DROP TABLE Simpsons;
+        CREATE TABLE Simpsons(
         id               INT NOT NULL IDENTITY PRIMARY KEY
        ,episode_id       VARCHAR(7)
        ,season           INTEGER  NOT NULL

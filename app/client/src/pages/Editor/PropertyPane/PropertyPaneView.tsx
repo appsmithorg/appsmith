@@ -76,6 +76,17 @@ export const excludeList: WidgetType[] = [
   "MODULE_CONTAINER_WIDGET",
 ];
 
+// A widget type that starts with this prefix is built at run time, one type
+// for each module, so the exclude list cannot name it.
+const MODULE_WIDGET_TYPE_PREFIX = "MODULE_WIDGET_";
+
+/**
+ * Tells whether the "Connect data" call to action is hidden for a widget type.
+ */
+export const shouldHideConnectDataCTA = (widgetType: WidgetType): boolean =>
+  excludeList.includes(widgetType) ||
+  !!widgetType?.startsWith(MODULE_WIDGET_TYPE_PREFIX);
+
 function PropertyPaneView(
   props: {
     theme: EditorTheme;
@@ -91,7 +102,7 @@ function PropertyPaneView(
   const containerRef = useRef<HTMLDivElement>(null);
   const hideConnectDataCTA = useMemo(() => {
     if (widgetProperties) {
-      return excludeList.includes(widgetProperties.type);
+      return shouldHideConnectDataCTA(widgetProperties.type);
     }
 
     return true;

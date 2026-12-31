@@ -76,6 +76,7 @@ function mockTools(overrides: Record<string, unknown>) {
   jest.doMock("./ee/extensions/tools", () => ({
     registerExtensionTools: () => undefined,
     resolveExtensionGates: async () => ({}),
+    extensionLayoutWriteRefusal: async () => undefined,
     ...overrides,
   }));
 }

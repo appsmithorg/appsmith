@@ -53,6 +53,8 @@ export interface SaveWorkspaceLogo {
   id: string;
   logo: File;
   progress: (progressEvent: AxiosProgressEvent) => void;
+  /** Called when the upload fails, so the caller can reset its picker. */
+  onError?: () => void;
 }
 
 export interface CreateWorkspaceRequest {

@@ -49,6 +49,23 @@ function steps(input: unknown): Step[] {
   return parsed.data;
 }
 
+describe("an object key that JSON.stringify would call", () => {
+  it("refuses toJSON as an object key", () => {
+    expect(
+      validateExpr(
+        { object: { toJSON: { widget: "Obj", property: "fn" } } } as never,
+        {
+          params: new Set(),
+          vars: new Set(),
+          constants: new Set(),
+          functions: new Set(),
+          allowItem: false,
+        },
+      ),
+    ).toContain("toJSON");
+  });
+});
+
 describe("jsExpr — the Banner editor examples compile from structure alone", () => {
   it("splitLines: split on commas/newlines, trim, drop blanks, dedupe", () => {
     // splitLines(value) { return [...new Set((value || "").split(/[\r\n,]+/).map(s => s.trim()).filter(Boolean))]; }
@@ -764,6 +781,35 @@ describe("jsExpr — every fn and op compiles to valid JS that computes the expe
       [["2027-10-31", "2026-10-31"], -365],
       [["2028-01-01", "2029-01-01"], 366],
       [["2026-10-31", false], null],
+    ],
+    concatArrays: [
+      [
+        [{ array: [1] }, { array: [2, 3] }],
+        [1, 2, 3],
+      ],
+      [[{ array: [1] }, "text"], [1]],
+    ],
+    flatten: [[[{ array: [{ array: [1, 2] }, 3] }], [1, 2, 3]]],
+    replaceTokens: [
+      [["Hi [[Name|there]]", { object: { name: "Ada" } }], "Hi Ada"],
+      [["Hi [[Name|there]]", null], "Hi there"],
+    ],
+    parseCsv: [[["a,B c\n1,2"], [{ a: "1", b_c: "2" }]]],
+    contains: [
+      [["a@b.io", "@"], true],
+      [["ab", "@"], false],
+    ],
+    isEmail: [
+      [["a@b.io"], true],
+      [["a@b"], false],
+    ],
+    toJson: [
+      [
+        [{ object: { a: 1, b: { array: ["x", null] } } }],
+        '{"a":1,"b":["x",null]}',
+      ],
+      [["text"], '"text"'],
+      [[null], "null"],
     ],
     isoDate: [
       [["2026-10-31"], "2026-10-31"],

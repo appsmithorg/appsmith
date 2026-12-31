@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { RAW_EXPRESSION, storedId } from "./schema.js";
+import {
+  expectedShapes,
+  RAW_EXPRESSION,
+  storedId,
+  VALUE_SHAPES,
+  withValueShorthand,
+} from "./schema.js";
 
 // D4 create_graphql_query — a STRUCTURED GraphQL builder. A GraphQL operation is itself a query language, so unlike
 // SQL/Mongo the compiler cannot synthesize the whole operation; instead it accepts the operation STRING plus a
@@ -61,24 +67,29 @@ const propertyPath = z
 const SAFE_BINDING =
   /^\{\{ [A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_.]* \}\}$/;
 // A variable value — a literal scalar (JSON-encoded, no binding syntax) or a widget reference (parameterized).
-const valueRef = z.union([
-  z
-    .object({
-      literal: z.union([
-        z
-          .string()
-          .max(4000)
-          .refine((v) => !RAW_EXPRESSION.test(v), {
-            message: "must not contain binding/template syntax",
-          }),
-        z.number(),
-        z.boolean(),
-        z.null(),
-      ]),
-    })
-    .strict(),
-  z.object({ widget: bindingIdentifier, property: propertyPath }).strict(),
-]);
+const valueRef = withValueShorthand(
+  z.union(
+    [
+      z
+        .object({
+          literal: z.union([
+            z
+              .string()
+              .max(4000)
+              .refine((v) => !RAW_EXPRESSION.test(v), {
+                message: "must not contain binding/template syntax",
+              }),
+            z.number(),
+            z.boolean(),
+            z.null(),
+          ]),
+        })
+        .strict(),
+      z.object({ widget: bindingIdentifier, property: propertyPath }).strict(),
+    ],
+    expectedShapes(VALUE_SHAPES),
+  ),
+);
 
 export const graphqlQuerySpecSchema = z
   .object({

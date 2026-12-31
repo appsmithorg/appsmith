@@ -18,12 +18,15 @@ import com.appsmith.server.repositories.McpTokenRepository;
 import com.appsmith.server.repositories.UserRepository;
 import com.appsmith.server.services.AnalyticsService;
 import com.appsmith.server.services.OrganizationService;
+import com.appsmith.server.services.SessionUserService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.transaction.reactive.TransactionalOperator;
 import org.springframework.util.StringUtils;
+import org.springframework.web.filter.reactive.ServerWebExchangeContextFilter;
+import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -53,6 +56,7 @@ public class McpTokenServiceCEImpl implements McpTokenServiceCE {
     private final McpTokenRepository mcpTokenRepository;
     private final McpTokenCache mcpTokenCache;
     private final TransactionalOperator transactionalOperator;
+    private final SessionUserService sessionUserService;
 
     public McpTokenServiceCEImpl(
             OrganizationService organizationService,
@@ -61,7 +65,9 @@ public class McpTokenServiceCEImpl implements McpTokenServiceCE {
             McpKeyRepository mcpKeyRepository,
             McpTokenRepository mcpTokenRepository,
             McpTokenCache mcpTokenCache,
-            TransactionalOperator transactionalOperator) {
+            TransactionalOperator transactionalOperator,
+            SessionUserService sessionUserService) {
+        this.sessionUserService = sessionUserService;
         this.organizationService = organizationService;
         this.userRepository = userRepository;
         this.analyticsService = analyticsService;
@@ -108,6 +114,78 @@ public class McpTokenServiceCEImpl implements McpTokenServiceCE {
     }
 
     private Mono<IssuedToken> createKeyAndIssueToken(User user, String resolvedName, Integer validSpanDays) {
+        return ownerForNewToken(user.getId())
+                .flatMap(owner -> createKeyAndIssueToken(owner, resolvedName, validSpanDays, generationOf(owner)));
+    }
+
+    /**
+     * The account as it is stored now, read inside the transaction that issues the token. A token is refused in each
+     * case in which the request may come from a sign-in that an access reset of the account ends
+     * ({@link User#getAccessResetPendingSince()}):
+     *
+     * <ul>
+     *   <li>The account is read before the reset is marked: the token carries the earlier generation, and is not
+     *       accepted afterwards ({@link #carriesGeneration}).
+     *   <li>The account has the reset pending: refused here.
+     *   <li>The reset has ended: the request is refused here when it was signed in with a password and the account
+     *       no longer holds one, or when its session is no longer stored ({@link #requestIsOfACurrentSignIn}).
+     * </ul>
+     */
+    private Mono<User> ownerForNewToken(String userId) {
+        return userRepository
+                .findById(userId)
+                .filter(owner -> owner.getAccessResetPendingSince() == null)
+                .filterWhen(this::requestIsOfACurrentSignIn)
+                .switchIfEmpty(Mono.error(new AppsmithException(AppsmithError.UNAUTHORIZED_ACCESS)));
+    }
+
+    /**
+     * Whether the HTTP request in progress comes from a sign-in that still stands for the account as it was just
+     * read. It does not in two cases:
+     *
+     * <ul>
+     *   <li>The request was signed in with a password, through a form-login session or HTTP Basic, and the account
+     *       holds no password. The password was removed after that sign-in.
+     *   <li>The request was authenticated with a session that is no longer in the session store. An access reset
+     *       ends the sessions before it clears its mark, so this is read after the account.
+     * </ul>
+     *
+     * True outside an HTTP request, and for a request authenticated without a password and without a started
+     * session, such as one with an API key.
+     */
+    private Mono<Boolean> requestIsOfACurrentSignIn(User owner) {
+        return Mono.deferContextual(context -> ServerWebExchangeContextFilter.getExchange(context)
+                .map(exchange -> signedInWithAPassword()
+                        .flatMap(withPassword -> withPassword && owner.getPassword() == null
+                                ? Mono.just(false)
+                                : sessionIsStored(exchange)))
+                .orElseGet(() -> Mono.just(true)));
+    }
+
+    private static Mono<Boolean> signedInWithAPassword() {
+        return ReactiveSecurityContextHolder.getContext()
+                .map(securityContext ->
+                        securityContext.getAuthentication() instanceof UsernamePasswordAuthenticationToken)
+                .defaultIfEmpty(false);
+    }
+
+    private Mono<Boolean> sessionIsStored(ServerWebExchange exchange) {
+        return exchange.getSession()
+                .flatMap(session ->
+                        session.isStarted() ? sessionUserService.isSessionStored(session.getId()) : Mono.just(true));
+    }
+
+    private static int generationOf(User owner) {
+        return owner.getMcpTokenGeneration() == null ? 0 : owner.getMcpTokenGeneration();
+    }
+
+    /** Whether a token issued with {@code tokenGeneration} is one of the owner's current generation. */
+    private static boolean carriesGeneration(User owner, Integer tokenGeneration) {
+        return generationOf(owner) == (tokenGeneration == null ? 0 : tokenGeneration);
+    }
+
+    private Mono<IssuedToken> createKeyAndIssueToken(
+            User user, String resolvedName, Integer validSpanDays, int generation) {
         return mcpKeyRepository.countByUserIdAndRevokedAtIsNull(user.getId()).flatMap(activeKeyCount -> {
             if (activeKeyCount >= getMaxActiveKeysPerUser()) {
                 return Mono.error(new AppsmithException(
@@ -119,7 +197,7 @@ public class McpTokenServiceCEImpl implements McpTokenServiceCE {
             mcpKey.setName(resolvedName);
             mcpKey.setKeySpanDays(validSpanDays);
 
-            return mcpKeyRepository.save(mcpKey).flatMap(savedKey -> issueToken(savedKey));
+            return mcpKeyRepository.save(mcpKey).flatMap(savedKey -> issueToken(savedKey, generation));
         });
     }
 
@@ -221,9 +299,9 @@ public class McpTokenServiceCEImpl implements McpTokenServiceCE {
         Instant now = Instant.now();
         Update retireActive =
                 new Update().set(McpToken.Fields.status, McpTokenStatus.ROTATED).set(McpToken.Fields.actedAt, now);
-        return mcpTokenRepository
+        return ownerForNewToken(key.getUserId()).flatMap(owner -> mcpTokenRepository
                 .updateByMcpKeyIdAndStatus(key.getId(), McpTokenStatus.ACTIVE, retireActive)
-                .then(issueToken(key));
+                .then(issueToken(key, generationOf(owner))));
     }
 
     private <T> Mono<T> inMongoTransaction(Mono<T> writer) {
@@ -257,6 +335,33 @@ public class McpTokenServiceCEImpl implements McpTokenServiceCE {
                                     .thenReturn(true));
                 })
                 .defaultIfEmpty(false);
+    }
+
+    @Override
+    public Mono<Void> revokeAllOfUser(String userId) {
+        if (!StringUtils.hasText(userId)) {
+            return Mono.error(new AppsmithException(AppsmithError.INVALID_PARAMETER, "userId"));
+        }
+        Instant now = Instant.now();
+        Update revokeActive =
+                new Update().set(McpToken.Fields.status, McpTokenStatus.REVOKED).set(McpToken.Fields.actedAt, now);
+        return mcpKeyRepository
+                .findAllByUserId(userId)
+                // One key after the other, and every key again on a repeat: an error stops at the first key that is
+                // not fully revoked, and the repeat finishes it.
+                .concatMap(key -> mcpTokenRepository
+                        .updateByMcpKeyIdAndStatus(key.getId(), McpTokenStatus.ACTIVE, revokeActive)
+                        .then(Mono.defer(() -> markRevoked(key, now)))
+                        .then(Mono.defer(() -> evictCachedToken(key.getId()))))
+                .then();
+    }
+
+    private Mono<Void> markRevoked(McpKey key, Instant now) {
+        if (key.getRevokedAt() != null) {
+            return Mono.empty();
+        }
+        key.setRevokedAt(now);
+        return mcpKeyRepository.save(key).then();
     }
 
     @Override
@@ -307,12 +412,15 @@ public class McpTokenServiceCEImpl implements McpTokenServiceCE {
                 .get(mcpKeyId)
                 .filter(entry -> McpTokenUtils.matches(userKey, entry.tokenHash()))
                 .filter(entry -> isNotExpired(entry.expiresAt()))
-                .flatMap(entry -> loadEnabledUser(entry.userId()));
+                // An entry of an earlier generation is not accepted, whenever it was written.
+                .flatMap(entry ->
+                        loadEnabledUser(entry.userId()).filter(owner -> carriesGeneration(owner, entry.generation())));
     }
 
     /**
-     * Accepts the presented key only when its key has an ACTIVE token with the same hash that has not expired, and
-     * the token's owner is enabled. Every refusal writes one log line with the reason (see {@link #logAuthFailure}).
+     * Accepts the presented key only when its key has an ACTIVE token with the same hash that has not expired, the
+     * token's owner is enabled and not blocked, and the token is of the owner's current generation. Every refusal writes one log line with the reason (see
+     * {@link #logAuthFailure}).
      */
     private Mono<User> authenticateFromStore(String userKey, String mcpKeyId) {
         return mcpTokenRepository
@@ -340,6 +448,7 @@ public class McpTokenServiceCEImpl implements McpTokenServiceCE {
 
                     return putCachedToken(matched)
                             .then(Mono.defer(() -> loadEnabledUser(matched.getUserId())))
+                            .filter(owner -> carriesGeneration(owner, matched.getGeneration()))
                             .switchIfEmpty(Mono.fromRunnable(
                                     () -> logAuthFailure(AuthFailure.USER_DISABLED, mcpKeyId, userKey, matched)));
                 });
@@ -359,7 +468,8 @@ public class McpTokenServiceCEImpl implements McpTokenServiceCE {
         SECRET_MISMATCH,
         // The secret matches, but the token's expiresAt has passed.
         EXPIRED,
-        // The secret matches and is live, but the owner is missing or disabled.
+        // The secret matches and is live, but the owner is missing, disabled or blocked, or the token is of an
+        // earlier generation than the owner's (User.mcpTokenGeneration).
         USER_DISABLED,
         // The key is valid, but the organization check failed. MCP is turned off for the organization, or the
         // organization could not be read. Logged only on a cache miss: when the token is cached, the fast path
@@ -399,11 +509,14 @@ public class McpTokenServiceCEImpl implements McpTokenServiceCE {
         return mcpKeyId.substring(0, LOGGED_KEY_ID_PREFIX_LENGTH).toLowerCase(Locale.ROOT);
     }
 
+    /** The token's owner, when the account is enabled and not blocked. Both the cached and the stored token use it. */
     private Mono<User> loadEnabledUser(String userId) {
-        return userRepository.findById(userId).filter(user -> Boolean.TRUE.equals(user.getIsEnabled()));
+        return userRepository
+                .findById(userId)
+                .filter(user -> Boolean.TRUE.equals(user.getIsEnabled()) && !user.isBlocked());
     }
 
-    private Mono<IssuedToken> issueToken(McpKey key) {
+    private Mono<IssuedToken> issueToken(McpKey key, int generation) {
         String secret = McpTokenUtils.generateSecret();
         String userKey = McpUserKeyCodec.compress(key.getId(), secret);
         Instant now = Instant.now();
@@ -413,6 +526,7 @@ public class McpTokenServiceCEImpl implements McpTokenServiceCE {
         mcpToken.setMcpKeyId(key.getId());
         mcpToken.setTokenHash(McpTokenUtils.hash(userKey));
         mcpToken.setStatus(McpTokenStatus.ACTIVE);
+        mcpToken.setGeneration(generation);
         mcpToken.setExpiresAt(now.plus(Duration.ofDays(key.getKeySpanDays())));
 
         return mcpTokenRepository
@@ -452,7 +566,8 @@ public class McpTokenServiceCEImpl implements McpTokenServiceCE {
         }
         return mcpTokenCache.put(
                 token.getMcpKeyId(),
-                new McpTokenCache.Entry(token.getUserId(), token.getTokenHash(), token.getExpiresAt()));
+                new McpTokenCache.Entry(
+                        token.getUserId(), token.getTokenHash(), token.getExpiresAt(), token.getGeneration()));
     }
 
     private Mono<Void> evictCachedToken(String mcpKeyId) {
