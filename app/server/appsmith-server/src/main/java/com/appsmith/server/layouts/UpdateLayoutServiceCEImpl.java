@@ -15,6 +15,7 @@ import com.appsmith.server.dtos.UpdateMultiplePageLayoutDTO;
 import com.appsmith.server.exceptions.AppsmithError;
 import com.appsmith.server.exceptions.AppsmithException;
 import com.appsmith.server.helpers.ObservationHelperImpl;
+import com.appsmith.server.helpers.WidgetDslUtils;
 import com.appsmith.server.helpers.WidgetSpecificUtils;
 import com.appsmith.server.newpages.base.NewPageService;
 import com.appsmith.server.onload.internal.OnLoadExecutablesUtil;
@@ -147,7 +148,13 @@ public class UpdateLayoutServiceCEImpl implements UpdateLayoutServiceCE {
         // Get the main DSL's children array.  We *don't* create an empty list
         // yet; if no UI‑module instances are injected we want to leave the DSL
         // unchanged so tests that expect a verbatim payload pass.
-        ArrayList<Object> mainChildren = (ArrayList<Object>) dsl.get(FieldName.CHILDREN);
+        ArrayList<Object> mainChildren;
+        try {
+            mainChildren = WidgetDslUtils.getListField(dsl, FieldName.CHILDREN);
+        } catch (AppsmithException e) {
+            return sendUpdateLayoutAnalyticsEvent(creatorId, layoutId, dsl, false, e, creatorType)
+                    .then(Mono.error(e));
+        }
 
         // Process DSL with module instances if any
         return processDslAndCreateSyntheticWidgets(creatorId, creatorType, dsl, mainChildren)
@@ -530,7 +537,7 @@ public class UpdateLayoutServiceCEImpl implements UpdateLayoutServiceCE {
 
     private JSONObject unEscapeDslKeys(JSONObject dsl, Set<String> escapedWidgetNames) {
 
-        String widgetName = (String) dsl.get(FieldName.WIDGET_NAME);
+        String widgetName = dsl.getAsString(FieldName.WIDGET_NAME);
 
         if (widgetName == null) {
             // This isnt a valid widget configuration. No need to traverse further.
@@ -540,7 +547,7 @@ public class UpdateLayoutServiceCEImpl implements UpdateLayoutServiceCE {
         if (escapedWidgetNames.contains(widgetName)) {
             // We should escape the widget keys
             String widgetType = dsl.getAsString(FieldName.WIDGET_TYPE);
-            if (widgetType.equals(FieldName.TABLE_WIDGET)) {
+            if (FieldName.TABLE_WIDGET.equals(widgetType)) {
                 // UnEscape Table widget keys
                 // Since this is a table widget, it wouldnt have children. We can safely return
                 // from here with updated
@@ -611,7 +618,8 @@ public class UpdateLayoutServiceCEImpl implements UpdateLayoutServiceCE {
 
         // Start by picking all fields where we expect to find dynamic bindings for this
         // particular widget
-        ArrayList<Object> dynamicallyBoundedPathList = (ArrayList<Object>) dsl.get(FieldName.DYNAMIC_BINDING_PATH_LIST);
+        ArrayList<Object> dynamicallyBoundedPathList =
+                WidgetDslUtils.getListField(dsl, FieldName.DYNAMIC_BINDING_PATH_LIST);
 
         // Widgets will not have FieldName.DYNAMIC_BINDING_PATH_LIST if there are no
         // bindings in that widget.
@@ -620,7 +628,9 @@ public class UpdateLayoutServiceCEImpl implements UpdateLayoutServiceCE {
             // Each of these might have nested structures, so we iterate through them to
             // find the leaf node for each
             for (Object x : dynamicallyBoundedPathList) {
-                final String fieldPath = String.valueOf(((Map) x).get(FieldName.KEY));
+                final String fieldPath =
+                        String.valueOf(WidgetDslUtils.getObjectEntry(dsl, FieldName.DYNAMIC_BINDING_PATH_LIST, x)
+                                .get(FieldName.KEY));
                 String[] fields = fieldPath.split("[].\\[]");
                 // For nested fields, the parent dsl to search in would shift by one level every
                 // iteration
@@ -646,8 +656,9 @@ public class UpdateLayoutServiceCEImpl implements UpdateLayoutServiceCE {
                         if (Pattern.matches(Pattern.compile("[0-9]+").toString(), nextKey)) {
                             try {
                                 parent = ((List) parent).get(Integer.parseInt(nextKey));
-                            } catch (IndexOutOfBoundsException e) {
-                                // The index being referred does not exist. Hence the path would not exist.
+                            } catch (IndexOutOfBoundsException | NumberFormatException e) {
+                                // The index being referred does not exist, or is too large for an integer.
+                                // Hence the path would not exist.
                                 throw new AppsmithException(
                                         AppsmithError.INVALID_DYNAMIC_BINDING_REFERENCE,
                                         widgetType,
@@ -742,11 +753,14 @@ public class UpdateLayoutServiceCEImpl implements UpdateLayoutServiceCE {
 
         // Fetch the children of the current node in the DSL and recursively iterate
         // over them to extract bindings
-        ArrayList<Object> children = (ArrayList<Object>) dsl.get(FieldName.CHILDREN);
+        ArrayList<Object> children = WidgetDslUtils.getListField(dsl, FieldName.CHILDREN);
         ArrayList<Object> newChildren = new ArrayList<>();
         if (children != null) {
             for (int i = 0; i < children.size(); i++) {
-                Map data = (Map) children.get(i);
+                // A null child is dropped, as an empty one is.
+                Map<String, Object> data = children.get(i) == null
+                        ? null
+                        : WidgetDslUtils.getObjectEntry(dsl, FieldName.CHILDREN, children.get(i));
                 JSONObject object = new JSONObject();
                 // If the children tag exists and there are entries within it
                 if (!CollectionUtils.isEmpty(data)) {

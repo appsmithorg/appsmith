@@ -40,6 +40,7 @@ import com.appsmith.server.helpers.GitUtils;
 import com.appsmith.server.helpers.LoadShifter;
 import com.appsmith.server.helpers.LogHelper;
 import com.appsmith.server.helpers.UserPermissionUtils;
+import com.appsmith.server.helpers.WidgetDslUtils;
 import com.appsmith.server.helpers.WidgetIdRegenerationResult;
 import com.appsmith.server.layouts.UpdateLayoutService;
 import com.appsmith.server.meta.validations.FileNameValidator;
@@ -172,6 +173,12 @@ public class ApplicationPageServiceCEImpl implements ApplicationPageServiceCE {
         for (final Layout layout : layoutList) {
             if (StringUtils.isEmpty(layout.getId())) {
                 layout.setId(new ObjectId().toString());
+            }
+            try {
+                // Without this check a page can be stored that the layout save then refuses.
+                WidgetDslUtils.checkListFields(layout.getDsl());
+            } catch (AppsmithException e) {
+                return Mono.error(e);
             }
         }
 
