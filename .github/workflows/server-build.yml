@@ -184,13 +184,13 @@ jobs:
       # Every group runs the test classes that scripts/server-test-groups.js gives it
       - name: Select the tests of this group
         id: set-pattern
-        if: inputs.skip-tests != 'true' && steps.run_result.outputs.run_result != 'failedtest'
+        if: inputs.skip-tests != 'true'
         env:
           GROUP: ${{ matrix.group }}
           GROUP_COUNT: ${{ strategy.job-total }}
         run: |
           pattern=$(node "$GITHUB_WORKSPACE/.github/workflows/scripts/server-test-groups.js" plan \
-            --root . --durations test-durations.json --groups "$GROUP_COUNT" --group "$GROUP")
+            --root . --durations test-durations-ce.json --groups "$GROUP_COUNT" --group "$GROUP")
           echo "pattern=$pattern" >> "$GITHUB_OUTPUT"
 
       # Build the code
@@ -223,7 +223,8 @@ jobs:
 
           if [[ "${{ steps.run_result.outputs.run_result }}" == "failedtest" ]]; then
               failed_tests="${{ steps.failed_tests.outputs.tests }}"
-              args+=("-Dtest=${failed_tests}")
+              # An empty `-Dtest` would run the tests of every group
+              args+=("-Dtest=${failed_tests:-$TEST_PATTERN}")
           else
               args+=("-Dtest=$TEST_PATTERN")
           fi
@@ -304,14 +305,11 @@ jobs:
               exit 1
           fi
 
-      # A standard runner has less disk than the larger one
-      - name: Report the free disk space and memory
-        if: always()
-        run: |
-          df -h "$GITHUB_WORKSPACE"
-          free -h
-
-      # To refresh test-durations.json, run "server-test-groups.js refresh" on these artifacts
+      # When the groups drift apart, refresh test-durations-ce.json from these artifacts:
+      #   gh run download <run-id> -R appsmithorg/appsmith -p 'server-test-durations-group-*' -D durations
+      #   node .github/workflows/scripts/server-test-groups.js refresh --root app/server \
+      #     --durations app/server/test-durations-ce.json $(find durations -name '*.json')
+      # The name differs from the EE file, test-durations.json, so that the CE to EE sync does not conflict.
       - name: Record the test class durations
         id: record-durations
         if: inputs.skip-tests != 'true' && steps.run_result.outputs.run_result != 'failedtest'
