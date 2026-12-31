@@ -36,8 +36,6 @@ export class JSEditor {
   public settingsTriggerLocator = "[data-testid='t--js-settings-trigger']";
   public contextMenuTriggerLocator = "[data-testid='t--more-action-trigger']";
   public runFunctionSelectLocator = "[data-testid='t--js-function-run']";
-  public formatCodeLocator = "[data-testid='t--js-format-code']";
-  public formatOnSaveLocator = "[data-testid='t--js-format-on-save']";
   // CodeMirror puts its own class on the element that holds the editor
   // instance, so the data-testid of the wrapper scopes the lookup.
   public jsObjectCodeMirrorLocator =
@@ -125,48 +123,11 @@ export class JSEditor {
       .type(this.saveJSObjectShortcut, { force: true });
   }
 
-  // Formats the JS object with the "Format code" button of the toolbar.
-  public FormatCodeFromToolbar() {
-    return cy.get(this.formatCodeLocator).click();
-  }
-
   // Asserts the full code of the JS object that is open.
   public AssertJSObjectCode(expectedCode: string) {
     return cy.get(this.jsObjectCodeMirrorLocator).should(($editor: any) => {
       expect($editor).to.have.length(1);
       expect($editor[0].CodeMirror.getValue()).to.eq(expectedCode);
-    });
-  }
-
-  // Turns "Format on save" on or off in the settings of the JS object editor.
-  public SetFormatOnSave(enable: boolean) {
-    this.toolbar.toggleSettings();
-    cy.get(this.formatOnSaveLocator).then(($switch) => {
-      if ($switch.is(":checked") !== enable) {
-        cy.wrap($switch).click({ force: true });
-      }
-    });
-    cy.get(this.formatOnSaveLocator).should(($switch) => {
-      expect($switch).to.have.length(1);
-      expect($switch.is(":checked")).to.eq(enable);
-    });
-
-    // Close the settings and check that they closed.
-    this.toolbar.toggleSettings();
-    cy.document().should((doc) => {
-      expect(doc.querySelectorAll(this.formatOnSaveLocator)).to.have.length(0);
-      // The toolbar is still there, so only the settings closed.
-      expect(doc.querySelectorAll(this.settingsTriggerLocator)).to.have.length(
-        1,
-      );
-    });
-  }
-
-  // Turns "Format on save" off without the UI. The setting lives in the
-  // browser, so it would stay on for later tests if a test failed half way.
-  public ResetFormatOnSave() {
-    cy.window().then((win) => {
-      win.localStorage.removeItem("JS_EDITOR_FORMAT_ON_SAVE");
     });
   }
 
