@@ -57,9 +57,12 @@ import com.appsmith.server.helpers.GitDeployKeyGenerator;
 import com.appsmith.server.helpers.GitPrivateRepoHelper;
 import com.appsmith.server.helpers.GitRemoteHostErrors;
 import com.appsmith.server.helpers.GitUtils;
+import com.appsmith.server.helpers.TextUtils;
+import com.appsmith.server.helpers.ce.PolicyUtil;
 import com.appsmith.server.imports.internal.ImportService;
 import com.appsmith.server.plugins.base.PluginService;
 import com.appsmith.server.repositories.GitDeployKeysRepository;
+import com.appsmith.server.repositories.PermissionGroupRepository;
 import com.appsmith.server.services.ArtifactCopyAudit;
 import com.appsmith.server.services.GitArtifactHelper;
 import com.appsmith.server.services.SessionUserService;
@@ -145,6 +148,7 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
     private final GitDiscardChangesAsyncEventManager gitDiscardChangesAsyncEventManager;
     private final TransactionalOperator transactionalOperator;
     protected final ObservationRegistry observationRegistry;
+    private final PermissionGroupRepository permissionGroupRepository;
 
     protected static final String ORIGIN = "origin/";
     protected static final String REMOTE_NAME_REPLACEMENT = "";
@@ -207,6 +211,9 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
         if (!StringUtils.hasText(workspaceId)) {
             return Mono.error(new AppsmithException(AppsmithError.INVALID_PARAMETER, FieldName.WORKSPACE_ID));
         }
+        if (!TextUtils.isMongoStyleOrStandardUuid(workspaceId)) {
+            return Mono.error(new AppsmithException(AppsmithError.INVALID_PARAMETER, FieldName.WORKSPACE_ID));
+        }
 
         GitHandlingService gitHandlingService = gitHandlingServiceResolver.getGitHandlingService(gitType);
         Set<String> errors = gitHandlingService.validateGitConnectDTO(gitConnectDTO);
@@ -235,17 +242,21 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
         ArtifactJsonTransformationDTO jsonDTOPostRefCreation =
                 new ArtifactJsonTransformationDTO(workspaceId, placeholder, repoName);
 
-        Mono<Boolean> validateWorkspacePresenceMono = workspaceService
-                .getById(workspaceId)
+        Mono<Workspace> workspaceMono = workspaceService
+                .findById(workspaceId, null)
                 .switchIfEmpty(Mono.error(
                         new AppsmithException(AppsmithError.NO_RESOURCE_FOUND, FieldName.WORKSPACE, workspaceId)))
-                .thenReturn(TRUE);
+                .cache();
 
-        Mono<Boolean> isRepositoryPrivateMonoCached = validateWorkspacePresenceMono.then(
-                gitHandlingService.isRepoPrivate(gitConnectDTO).cache());
+        Mono<Set<String>> userPermissionGroupsMono =
+                permissionGroupRepository.getCurrentUserPermissionGroups().cache();
 
-        Mono<Boolean> isRepositoryLimitReachedForWorkspaceMono = isRepositoryPrivateMonoCached.flatMap(
-                isRepositoryPrivate -> isRepositoryLimitReachedForWorkspace(workspaceId, isRepositoryPrivate));
+        Mono<Boolean> isRepositoryPrivateMonoCached = Mono.defer(() -> gitHandlingService.isRepoPrivate(gitConnectDTO))
+                .cache();
+
+        Mono<Boolean> isRepositoryLimitReachedForWorkspaceMono = workspaceMono
+                .then(isRepositoryPrivateMonoCached)
+                .flatMap(isRepositoryPrivate -> isRepositoryLimitReachedForWorkspace(workspaceId, isRepositoryPrivate));
 
         Mono<GitAuth> gitAuthMonoCached =
                 gitHandlingService.getGitAuthForUser(gitConnectDTO).cache();
@@ -288,14 +299,18 @@ public class CentralGitServiceCEImpl implements CentralGitServiceCE {
                     GitArtifactHelper<?> contextHelper = gitArtifactHelperResolver.getArtifactHelper(artifactType);
                     AclPermission workspacePermission = contextHelper.getWorkspaceArtifactCreationPermission();
 
-                    Mono<Workspace> workspaceMono = workspaceService
-                            .findById(workspaceId, workspacePermission)
-                            .switchIfEmpty(Mono.error(new AppsmithException(
-                                    AppsmithError.NO_RESOURCE_FOUND, FieldName.WORKSPACE, workspaceId)));
-
-                    return workspaceMono
-                            .flatMap(workspace -> createArtifactForGitConnect(
-                                    gitConnectDTO, artifactType, workspaceId, repoName, uniqueIdentifier))
+                    return Mono.zip(workspaceMono, userPermissionGroupsMono)
+                            .flatMap(workspaceAndPermissions -> {
+                                Workspace workspace = workspaceAndPermissions.getT1();
+                                Set<String> permissionGroups = workspaceAndPermissions.getT2();
+                                if (!PolicyUtil.isPermissionPresentInPolicies(
+                                        workspacePermission.getValue(), workspace.getPolicies(), permissionGroups)) {
+                                    return Mono.error(new AppsmithException(
+                                            AppsmithError.NO_RESOURCE_FOUND, FieldName.WORKSPACE, workspaceId));
+                                }
+                                return createArtifactForGitConnect(
+                                        gitConnectDTO, artifactType, workspaceId, repoName, uniqueIdentifier);
+                            })
                             .flatMap(baseArtifact -> {
                                 GitArtifactMetadata gitArtifactMetadata = new GitArtifactMetadata();
                                 gitArtifactMetadata.setGitAuth(gitAuth);
