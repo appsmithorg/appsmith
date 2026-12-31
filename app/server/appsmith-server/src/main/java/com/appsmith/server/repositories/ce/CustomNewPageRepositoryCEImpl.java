@@ -377,6 +377,23 @@ public class CustomNewPageRepositoryCEImpl extends BaseAppsmithRepositoryImpl<Ne
                 .one();
     }
 
+    @Override
+    public Mono<Boolean> archiveAllByApplicationIdAndIds(String applicationId, Collection<String> ids) {
+        if (applicationId == null || ids == null || ids.isEmpty()) {
+            return Mono.just(Boolean.FALSE);
+        }
+
+        BridgeUpdate update = Bridge.update();
+        update.set(FieldName.DELETED, true);
+        update.set(FieldName.DELETED_AT, Instant.now());
+
+        return queryBuilder()
+                .criteria(Bridge.equal(NewPage.Fields.applicationId, applicationId))
+                .criteria(Bridge.in(NewPage.Fields.id, ids))
+                .updateAll(update)
+                .map(modifiedCount -> modifiedCount > 0);
+    }
+
     public Mono<NewPage> findByApplicationIdAndPageSlug(
             String applicationId,
             String pageSlug,

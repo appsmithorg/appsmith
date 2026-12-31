@@ -571,6 +571,11 @@ public class NewPageServiceCEImpl extends BaseService<NewPageRepository, NewPage
         return repository.archiveAllById(idList);
     }
 
+    @Override
+    public Mono<Boolean> archiveByIdsInApplication(String applicationId, Collection<String> idList) {
+        return repository.archiveAllByApplicationIdAndIds(applicationId, idList);
+    }
+
     private Mono<NewPage> archiveByIdEx(String id, AclPermission permission) {
         Mono<NewPage> pageMono = findById(id, permission)
                 .switchIfEmpty(

@@ -370,6 +370,8 @@ public class ApplicationServiceCEImpl extends BaseService<ApplicationRepository,
             // The workspace an application belongs to is fixed at creation and changes only through
             // server-internal flows. Never take it from an update body.
             application.setWorkspaceId(null);
+            // The published page list changes only when the application is published.
+            application.setPublishedPages(null);
             application.setLastEditedAt(Instant.now());
             if (!StringUtils.isEmpty(application.getName())) {
                 application.setSlug(TextUtils.makeSlug(application.getName()));
