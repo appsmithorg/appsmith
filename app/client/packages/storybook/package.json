@@ -38,6 +38,6 @@
   "dependencies": {
     "@appsmith/wds": "workspace:^",
     "@appsmith/wds-theming": "workspace:^",
-    "glob": "^14.0.7"
+    "glob": "^15.0.14"
   }
 }
