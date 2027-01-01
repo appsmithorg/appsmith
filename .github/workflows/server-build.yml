@@ -207,6 +207,9 @@ jobs:
       # Test the code
       - name: Run only tests
         if: inputs.skip-tests != 'true' || steps.run_result.outputs.run_result == 'failedtest'
+        # A hung test fails on its own after five minutes (see the surefire settings in app/server/pom.xml).
+        # This limit covers the rest, for example a hang outside a test. A normal group takes about 11 minutes.
+        timeout-minutes: 30
         env:
           ACTIVE_PROFILE: test
           APPSMITH_REDIS_URL: "redis://127.0.0.1:6379"

@@ -1,12 +1,9 @@
 package com.appsmith.server.services;
 
-import com.appsmith.server.configurations.CloudServicesConfig;
 import com.appsmith.server.domains.Application;
 import com.appsmith.server.domains.Workspace;
 import com.appsmith.server.dtos.TemplateDTO;
 import lombok.extern.slf4j.Slf4j;
-import mockwebserver3.MockResponse;
-import mockwebserver3.MockWebServer;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -14,7 +11,6 @@ import org.springframework.security.test.context.support.WithUserDetails;
 import org.springframework.test.annotation.DirtiesContext;
 import reactor.test.StepVerifier;
 
-import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
 
@@ -25,8 +21,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 @DirtiesContext
 @TestMethodOrder(MethodOrderer.MethodName.class)
 public class ApplicationTemplateServiceTest {
-    private static MockWebServer mockCloudServices;
-
     @Autowired
     ApplicationTemplateService applicationTemplateService;
 
@@ -36,20 +30,6 @@ public class ApplicationTemplateServiceTest {
     @Autowired
     ApplicationPageService applicationPageService;
 
-    @Autowired
-    CloudServicesConfig cloudServicesConfig;
-
-    @BeforeAll
-    public static void setUp() throws IOException {
-        mockCloudServices = new MockWebServer();
-        mockCloudServices.start();
-    }
-
-    @AfterAll
-    public static void tearDown() throws IOException {
-        mockCloudServices.shutdown();
-    }
-
     private Application setUpTestApplicationForWorkspace(String workspaceId) {
         Application testApplication = new Application();
         testApplication.setName("Export-Application-Test-Application");
@@ -58,10 +38,6 @@ public class ApplicationTemplateServiceTest {
         testApplication.setLastDeployedAt(Instant.now());
         testApplication.setModifiedBy("some-user");
         //        testApplication.setGitApplicationMetadata(new GitArtifactMetadata());
-
-        cloudServicesConfig.setBaseUrl(String.format("http://localhost:%s", mockCloudServices.getPort()));
-        mockCloudServices.enqueue(
-                new MockResponse().setBody("{\"status\": 1}").addHeader("Content-Type", "application/json"));
 
         return applicationPageService
                 .createApplication(testApplication, workspaceId)

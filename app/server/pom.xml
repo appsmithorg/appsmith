@@ -185,6 +185,14 @@
                             default.
                         -->
                         <appsmith.test.bypass.ssrf>true</appsmith.test.bypass.ssrf>
+                        <!--
+                            A test that waits forever would block its whole CI group. Fail it after five
+                            minutes and print the stack of every thread, so the log shows where it waits.
+                            A test that needs longer can set its own @Timeout.
+                        -->
+                        <junit.jupiter.execution.timeout.default>5 m</junit.jupiter.execution.timeout.default>
+                        <junit.jupiter.execution.timeout.mode>disabled_on_debug</junit.jupiter.execution.timeout.mode>
+                        <junit.jupiter.execution.timeout.threaddump.enabled>true</junit.jupiter.execution.timeout.threaddump.enabled>
                     </systemPropertyVariables>
                     <testSourceDirectory>src/test/java</testSourceDirectory>
                     <skipTests>${skipUTs}</skipTests>
