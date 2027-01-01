@@ -38,6 +38,7 @@ import {
   mcpRestRequest,
   restApiSpecSchema,
 } from "./builder/restApi.js";
+import { UNVERSIONED_PAGE_DSL_VERSION } from "./builder/layout.js";
 import { fingerprintDsl } from "./builder/semantic.js";
 import { McpGovernanceCoordinator } from "./governance/coordinator.js";
 import { WIDGET_REMOVAL_MAX } from "./governance/widgetRemoval.js";
@@ -12935,6 +12936,98 @@ describe("governance-wrapped layout mutations", () => {
     expect(updateLayout.mock.calls[1][3]).toEqual(repaired);
     // The revision returned is the revision of the page as saved, so the next edit can use it.
     expect(rolled.body.revision).toBe(fingerprintDsl(repaired as never));
+  });
+
+  it("APP-17031: an edit and a rollback of a page with no version save a version", async () => {
+    const store = new MemoryGovernanceStore();
+    // ROOT_DSL has no version, like a page from an older create_page.
+    const existing = {
+      widgetId: "b1",
+      widgetName: "Button1",
+      type: "BUTTON_WIDGET",
+      parentId: "0",
+      topRow: 1,
+      bottomRow: 5,
+      leftColumn: 0,
+      rightColumn: 24,
+    };
+    const stored: Record<string, unknown> = {
+      ...ROOT_DSL,
+      snapColumns: 64,
+      children: [existing],
+    };
+    let current = stored;
+    const puts: Record<string, unknown>[] = [];
+    const fetchFn = jest.fn<
+      Promise<Response>,
+      [RequestInfo | URL, RequestInit?]
+    >(async (url, init) => {
+      const path = String(url).slice(API_BASE_URL.length);
+      let data: unknown = [];
+
+      if (path.startsWith("/api/v1/users/me")) {
+        data = {
+          username: "user@appsmith.com",
+          isAnonymous: false,
+          organizationId: "org-1",
+        };
+      } else if (path.startsWith("/api/v1/layouts/l1/pages/p1")) {
+        if (init?.method === "PUT") {
+          current = JSON.parse(String(init.body)).dsl;
+          puts.push(current);
+        }
+
+        data = { id: "l1", dsl: current };
+      } else if (path === "/api/v1/pages/p1") {
+        data = { id: "p1", applicationId: "app1" };
+      } else if (path.startsWith("/api/v1/pages?applicationId=app1")) {
+        data = { application: { id: "app1" }, pages: [] };
+      }
+
+      return new Response(JSON.stringify({ data }), { status: 200 });
+    });
+    const server = createMcpHttpServer(
+      API_BASE_URL,
+      (token, headers) =>
+        createAppsmithApi(
+          token,
+          API_BASE_URL,
+          fetchFn as unknown as typeof fetch,
+          headers,
+        ),
+      { governance: new McpGovernanceCoordinator(store) },
+    );
+
+    const edited = await callTool(server, "edit_page", {
+      applicationId: "app1",
+      pageId: "p1",
+      layoutId: "l1",
+      revision: fingerprintDsl(stored as never),
+      edit: { add: [{ type: "button", text: "Go" }] },
+    });
+
+    expect(puts).toHaveLength(1);
+    expect(puts[0].version).toBe(UNVERSIONED_PAGE_DSL_VERSION);
+    expect(puts[0].children).toHaveLength(2);
+    expect(puts[0].children).toEqual(
+      expect.arrayContaining([expect.objectContaining(existing)]),
+    );
+    expect(edited.body.revision).toBe(fingerprintDsl(current as never));
+
+    const prepared = await callTool(server, "prepare_rollback", {
+      changeId: edited.body.changeId,
+    });
+    const rolled = await callTool(server, "confirm_rollback", {
+      changeId: edited.body.changeId,
+      confirmationId: prepared.body.confirmationId,
+    });
+
+    expect(rolled.body.rolledBack).toBe(true);
+    expect(puts).toHaveLength(2);
+    expect(puts[1].version).toBe(UNVERSIONED_PAGE_DSL_VERSION);
+    expect(puts[1].children).toEqual(stored.children);
+    // The next edit can use this revision.
+    expect(rolled.body.revision).toBe(fingerprintDsl(current as never));
   });
 
   it("APP-17010: edit_page on a stored root with an empty-object dynamicBindingPathList saves a list", async () => {
