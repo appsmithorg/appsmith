@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import React from "react";
 import { Text } from "@appsmith/ads";
 import { useSelector } from "react-redux";
@@ -33,7 +32,6 @@ interface ApplicationCardListProps {
   ) => void;
   title: string;
   emptyStateMessage?: string;
-  titleTag?: ReactNode;
 }
 
 function ApplicationCardList({
@@ -46,7 +44,6 @@ function ApplicationCardList({
   hasManageWorkspacePermissions,
   isMobile,
   title,
-  titleTag,
   updateApplicationDispatch,
   workspaceId,
 }: ApplicationCardListProps) {
@@ -57,7 +54,6 @@ function ApplicationCardList({
       isLoading={isFetchingApplications}
       isMobile={isMobile}
       title={title}
-      titleTag={titleTag}
     >
       {applications.map((application) => {
         return (
