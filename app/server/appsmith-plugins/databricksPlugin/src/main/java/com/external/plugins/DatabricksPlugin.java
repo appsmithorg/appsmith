@@ -1,8 +1,10 @@
 package com.external.plugins;
 
+import com.appsmith.external.dtos.ExecuteActionDTO;
 import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginError;
 import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginException;
 import com.appsmith.external.exceptions.pluginExceptions.StaleConnectionException;
+import com.appsmith.external.helpers.JdbcQuery;
 import com.appsmith.external.models.ActionConfiguration;
 import com.appsmith.external.models.ActionExecutionResult;
 import com.appsmith.external.models.BearerTokenAuth;
@@ -99,13 +101,28 @@ public class DatabricksPlugin extends BasePlugin {
         }
 
         @Override
+        public Mono<ActionExecutionResult> executeParameterized(
+                Connection connection,
+                ExecuteActionDTO execution,
+                DatasourceConfiguration datasourceConfiguration,
+                ActionConfiguration actionConfiguration) {
+            if (JdbcQuery.isPreparedStatementDisabled(actionConfiguration)) {
+                return PluginExecutor.super.executeParameterized(
+                        connection, execution, datasourceConfiguration, actionConfiguration);
+            }
+            return Mono.defer(
+                    () -> executeQuery(connection, JdbcQuery.prepare(actionConfiguration.getBody(), execution)));
+        }
+
+        @Override
         public Mono<ActionExecutionResult> execute(
                 Connection connection,
                 DatasourceConfiguration datasourceConfiguration,
                 ActionConfiguration actionConfiguration) {
+            return executeQuery(connection, JdbcQuery.plain(actionConfiguration.getBody()));
+        }
 
-            log.debug(Thread.currentThread().getName() + ": execute() called for Databricks plugin.");
-            String query = actionConfiguration.getBody();
+        private Mono<ActionExecutionResult> executeQuery(Connection connection, JdbcQuery jdbcQuery) {
 
             List<Map<String, Object>> rowsList = new ArrayList<>(INITIAL_ROWLIST_CAPACITY);
             final List<String> columnsList = new ArrayList<>();
@@ -138,11 +155,9 @@ public class DatabricksPlugin extends BasePlugin {
                         ActionExecutionResult result = new ActionExecutionResult();
                         result.setIsExecutionSuccess(true);
 
-                        try {
-
-                            // We can proceed since the connection is valid.
-                            Statement statement = connection.createStatement();
-                            boolean hasResultSet = statement.execute(query);
+                        result.setRequest(jdbcQuery.request());
+                        try (Statement statement = jdbcQuery.createStatement(connection)) {
+                            boolean hasResultSet = jdbcQuery.execute(statement);
 
                             if (!hasResultSet) {
                                 // This must be an update/delete/insert kind of query which did not return any results.
