@@ -67,44 +67,133 @@ public final class JdbcQuery {
             }
         }
 
+        // Work with source offsets. Quotes inside a binding expression belong to JavaScript, not SQL.
+        Map<Integer, MustacheBindingToken> bindings = new HashMap<>();
+        for (MustacheBindingToken token : MustacheHelper.tokenize(template)) {
+            if (token.getIncludesHandleBars()) {
+                bindings.put(token.getStartIndex(), token);
+            }
+        }
+        if (bindings.isEmpty()) {
+            return plain(template);
+        }
+
         StringBuilder sql = new StringBuilder();
         StringBuilder display = new StringBuilder();
         List<Parameter> parameters = new ArrayList<>();
         int cursor = 0;
-        for (MustacheBindingToken token : MustacheHelper.tokenize(template)) {
-            if (!token.getIncludesHandleBars()) {
+        int pos = 0;
+        while (pos < template.length()) {
+            int start = pos;
+            MustacheBindingToken binding = bindings.get(pos);
+            if (binding != null) {
+                parameters.add(parameterFor(binding, values));
+                pos += binding.getValue().length();
+            } else if (template.charAt(pos) == '\'') {
+                StringLiteral literal = readStringLiteral(template, start, bindings, values);
+                pos = literal.end();
+                if (literal.parameter() == null) {
+                    continue;
+                }
+                parameters.add(literal.parameter());
+            } else {
+                pos = skipSqlToken(template, pos);
                 continue;
-            }
-            String expression = token.getValue();
-            String key = expression.substring(2, expression.length() - 2).trim();
-            Param param = values.get(key);
-            if (param == null) {
-                throw new AppsmithPluginException(AppsmithPluginError.SMART_SUBSTITUTION_VALUE_MISSING, key);
-            }
-            parameters.add(Parameter.from(param));
-
-            // Strip quotes around a whole value only. Leave unrelated SQL literals such as '?' untouched.
-            int start = token.getStartIndex();
-            int end = start + expression.length();
-            if (start > cursor
-                    && end < template.length()
-                    && template.charAt(start - 1) == '\''
-                    && template.charAt(end) == '\'') {
-                start--;
-                end++;
             }
             sql.append(template, cursor, start).append('?');
             display.append(template, cursor, start).append(getPSParamLabel(parameters.size()));
-            cursor = end;
-        }
-
-        if (parameters.isEmpty()) {
-            return plain(template);
+            cursor = pos;
         }
         return new JdbcQuery(
                 sql.append(template, cursor, template.length()).toString(),
                 display.append(template, cursor, template.length()).toString(),
                 parameters);
+    }
+
+    private static Parameter parameterFor(MustacheBindingToken binding, Map<String, Param> values) {
+        String expression = binding.getValue();
+        String key = expression.substring(2, expression.length() - 2).trim();
+        Param param = values.get(key);
+        if (param == null) {
+            throw new AppsmithPluginException(AppsmithPluginError.SMART_SUBSTITUTION_VALUE_MISSING, key);
+        }
+        return Parameter.from(param);
+    }
+
+    // JDBC cannot see a marker inside a string. Bind the entire literal, including any LIKE wildcards,
+    // as a single value. A quoted binding on its own keeps the same type as an unquoted binding.
+    private static StringLiteral readStringLiteral(
+            String template, int start, Map<Integer, MustacheBindingToken> bindings, Map<String, Param> values) {
+        int pos = start + 1;
+        int segment = pos;
+        StringBuilder text = new StringBuilder();
+        boolean hasBackslash = false;
+        boolean hasNull = false;
+        while (pos < template.length()) {
+            MustacheBindingToken binding = bindings.get(pos);
+            if (binding != null) {
+                Parameter parameter = parameterFor(binding, values);
+                int end = pos + binding.getValue().length();
+                if (pos == start + 1 && template.startsWith("'", end) && !template.startsWith("''", end)) {
+                    return new StringLiteral(end + 1, parameter);
+                }
+                hasNull |= parameter.type() == DataType.NULL;
+                text.append(template.substring(segment, pos).replace("''", "'")).append(parameter.value());
+                segment = end;
+                pos = end;
+            } else if (template.startsWith("''", pos)) {
+                pos += 2;
+            } else if (template.charAt(pos) == '\'') {
+                if (segment == start + 1) {
+                    return new StringLiteral(pos + 1, null);
+                }
+                // Backslash escapes vary across warehouses. Do not guess how the driver decodes them.
+                if (hasBackslash) {
+                    throw new AppsmithPluginException(
+                            AppsmithPluginError.PLUGIN_EXECUTE_ARGUMENT_ERROR,
+                            "Move backslash escapes into the binding or use SQL concatenation.");
+                }
+                text.append(template.substring(segment, pos).replace("''", "'"));
+                Parameter value =
+                        hasNull ? new Parameter(DataType.NULL, null) : new Parameter(DataType.STRING, text.toString());
+                return new StringLiteral(pos + 1, value);
+            } else if (template.charAt(pos) == '\\') {
+                hasBackslash = true;
+                pos += bindings.containsKey(pos + 1) ? 1 : 2;
+            } else {
+                pos++;
+            }
+        }
+        throw new AppsmithPluginException(
+                AppsmithPluginError.PLUGIN_EXECUTE_ARGUMENT_ERROR,
+                "Close the SQL string literal before running the query.");
+    }
+
+    private record StringLiteral(int end, Parameter parameter) {}
+
+    // Apostrophes in comments, delimited identifiers and dollar-quoted text do not start SQL strings.
+    private static int skipSqlToken(String template, int pos) {
+        if (template.startsWith("--", pos)) {
+            int end = template.indexOf('\n', pos + 2);
+            return end < 0 ? template.length() : end + 1;
+        }
+        if (template.startsWith("/*", pos)) {
+            int end = template.indexOf("*/", pos + 2);
+            return end < 0 ? template.length() : end + 2;
+        }
+        char ch = template.charAt(pos);
+        if (ch == '"' || ch == '`' || template.startsWith("$$", pos)) {
+            String delimiter = ch == '$' ? "$$" : String.valueOf(ch);
+            int end = template.indexOf(delimiter, pos + delimiter.length());
+            int limit = end < 0 ? template.length() : end;
+            if (template.indexOf("{{", pos + delimiter.length(), limit) >= 0) {
+                throw new AppsmithPluginException(
+                        AppsmithPluginError.PLUGIN_EXECUTE_ARGUMENT_ERROR,
+                        "Use a value binding outside quoted identifiers and dollar-quoted text.");
+            }
+            return end < 0 ? template.length() : end + delimiter.length();
+        }
+        return pos + 1;
     }
 
     public String sql() {

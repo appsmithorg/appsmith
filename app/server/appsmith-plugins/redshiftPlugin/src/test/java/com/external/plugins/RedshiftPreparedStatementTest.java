@@ -106,6 +106,35 @@ class RedshiftPreparedStatementTest {
     }
 
     @Test
+    void should_bindEachCompleteLiteralOnce_when_queryCombinesTextWithValues() throws SQLException {
+        // Given
+        action.setBody("SELECT 'By {{name}} ({{id}})', 'ref {{notes}}' WHERE title LIKE '%{{name}}%' AND id = {{id}}");
+        execution.setParams(List.of(
+                new Param("name", "O'Brien", ClientDataType.STRING, null, null),
+                new Param("notes", "null", ClientDataType.NULL, null, null),
+                new Param("id", "17", ClientDataType.NUMBER, null, null)));
+        when(connection.prepareStatement("SELECT ?, ? WHERE title LIKE ? AND id = ?"))
+                .thenReturn(prepared);
+        when(prepared.execute()).thenReturn(true);
+        when(prepared.getResultSet()).thenReturn(rows);
+        when(rows.getMetaData()).thenReturn(metadata);
+
+        // When
+        var result = executor.executeParameterized(pool, execution, datasource, action);
+
+        // Then
+        StepVerifier.create(result)
+                .assertNext(
+                        response -> assertThat(response.getIsExecutionSuccess()).isTrue())
+                .verifyComplete();
+        verify(prepared).setString(1, "By O'Brien (17)");
+        verify(prepared).setNull(2, Types.NULL);
+        verify(prepared).setString(3, "%O'Brien%");
+        verify(prepared).setInt(4, 17);
+        verify(prepared).execute();
+    }
+
+    @Test
     void should_useTemplateSubstitution_when_preparedStatementsAreExplicitlyDisabled() throws SQLException {
         // Given
         action.setPluginSpecifiedTemplates(List.of(new Property("prepared", false)));
