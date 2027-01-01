@@ -19,7 +19,7 @@ Install the [helm-values-schema-json](https://github.com/losisin/helm-values-sch
 
 ```bash
 helm plugin list | grep -q '^schema' || \
-  helm plugin install https://github.com/losisin/helm-values-schema-json.git
+  helm plugin install --version v2.6.1 https://github.com/losisin/helm-values-schema-json.git
 ```
 
 ## Regenerate
