@@ -237,6 +237,9 @@ jobs:
               args+=("-Dtest=$TEST_PATTERN")
           fi
 
+          # If the step times out, a rerun needs this file. Empty means: run the whole group.
+          : > failed-server-tests.txt
+
           # Run tests and capture logs
           mvn test "${args[@]}" | tee mvn_test.log
 
