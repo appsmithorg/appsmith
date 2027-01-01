@@ -65,6 +65,12 @@ public class FakeCloudServicesRoutesCE {
         if ("POST".equals(method) && "/api/v1/banners".equals(path)) {
             return Optional.of(ok(BANNERS));
         }
+        if ("POST".equals(method) && "/api/v1/app-templates/upload-community-template".equals(path)) {
+            return Optional.of(new MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("{\"status\": 1}"));
+        }
         if (!"GET".equals(method)) {
             return Optional.empty();
         }
