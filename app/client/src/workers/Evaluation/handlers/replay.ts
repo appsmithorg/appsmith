@@ -23,11 +23,11 @@ export function redo(request: EvalWorkerSyncRequest) {
 
   if (!replayMap) return;
 
-  if (!replayMap[entityId ?? CANVAS]) return;
+  if (!replayMap[entityId || CANVAS]) return;
 
-  const replayResult = replayMap[entityId ?? CANVAS].replay("REDO");
+  const replayResult = replayMap[entityId || CANVAS].replay("REDO");
 
-  replayMap[entityId ?? CANVAS].clearLogs();
+  replayMap[entityId || CANVAS].clearLogs();
 
   return replayResult;
 }
