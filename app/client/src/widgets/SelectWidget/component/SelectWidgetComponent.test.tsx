@@ -33,4 +33,37 @@ describe("SelectComponent", () => {
 
     expect(mockProps.onDropdownClose).toHaveBeenCalledTimes(1);
   });
+
+  it("should not keep focus highlight on the first option when another option is selected or hovered", () => {
+    const options = [
+      { label: "Blue", value: "BLUE" },
+      { label: "Green", value: "GREEN" },
+      { label: "Red", value: "RED" },
+    ];
+
+    render(
+      <SelectComponent
+        {...mockProps}
+        options={options}
+        selectedIndex={1}
+        value="GREEN"
+      />,
+    );
+
+    const dropdownButton = screen.getByTestId("selectbutton.btn.main");
+
+    fireEvent.click(dropdownButton);
+
+    const blueOption = screen.getByText("Blue").closest("a");
+    const redOption = screen.getByText("Red").closest("a");
+
+    expect(blueOption).not.toHaveClass("has-focus");
+
+    if (redOption?.parentElement) {
+      fireEvent.mouseEnter(redOption.parentElement);
+    }
+
+    expect(redOption).toHaveClass("has-focus");
+    expect(blueOption).not.toHaveClass("has-focus");
+  });
 });
