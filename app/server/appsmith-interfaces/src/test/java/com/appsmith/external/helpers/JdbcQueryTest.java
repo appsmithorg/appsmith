@@ -6,9 +6,11 @@ import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginException
 import com.appsmith.external.models.ActionConfiguration;
 import com.appsmith.external.models.Param;
 import com.appsmith.external.models.Property;
+import com.appsmith.external.models.PsParameterDTO;
 import com.appsmith.external.models.RequestParamDTO;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -60,6 +62,75 @@ class JdbcQueryTest {
         RequestParamDTO body = (RequestParamDTO) ((List<?>) query.request().getRequestParams()).get(0);
         assertThat(body.getValue()).isEqualTo("SELECT '?', $1, $2");
         assertThat(body.getSubstitutedParams()).containsOnlyKeys("$1", "$2");
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            quoteCharacter = '"',
+            value = {
+                "prefix {{name}} | prefix O'Brien",
+                "%{{name}}% | %O'Brien%",
+                "{{name}} suffix | O'Brien suffix",
+                "{{name}} and {{name}} | O'Brien and O'Brien",
+                "It''s {{name}}! | It's O'Brien!",
+                "''{{name}}'' | 'O'Brien'"
+            })
+    void should_bindOneString_when_aLiteralContainsTextAndBindings(String literal, String expected) {
+        // Given
+        ExecuteActionDTO execution = new ExecuteActionDTO();
+        execution.setParams(
+                List.of(new Param("name", "O'Brien"), new Param("id", "5", ClientDataType.NUMBER, null, null)));
+
+        // When
+        JdbcQuery query =
+                JdbcQuery.prepare("SELECT '?', {{id}} WHERE title LIKE '" + literal + "' AND id = {{id}}", execution);
+
+        // Then
+        assertThat(query.sql()).isEqualTo("SELECT '?', ? WHERE title LIKE ? AND id = ?");
+        RequestParamDTO body = (RequestParamDTO) ((List<?>) query.request().getRequestParams()).get(0);
+        assertThat(body.getValue()).isEqualTo("SELECT '?', $1 WHERE title LIKE $2 AND id = $3");
+        assertThat(body.getSubstitutedParams()).containsOnlyKeys("$1", "$2", "$3");
+        PsParameterDTO value = (PsParameterDTO) body.getSubstitutedParams().get("$2");
+        assertThat(value.getType()).isEqualTo("STRING");
+        assertThat(value.getValue()).isEqualTo(expected);
+    }
+
+    @Test
+    void should_ignoreQuotesInCommentsAndExpressions_when_findingLiteralBoundaries() {
+        // Given
+        ExecuteActionDTO execution = new ExecuteActionDTO();
+        execution.setParams(List.of(new Param("item['name']", "pear")));
+        String prefix = "SELECT /* it's */ \"it's\" -- don't count this quote\nFROM items WHERE name LIKE ";
+
+        // When
+        JdbcQuery query = JdbcQuery.prepare(prefix + "'%{{item['name']}}%'", execution);
+
+        // Then
+        assertThat(query.sql()).isEqualTo(prefix + "?");
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "SELECT 'prefix {{name}}",
+                "SELECT 'path\\to\\{{name}}'",
+                "SELECT \"{{name}}\"",
+                "SELECT $$prefix {{name}}$$"
+            })
+    void should_reportConfigurationError_when_literalCannotBeBound(String template) {
+        // Given
+        ExecuteActionDTO execution = new ExecuteActionDTO();
+        execution.setParams(List.of(new Param("name", "sample")));
+
+        // When
+        var error = org.assertj.core.api.Assertions.catchThrowable(() -> JdbcQuery.prepare(template, execution));
+
+        // Then
+        assertThat(error)
+                .isInstanceOf(AppsmithPluginException.class)
+                .hasMessageMatching(
+                        "Close the SQL string literal.*|Move backslash escapes.*|Use a value binding outside.*");
     }
 
     @Test
