@@ -54,16 +54,14 @@ describe("SelectComponent", () => {
 
     fireEvent.click(dropdownButton);
 
-    const blueOption = screen.getByText("Blue").closest("a");
+    expect(screen.getByText("Blue").closest("a")).not.toHaveClass("has-focus");
+
     const redOption = screen.getByText("Red").closest("a");
 
-    expect(blueOption).not.toHaveClass("has-focus");
+    expect(redOption?.parentElement).not.toBeNull();
+    fireEvent.mouseEnter(redOption!.parentElement!);
 
-    if (redOption?.parentElement) {
-      fireEvent.mouseEnter(redOption.parentElement);
-    }
-
-    expect(redOption).toHaveClass("has-focus");
-    expect(blueOption).not.toHaveClass("has-focus");
+    expect(screen.getByText("Red").closest("a")).toHaveClass("has-focus");
+    expect(screen.getByText("Blue").closest("a")).not.toHaveClass("has-focus");
   });
 });
