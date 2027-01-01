@@ -5,6 +5,7 @@ import com.appsmith.server.constants.LicensePlan;
 import com.appsmith.server.constants.MigrationStatus;
 import com.appsmith.server.domains.AIAssistantConfig;
 import com.appsmith.server.domains.License;
+import com.appsmith.server.domains.LoginSource;
 import com.appsmith.server.domains.McpConfig;
 import com.appsmith.server.domains.OrganizationConfiguration;
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -21,7 +22,7 @@ import java.util.Map;
 
 @Data
 @FieldNameConstants
-public class OrganizationConfigurationCE implements Serializable {
+public abstract class OrganizationConfigurationCE implements Serializable {
 
     // The organization is cached in Redis with Java serialization. Without a fixed value, Java
     // computes one from the fields and methods, so adding a field makes every cached organization
@@ -92,6 +93,38 @@ public class OrganizationConfigurationCE implements Serializable {
     @JsonInclude
     private AIAssistantConfig aiAssistantConfig;
 
+    /**
+     * Refuses new accounts made on a first sign-in with single sign-on ({@link LoginSource#oauthSources}).
+     * {@link #isSignupDisabled} then covers only form signup.
+     *
+     * <p>Unset follows {@link #isSignupDisabled}, which covered single sign-on too before the two were split. So an
+     * organization keeps its behavior until an admin saves either setting. Read it through {@link #refusesSsoSignup}.
+     *
+     * <p>{@link OrganizationConfiguration} declares the field. Do not move the field to this class: Java serialization
+     * stores fields per class, so servers before and after the move would lose the value from each other's cached
+     * organizations.
+     */
+    public abstract Boolean getIsSsoSignupDisabled();
+
+    public abstract void setIsSsoSignupDisabled(Boolean isSsoSignupDisabled);
+
+    /** Whether single sign-on signup is off, after an unset single sign-on setting follows form signup. */
+    public boolean refusesSsoSignup() {
+        return Boolean.TRUE.equals(ObjectUtils.defaultIfNull(getIsSsoSignupDisabled(), isSignupDisabled));
+    }
+
+    /**
+     * Whether a new account from this sign-in source is refused. Single sign-on sources read
+     * {@link #refusesSsoSignup}. Any other source, form signup included, reads form signup. Invited and existing
+     * accounts never reach this check.
+     */
+    public boolean refusesSignupFrom(LoginSource source) {
+        if (source != null && LoginSource.oauthSources.contains(source)) {
+            return refusesSsoSignup();
+        }
+        return Boolean.TRUE.equals(isSignupDisabled);
+    }
+
     public void addThirdPartyAuth(String auth) {
         if (thirdPartyAuths == null) {
             thirdPartyAuths = new ArrayList<>();
@@ -111,6 +144,8 @@ public class OrganizationConfigurationCE implements Serializable {
         isFormLoginEnabled =
                 ObjectUtils.defaultIfNull(organizationConfiguration.getIsFormLoginEnabled(), isFormLoginEnabled);
         isSignupDisabled = ObjectUtils.defaultIfNull(organizationConfiguration.getIsSignupDisabled(), isSignupDisabled);
+        // The client sees the value in effect, so the toggle shows what the server applies.
+        setIsSsoSignupDisabled(organizationConfiguration.refusesSsoSignup());
         instanceName = ObjectUtils.defaultIfNull(organizationConfiguration.getInstanceName(), instanceName);
         emailVerificationEnabled = ObjectUtils.defaultIfNull(
                 organizationConfiguration.getEmailVerificationEnabled(), emailVerificationEnabled);
@@ -147,6 +182,7 @@ public class OrganizationConfigurationCE implements Serializable {
      */
     public void stripFieldsForAnonymousUser() {
         this.isSignupDisabled = null;
+        setIsSsoSignupDisabled(null);
         this.emailVerificationEnabled = null;
         this.mcpConfig = null;
         this.isStrongPasswordPolicyEnabled = null;

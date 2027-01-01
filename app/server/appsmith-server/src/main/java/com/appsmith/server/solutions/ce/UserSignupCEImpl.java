@@ -23,6 +23,7 @@ import com.appsmith.server.services.EmailService;
 import com.appsmith.server.services.OrganizationService;
 import com.appsmith.server.services.UserDataService;
 import com.appsmith.server.services.UserService;
+import com.appsmith.server.services.ce.UserServiceCE;
 import com.appsmith.server.solutions.EnvManager;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.ObjectUtils;
@@ -292,7 +293,10 @@ public class UserSignupCEImpl implements UserSignupCE {
                     user.setIsEnabled(userFromRequest.getIsEnabled());
                     user.setPassword(userFromRequest.getPassword());
 
-                    Mono<User> userMono1 = signupAndLogin(user, exchange);
+                    // Signup can be off on an instance with no users. The first account is still created.
+                    Mono<User> userMono1 = signupAndLogin(user, exchange)
+                            .contextWrite(context ->
+                                    context.put(UserServiceCE.FIRST_ACCOUNT_SETUP_CONTEXT_KEY, Boolean.TRUE));
                     return userMono1.elapsed().map(pair -> {
                         log.debug("UserSignupCEImpl::Time taken to complete signupAndLogin: {} ms", pair.getT1());
                         return pair.getT2();

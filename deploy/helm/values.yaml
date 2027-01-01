@@ -19,6 +19,8 @@ applicationConfig: # @schema additionalProperties: {type: [string, boolean, inte
   APPSMITH_OAUTH2_GITHUB_CLIENT_SECRET: ""
   # @schema hidden: true
   APPSMITH_FORM_LOGIN_DISABLED: ""
+  # Read once, at the first start. Blank: a new instance starts with form signup off and single sign-on signup on.
+  # true: both off. false: both on. Change it later in Admin settings.
   # @schema hidden: true
   APPSMITH_SIGNUP_DISABLED: ""
   # @schema hidden: true

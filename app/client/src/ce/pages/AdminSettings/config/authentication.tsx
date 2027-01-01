@@ -25,10 +25,13 @@ import {
 } from "ee/selectors/organizationSelectors";
 import {
   FORM_LOGIN_DESC,
+  FORM_SIGNUP_TOGGLE_TEXT,
   GITHUB_AUTH_DESC,
   GOOGLE_AUTH_DESC,
   OIDC_AUTH_DESC,
   SAML_AUTH_DESC,
+  SSO_SIGNUP_LABEL,
+  SSO_SIGNUP_TOGGLE_TEXT,
   createMessage,
 } from "ee/constants/messages";
 import { isSAMLEnabled, isOIDCEnabled } from "ee/utils/planHelpers";
@@ -41,6 +44,18 @@ import type { Setting } from "./types";
 const featureFlags = selectFeatureFlags(store.getState());
 const isMultiOrgEnabled = isMultiOrgFFEnabled(featureFlags);
 const { mailEnabled } = getAppsmithConfigs();
+
+/**
+ * Refuses new accounts made on a first single sign-on sign-in. An unset value follows form signup, so the server
+ * sends the value in effect. The toggle reads "allowed" when the setting is off, as the form signup toggle does.
+ */
+export const ssoSignupSetting: Setting = {
+  id: "isSsoSignupDisabled",
+  category: SettingCategories.FORM_AUTH,
+  controlType: SettingTypes.TOGGLE,
+  label: createMessage(SSO_SIGNUP_LABEL),
+  toggleText: () => createMessage(SSO_SIGNUP_TOGGLE_TEXT),
+};
 
 export const FormAuth: AdminConfigType = {
   type: SettingCategories.FORM_AUTH,
@@ -61,8 +76,9 @@ export const FormAuth: AdminConfigType = {
       category: SettingCategories.FORM_AUTH,
       controlType: SettingTypes.TOGGLE,
       label: "Form signup",
-      toggleText: () => "Allow all users to signup",
+      toggleText: () => createMessage(FORM_SIGNUP_TOGGLE_TEXT),
     },
+    ssoSignupSetting,
     {
       id: "emailVerificationEnabled",
       category: SettingCategories.FORM_AUTH,

@@ -24,6 +24,8 @@ APPSMITH_OAUTH2_GITHUB_CLIENT_SECRET=
 
 # Form Login/Signup
 APPSMITH_FORM_LOGIN_DISABLED=
+# Read once, when a new instance first starts. Blank: form signup is off and single sign-on signup is on.
+# true: both are off. false: both are on. Change it later in Admin settings.
 APPSMITH_SIGNUP_DISABLED=
 
 # Segment
