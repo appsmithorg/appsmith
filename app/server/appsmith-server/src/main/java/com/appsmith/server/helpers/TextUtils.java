@@ -109,4 +109,13 @@ public class TextUtils {
 
         return ALLOWED_UNIQUE_SLUG_PATTERN.matcher(slug).matches();
     }
+
+    /**
+     * Returns true when {@code value} is a Mongo-style 24-hex id or a standard 8-4-4-4-12 UUID.
+     */
+    public static boolean isMongoStyleOrStandardUuid(String value) {
+        return StringUtils.hasText(value)
+                && (MONGO_STYLE_UUID_PATTERN.matcher(value).matches()
+                        || STANDARD_UUID_PATTERN.matcher(value).matches());
+    }
 }
