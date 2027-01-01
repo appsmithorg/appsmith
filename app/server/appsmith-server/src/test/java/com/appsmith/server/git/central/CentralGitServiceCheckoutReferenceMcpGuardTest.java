@@ -21,6 +21,7 @@ import com.appsmith.server.helpers.GitPrivateRepoHelper;
 import com.appsmith.server.imports.internal.ImportService;
 import com.appsmith.server.plugins.base.PluginService;
 import com.appsmith.server.repositories.GitDeployKeysRepository;
+import com.appsmith.server.repositories.PermissionGroupRepository;
 import com.appsmith.server.services.GitArtifactHelper;
 import com.appsmith.server.services.SessionUserService;
 import com.appsmith.server.services.UserDataService;
@@ -122,6 +123,9 @@ class CentralGitServiceCheckoutReferenceMcpGuardTest {
     @Mock
     private ObservationRegistry observationRegistry;
 
+    @Mock
+    private PermissionGroupRepository permissionGroupRepository;
+
     @SuppressWarnings("rawtypes")
     @Mock
     private GitArtifactHelper gitArtifactHelper;
@@ -158,7 +162,8 @@ class CentralGitServiceCheckoutReferenceMcpGuardTest {
                 gitAutoCommitHelper,
                 gitDiscardChangesAsyncEventManager,
                 transactionalOperator,
-                observationRegistry);
+                observationRegistry,
+                permissionGroupRepository);
     }
 
     @ParameterizedTest(name = "refName={0}, refType={1}")

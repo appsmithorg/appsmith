@@ -57,6 +57,7 @@ function stubApi(): AppsmithApi {
     executeAction: jest.fn(),
     getCurrentTheme: jest.fn(),
     updateTheme: jest.fn(),
+    updateCanvasSize: jest.fn(),
     createPage: jest.fn(),
     updatePage: jest.fn(),
     deletePage: jest.fn(),
@@ -898,6 +899,38 @@ describe("the M7 branch gate on mutating tools", () => {
 
     expect(body.code).toBe("git_branch_required");
     expect(getCurrentTheme).not.toHaveBeenCalled();
+  });
+
+  it("gates update_canvas_size with git_branch_required before any write", async () => {
+    const updateCanvasSize = jest.fn();
+    const getApplication = jest.fn(async () => GIT_APP);
+    const api: AppsmithApi = {
+      ...stubApi(),
+      getApplication,
+      updateCanvasSize,
+    };
+    const server = createMcpHttpServer(API_BASE_URL, () => api, {
+      governance: new McpGovernanceCoordinator(new MemoryGovernanceStore()),
+    });
+    const args = {
+      applicationId: "app1",
+      revision: "a".repeat(64),
+      size: "TABLET",
+    };
+    const missing = await callTool(server, "update_canvas_size", args);
+
+    expect(missing.body.code).toBe("git_branch_required");
+    expect(missing.body.currentBranch).toBe("feature/x");
+    // The gate's own read only. The tool made no read of its own and no write.
+    expect(getApplication).toHaveBeenCalledTimes(1);
+
+    const wrong = await callTool(server, "update_canvas_size", {
+      ...args,
+      branch: "other",
+    });
+
+    expect(wrong.body.code).toBe("git_branch_changed");
+    expect(updateCanvasSize).not.toHaveBeenCalled();
   });
 
   it("gates create_js_object with git_branch_required", async () => {

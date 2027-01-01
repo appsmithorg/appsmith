@@ -13,6 +13,7 @@ import com.appsmith.server.helpers.GitPrivateRepoHelper;
 import com.appsmith.server.imports.internal.ImportService;
 import com.appsmith.server.plugins.base.PluginService;
 import com.appsmith.server.repositories.GitDeployKeysRepository;
+import com.appsmith.server.repositories.PermissionGroupRepository;
 import com.appsmith.server.services.SessionUserService;
 import com.appsmith.server.services.UserDataService;
 import com.appsmith.server.services.WorkspaceService;
@@ -46,7 +47,8 @@ public class CentralGitServiceCECompatibleImpl extends CentralGitServiceCEImpl
             GitAutoCommitHelper gitAutoCommitHelper,
             GitDiscardChangesAsyncEventManager gitDiscardChangesAsyncEventManager,
             TransactionalOperator transactionalOperator,
-            ObservationRegistry observationRegistry) {
+            ObservationRegistry observationRegistry,
+            PermissionGroupRepository permissionGroupRepository) {
         super(
                 gitRedisUtils,
                 gitProfileUtils,
@@ -66,6 +68,7 @@ public class CentralGitServiceCECompatibleImpl extends CentralGitServiceCEImpl
                 gitAutoCommitHelper,
                 gitDiscardChangesAsyncEventManager,
                 transactionalOperator,
-                observationRegistry);
+                observationRegistry,
+                permissionGroupRepository);
     }
 }

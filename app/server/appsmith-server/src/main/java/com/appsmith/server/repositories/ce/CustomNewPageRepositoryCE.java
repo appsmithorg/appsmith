@@ -94,4 +94,10 @@ public interface CustomNewPageRepositoryCE extends AppsmithRepository<NewPage> {
             boolean viewMode,
             AclPermission aclPermission,
             List<String> projections);
+
+    /**
+     * Archives pages that belong to {@code applicationId} and whose ids are in {@code ids}.
+     * Pages of any other application are left unchanged.
+     */
+    Mono<Boolean> archiveAllByApplicationIdAndIds(String applicationId, Collection<String> ids);
 }

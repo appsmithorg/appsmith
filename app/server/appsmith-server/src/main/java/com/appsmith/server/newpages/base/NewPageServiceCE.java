@@ -83,6 +83,8 @@ public interface NewPageServiceCE extends CrudService<NewPage, String> {
 
     Mono<Boolean> archiveByIds(Collection<String> idList);
 
+    Mono<Boolean> archiveByIdsInApplication(String applicationId, Collection<String> idList);
+
     Mono<NewPage> archiveByIdWithoutPermission(String id);
 
     Flux<NewPage> saveAll(List<NewPage> pages);

@@ -552,6 +552,12 @@ const CORE_TOOL_LIST: { name: string; gate: CoreToolGate; summary: string }[] =
       summary: "safe theme tokens + revision",
     },
     {
+      name: "read_canvas_size",
+      gate: "always",
+      summary:
+        "canvas size + revision (only for applications that use the fixed layout)",
+    },
+    {
       name: "read_publish_status",
       gate: "always",
       summary: "publish state + revision",
@@ -567,6 +573,12 @@ const CORE_TOOL_LIST: { name: string; gate: CoreToolGate; summary: string }[] =
       name: "update_theme",
       gate: "governance",
       summary: "change theme tokens (governed)",
+    },
+    {
+      name: "update_canvas_size",
+      gate: "governance",
+      summary:
+        "change the canvas size of an application that uses the fixed layout (governed)",
     },
     {
       name: "create_page",

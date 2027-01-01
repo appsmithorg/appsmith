@@ -66,6 +66,7 @@ function stubApi(): AppsmithApi {
     executeAction: jest.fn(),
     getCurrentTheme: jest.fn(),
     updateTheme: jest.fn(),
+    updateCanvasSize: jest.fn(),
     createPage: jest.fn(),
     updatePage: jest.fn(),
     deletePage: jest.fn(),

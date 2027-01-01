@@ -22,6 +22,7 @@ import com.appsmith.server.domains.Theme;
 import com.appsmith.server.domains.UserData;
 import com.appsmith.server.domains.Workspace;
 import com.appsmith.server.dtos.ApplicationAccessDTO;
+import com.appsmith.server.dtos.ApplicationLayoutDTO;
 import com.appsmith.server.dtos.GitAuthDTO;
 import com.appsmith.server.dtos.GitDeployKeyDTO;
 import com.appsmith.server.dtos.RecentlyUsedEntityDTO;
@@ -369,6 +370,8 @@ public class ApplicationServiceCEImpl extends BaseService<ApplicationRepository,
             // The workspace an application belongs to is fixed at creation and changes only through
             // server-internal flows. Never take it from an update body.
             application.setWorkspaceId(null);
+            // The published page list changes only when the application is published.
+            application.setPublishedPages(null);
             application.setLastEditedAt(Instant.now());
             if (!StringUtils.isEmpty(application.getName())) {
                 application.setSlug(TextUtils.makeSlug(application.getName()));
@@ -465,7 +468,10 @@ public class ApplicationServiceCEImpl extends BaseService<ApplicationRepository,
 
                     return verifyIfForkingIsAllowed(branchedApplication, application)
                             .then(updateApplication(application, branchedApplication));
-                });
+                })
+                // Both the read above and update() can complete empty.
+                .switchIfEmpty(Mono.error(new AppsmithException(
+                        AppsmithError.ACL_NO_RESOURCE_FOUND, FieldName.APPLICATION, branchedApplicationId)));
     }
 
     private static boolean hasPermission(Application application, AclPermission permission) {
@@ -514,6 +520,77 @@ public class ApplicationServiceCEImpl extends BaseService<ApplicationRepository,
             application.setUnpublishedApplicationDetail(presetApplicationDetail);
         }
         return this.update(branchedApplication.getId(), application);
+    }
+
+    /**
+     * Sets the layout type of the edit version of one application. No other setting of the
+     * application changes.
+     *
+     * <p>The method refuses the request, in this order, when:
+     * <ul>
+     *   <li>the application does not exist or the user cannot edit it;</li>
+     *   <li>the type is not an exact name of {@link Application.AppLayout.Type};</li>
+     *   <li>the application does not use the fixed layout.</li>
+     * </ul>
+     *
+     * @param branchedApplicationId The id of the application to change. The method never resolves another branch.
+     * @param type                  The name of the new layout type. It is never logged or put in an error.
+     * @return The layout type that is now stored.
+     */
+    @Override
+    public Mono<ApplicationLayoutDTO> updateUnpublishedAppLayoutType(String branchedApplicationId, String type) {
+        return repository
+                .findById(branchedApplicationId, applicationPermission.getEditPermission())
+                .switchIfEmpty(Mono.error(new AppsmithException(
+                        AppsmithError.ACL_NO_RESOURCE_FOUND, FieldName.APPLICATION, branchedApplicationId)))
+                .flatMap(branchedApplication -> {
+                    Optional<Application.AppLayout.Type> layoutType = parseAppLayoutType(type);
+                    if (layoutType.isEmpty()) {
+                        return Mono.error(new AppsmithException(AppsmithError.INVALID_PARAMETER, FieldName.TYPE));
+                    }
+                    if (!usesFixedLayout(branchedApplication)) {
+                        // The application does not use the fixed layout.
+                        return Mono.error(new AppsmithException(AppsmithError.UNSUPPORTED_OPERATION));
+                    }
+
+                    // The update object is new and holds the layout only.
+                    Application layoutUpdate = new Application();
+                    layoutUpdate.setUnpublishedAppLayout(new Application.AppLayout(layoutType.get()));
+                    return this.update(branchedApplication.getId(), layoutUpdate);
+                })
+                // update() can complete empty. Answer as for a missing application.
+                .switchIfEmpty(Mono.error(new AppsmithException(
+                        AppsmithError.ACL_NO_RESOURCE_FOUND, FieldName.APPLICATION, branchedApplicationId)))
+                .map(updatedApplication -> new ApplicationLayoutDTO(
+                        updatedApplication.getUnpublishedAppLayout().getType().name()));
+    }
+
+    /**
+     * Returns the layout type whose name equals the given text exactly. The match is case-sensitive.
+     */
+    private static Optional<Application.AppLayout.Type> parseAppLayoutType(String type) {
+        if (type == null) {
+            return Optional.empty();
+        }
+        for (Application.AppLayout.Type layoutType : Application.AppLayout.Type.values()) {
+            if (layoutType.name().equals(type)) {
+                return Optional.of(layoutType);
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * An application uses the fixed layout when its edit version has no positioning type, or the type is FIXED.
+     */
+    private static boolean usesFixedLayout(Application application) {
+        ApplicationDetail applicationDetail = application.getUnpublishedApplicationDetail();
+        if (applicationDetail == null || applicationDetail.getAppPositioning() == null) {
+            return true;
+        }
+        Application.AppPositioning.Type positioningType =
+                applicationDetail.getAppPositioning().getType();
+        return positioningType == null || Application.AppPositioning.Type.FIXED.equals(positioningType);
     }
 
     /**
@@ -955,6 +1032,8 @@ public class ApplicationServiceCEImpl extends BaseService<ApplicationRepository,
     @Override
     public Mono<Application> saveAppNavigationLogo(String branchedApplicationId, Part filePart) {
         return this.findById(branchedApplicationId, applicationPermission.getEditPermission())
+                .switchIfEmpty(Mono.error(new AppsmithException(
+                        AppsmithError.ACL_NO_RESOURCE_FOUND, FieldName.APPLICATION, branchedApplicationId)))
                 .flatMap(branchedApplication -> {
                     branchedApplication.setUnpublishedApplicationDetail(ObjectUtils.defaultIfNull(
                             branchedApplication.getUnpublishedApplicationDetail(), new ApplicationDetail()));
@@ -1013,6 +1092,8 @@ public class ApplicationServiceCEImpl extends BaseService<ApplicationRepository,
     @Override
     public Mono<Void> deleteAppNavigationLogo(String branchedApplicationId) {
         return this.findById(branchedApplicationId, applicationPermission.getEditPermission())
+                .switchIfEmpty(Mono.error(new AppsmithException(
+                        AppsmithError.ACL_NO_RESOURCE_FOUND, FieldName.APPLICATION, branchedApplicationId)))
                 .flatMap(branchedApplication -> {
                     branchedApplication.setUnpublishedApplicationDetail(ObjectUtils.defaultIfNull(
                             branchedApplication.getUnpublishedApplicationDetail(), new ApplicationDetail()));

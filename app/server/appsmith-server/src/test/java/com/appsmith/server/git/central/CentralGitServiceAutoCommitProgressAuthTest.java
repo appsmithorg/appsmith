@@ -19,6 +19,7 @@ import com.appsmith.server.helpers.GitPrivateRepoHelper;
 import com.appsmith.server.imports.internal.ImportService;
 import com.appsmith.server.plugins.base.PluginService;
 import com.appsmith.server.repositories.GitDeployKeysRepository;
+import com.appsmith.server.repositories.PermissionGroupRepository;
 import com.appsmith.server.services.GitArtifactHelper;
 import com.appsmith.server.services.SessionUserService;
 import com.appsmith.server.services.UserDataService;
@@ -72,6 +73,7 @@ class CentralGitServiceAutoCommitProgressAuthTest {
             mock(GitDiscardChangesAsyncEventManager.class);
     private final TransactionalOperator transactionalOperator = mock(TransactionalOperator.class);
     private final ObservationRegistry observationRegistry = mock(ObservationRegistry.class);
+    private final PermissionGroupRepository permissionGroupRepository = mock(PermissionGroupRepository.class);
 
     private final GitArtifactHelperResolver gitArtifactHelperResolver = mock(GitArtifactHelperResolver.class);
     private final GitAutoCommitHelper gitAutoCommitHelper = mock(GitAutoCommitHelper.class);
@@ -103,7 +105,8 @@ class CentralGitServiceAutoCommitProgressAuthTest {
                 gitAutoCommitHelper,
                 gitDiscardChangesAsyncEventManager,
                 transactionalOperator,
-                observationRegistry);
+                observationRegistry,
+                permissionGroupRepository);
     }
 
     @SuppressWarnings("unchecked")

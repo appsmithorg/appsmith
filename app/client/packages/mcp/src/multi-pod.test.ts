@@ -70,6 +70,7 @@ function stubApi(overrides: Partial<AppsmithApi> = {}): AppsmithApi {
     executeAction: jest.fn(),
     getCurrentTheme: jest.fn(),
     updateTheme: jest.fn(),
+    updateCanvasSize: jest.fn(),
     createPage: jest.fn(),
     updatePage: jest.fn(),
     deletePage: jest.fn(async () => ({ ok: true })),

@@ -159,6 +159,13 @@ describe("ApplicationsSection - ANVIL application list heading (APP-15954)", () 
       screen.queryByText("There are no AI Agents in this workspace."),
     ).not.toBeInTheDocument();
   });
+
+  it("shows no 'Preview' badge next to the heading", () => {
+    renderApplicationsSection([anvilApplication, classicApplication]);
+
+    expect(screen.getByText("Responsive applications")).toBeInTheDocument();
+    expect(screen.queryByText("Preview")).not.toBeInTheDocument();
+  });
 });
 
 describe("ApplicationsSection — responsive license gate", () => {
