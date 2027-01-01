@@ -1,3 +1,4 @@
+import { LATEST_DSL_VERSION } from "./layout.js";
 import {
   buildCreatePageRequest,
   buildDeletePageRequest,
@@ -49,6 +50,10 @@ describe("page CRUD request builders", () => {
               dynamicBindingPathList: [],
               parentColumnSpace: 1,
               leftColumn: 0,
+              // Without a version, the next load runs every old page migration on the page.
+              version: LATEST_DSL_VERSION,
+              containerStyle: "none",
+              canExtend: true,
               children: [],
             },
             layoutOnLoadActions: [],

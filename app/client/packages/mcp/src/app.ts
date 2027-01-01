@@ -135,10 +135,7 @@ import {
   SERVER_INSTRUCTIONS,
   WIDGET_REFERENCE,
 } from "./builder/instructions.js";
-import {
-  repairEmptyBindingPathLists,
-  type WidgetNode,
-} from "./builder/layout.js";
+import { preparePageDslForSave, type WidgetNode } from "./builder/layout.js";
 import { lintArtifact, lintDsl } from "./builder/lint.js";
 import { collectPageErrors, type PageError } from "./builder/pageErrors.js";
 import { overlapDelta, suggestedFix } from "./builder/occupancy.js";
@@ -923,8 +920,8 @@ export function createAppsmithApi(
       dsl,
       expectedRevision,
     ) => {
-      // Every layout save goes through here, so a stored page with the object form can be saved again.
-      const savedDsl = repairEmptyBindingPathLists(dsl);
+      // Every layout save goes through here, so a stored page with the object form or with no version is repaired.
+      const savedDsl = preparePageDslForSave(dsl);
 
       return request(
         `/api/v1/layouts/${encodeURIComponent(layoutId)}/pages/${encodeURIComponent(pageId)}?applicationId=${encodeURIComponent(applicationId)}`,
@@ -4656,7 +4653,7 @@ export function buildMcpServer(
           !Array.isArray(storedDsl)
           ? (storedDsl as WidgetNode)
           : // The save sends the repaired form, so the fallback is the revision of that form.
-            repairEmptyBindingPathLists(params.newDsl),
+            preparePageDslForSave(params.newDsl),
       );
 
       return { layout, diagnostics, revisionAfter };
@@ -6462,7 +6459,7 @@ export function buildMcpServer(
           }
 
           // Repair the snapshot here too, so the revision recorded below is the revision of the page as saved.
-          const snapshot = repairEmptyBindingPathLists(rollback.dsl);
+          const snapshot = preparePageDslForSave(rollback.dsl);
           const { changeId: newChangeId } = await gov.execute({
             actorId,
             organizationId,

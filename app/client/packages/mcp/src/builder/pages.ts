@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LATEST_DSL_VERSION } from "./layout.js";
 import { pageNameIsIpHost, RAW_EXPRESSION } from "./schema.js";
 
 const APP_OR_PAGE_ID = /^[A-Za-z0-9]{24,50}$/;
@@ -55,6 +56,10 @@ function buildBlankPageDsl(): Record<string, unknown> {
     dynamicBindingPathList: [],
     parentColumnSpace: 1,
     leftColumn: 0,
+    // Without a version, the next load runs every old page migration on the page.
+    version: LATEST_DSL_VERSION,
+    containerStyle: "none",
+    canExtend: true,
     children: [],
   };
 }
