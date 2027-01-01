@@ -67,7 +67,6 @@ import {
 import { loadingUserWorkspaces } from "pages/Applications/ApplicationLoaders";
 import PageWrapper from "pages/common/PageWrapper";
 import WorkspaceInviteUsersForm from "pages/workspace/WorkspaceInviteUsersForm";
-import PreviewTag from "components/editorComponents/PreviewTag";
 import React, {
   Component,
   useCallback,
@@ -1080,7 +1079,6 @@ export function ApplicationsSection(props: any) {
                   isMobile={isMobile}
                   onClickAddNewButton={onClickAddNewAppButton}
                   title={createMessage(ANVIL_APPLICATIONS)}
-                  titleTag={<PreviewTag />}
                   updateApplicationDispatch={updateApplicationDispatch}
                   workspaceId={activeWorkspace.id}
                 />

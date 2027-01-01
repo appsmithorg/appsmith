@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import React from "react";
 import {
   CardListContainer,
@@ -11,22 +10,12 @@ type CardListProps = React.PropsWithChildren<{
   isLoading?: boolean;
   isMobile?: boolean;
   title: string;
-  titleTag?: ReactNode;
 }>;
 
-function CardList({
-  children,
-  isLoading,
-  isMobile,
-  title,
-  titleTag,
-}: CardListProps) {
+function CardList({ children, isLoading, isMobile, title }: CardListProps) {
   return (
     <CardListContainer isMobile={isMobile}>
-      <ResourceHeading isLoading={isLoading}>
-        {title}
-        {titleTag}
-      </ResourceHeading>
+      <ResourceHeading isLoading={isLoading}>{title}</ResourceHeading>
       <Space />
       <CardListWrapper isMobile={isMobile}>{children}</CardListWrapper>
     </CardListContainer>
