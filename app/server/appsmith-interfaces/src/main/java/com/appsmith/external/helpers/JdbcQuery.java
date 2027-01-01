@@ -17,6 +17,7 @@ import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.Date;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Time;
@@ -120,11 +121,21 @@ public final class JdbcQuery {
         if (parameters.isEmpty()) {
             return statement.execute(sql);
         }
+        return bind(statement).execute();
+    }
+
+    public ResultSet executeQuery(Statement statement) throws SQLException {
+        return parameters.isEmpty()
+                ? statement.executeQuery(sql)
+                : bind(statement).executeQuery();
+    }
+
+    private PreparedStatement bind(Statement statement) throws SQLException {
         PreparedStatement prepared = (PreparedStatement) statement;
         for (int i = 0; i < parameters.size(); i++) {
             parameters.get(i).bind(prepared, i + 1);
         }
-        return prepared.execute();
+        return prepared;
     }
 
     public ActionExecutionRequest request() {
