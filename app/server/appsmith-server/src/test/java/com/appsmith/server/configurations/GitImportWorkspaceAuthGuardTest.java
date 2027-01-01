@@ -1,14 +1,17 @@
 package com.appsmith.server.configurations;
 
 import com.appsmith.external.git.handler.FSGitHandler;
+import com.appsmith.server.acl.AclPermission;
 import com.appsmith.server.constants.ArtifactType;
 import com.appsmith.server.constants.Url;
+import com.appsmith.server.domains.Application;
 import com.appsmith.server.domains.GitAuth;
 import com.appsmith.server.domains.GitDeployKeys;
 import com.appsmith.server.domains.User;
 import com.appsmith.server.domains.Workspace;
 import com.appsmith.server.dtos.GitConnectDTO;
 import com.appsmith.server.exceptions.AppsmithError;
+import com.appsmith.server.exceptions.AppsmithException;
 import com.appsmith.server.git.central.GitHandlingService;
 import com.appsmith.server.git.dtos.ArtifactJsonTransformationDTO;
 import com.appsmith.server.helpers.CommonGitFileUtils;
@@ -40,9 +43,12 @@ import java.util.UUID;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.springframework.security.test.web.reactive.server.SecurityMockServerConfigurers.csrf;
@@ -69,7 +75,7 @@ class GitImportWorkspaceAuthGuardTest {
     @Autowired
     private GitDeployKeysRepository gitDeployKeysRepository;
 
-    @Autowired
+    @SpyBean
     private WorkspaceService workspaceService;
 
     // Same spy set as GitConnectTests, so both classes share one Spring context.
@@ -99,13 +105,14 @@ class GitImportWorkspaceAuthGuardTest {
                 .configureClient()
                 .responseTimeout(Duration.ofSeconds(90))
                 .build();
+        reset(applicationPageService, gitHandlingService, fsGitHandler);
         owner = userRepository.findByEmail(OWNER_EMAIL).block();
         otherUser = userRepository.findByEmail(OTHER_USER_EMAIL).block();
         doReturn(Mono.just(false)).when(gitHandlingService).isRepoPrivate(any(GitConnectDTO.class));
         doReturn(Mono.error(new Exception("clone stubbed")))
                 .when(fsGitHandler)
                 .cloneRemoteIntoArtifactRepo(any(), anyString(), anyString(), anyString());
-        clearInvocations(fsGitHandler, gitHandlingService, applicationPageService);
+        clearInvocations(fsGitHandler, gitHandlingService, applicationPageService, workspaceService);
     }
 
     @ParameterizedTest
@@ -171,6 +178,8 @@ class GitImportWorkspaceAuthGuardTest {
                 .jsonPath("$.responseMeta.error.message")
                 .isEqualTo(AppsmithError.NO_RESOURCE_FOUND.getMessage("workspace", workspace.getId()));
         verify(applicationPageService, never()).createOrUpdateSuffixedApplication(any(), anyString(), anyInt());
+        verify(workspaceService, times(1)).findById(eq(workspace.getId()), isNull());
+        verify(workspaceService, never()).findById(workspace.getId(), AclPermission.WORKSPACE_CREATE_APPLICATION);
     }
 
     @Test
@@ -191,6 +200,30 @@ class GitImportWorkspaceAuthGuardTest {
         verify(fsGitHandler, times(1)).cloneRemoteIntoArtifactRepo(any(), anyString(), anyString(), anyString());
     }
 
+    @Test
+    void should_createApplication_when_callerCanCreateApplicationsInWorkspace() {
+        // Given
+        storeDeployKey(owner);
+        Workspace workspace = createWorkspace(owner);
+        doReturn(Mono.just("main"))
+                .when(gitHandlingService)
+                .fetchRemoteRepository(
+                        any(GitConnectDTO.class), any(GitAuth.class), any(ArtifactJsonTransformationDTO.class));
+        doReturn(Mono.just(Tuples.of(ArtifactType.APPLICATION, "")))
+                .when(gitHandlingService)
+                .obtainArtifactTypeAndIdentifierFromGitRepository(any(ArtifactJsonTransformationDTO.class));
+        doReturn(Mono.error(new AppsmithException(AppsmithError.GIT_ACTION_FAILED, "import", "create stubbed")))
+                .when(applicationPageService)
+                .createOrUpdateSuffixedApplication(any(Application.class), anyString(), anyInt());
+
+        // When
+        importArtifact(authenticatedClient(owner), workspace.getId());
+
+        // Then
+        verify(applicationPageService, times(1))
+                .createOrUpdateSuffixedApplication(any(Application.class), anyString(), anyInt());
+    }
+
     private WebTestClient.ResponseSpec importArtifact(WebTestClient client, String workspaceId) {
         return client.post()
                 .uri(Url.GIT_ARTIFACT_URL + "/import?workspaceId=" + workspaceId)
@@ -208,8 +241,12 @@ class GitImportWorkspaceAuthGuardTest {
 
     private void storeDeployKey(User user) {
         GitAuth gitAuth = GitDeployKeyGenerator.generateSSHKey(null);
-        GitDeployKeys deployKeys = new GitDeployKeys();
-        deployKeys.setEmail(user.getEmail());
+        GitDeployKeys deployKeys =
+                gitDeployKeysRepository.findByEmail(user.getEmail()).block();
+        if (deployKeys == null) {
+            deployKeys = new GitDeployKeys();
+            deployKeys.setEmail(user.getEmail());
+        }
         deployKeys.setGitAuth(gitAuth);
         gitDeployKeysRepository.save(deployKeys).block();
     }
