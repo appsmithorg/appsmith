@@ -2,6 +2,7 @@ package com.external.utils;
 
 import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginException;
 import com.appsmith.external.exceptions.pluginExceptions.StaleConnectionException;
+import com.appsmith.external.helpers.JdbcQuery;
 import com.external.plugins.exceptions.SnowflakeErrorMessages;
 import com.external.plugins.exceptions.SnowflakePluginError;
 import lombok.extern.slf4j.Slf4j;
@@ -32,6 +33,11 @@ public class ExecutionUtils {
      */
     public static List<Map<String, Object>> getRowsFromQueryResult(Connection connection, String query)
             throws AppsmithPluginException, StaleConnectionException {
+        return getRowsFromQueryResult(connection, JdbcQuery.plain(query));
+    }
+
+    public static List<Map<String, Object>> getRowsFromQueryResult(Connection connection, JdbcQuery query)
+            throws AppsmithPluginException, StaleConnectionException {
         List<Map<String, Object>> rowsList = new ArrayList<>();
         ResultSet resultSet = null;
         Statement statement = null;
@@ -43,8 +49,8 @@ public class ExecutionUtils {
                 throw new StaleConnectionException(CONNECTION_INVALID_ERROR_MSG);
             }
 
-            statement = connection.createStatement();
-            resultSet = statement.executeQuery(query);
+            statement = query.createStatement(connection);
+            resultSet = query.executeQuery(statement);
             ResultSetMetaData metaData = resultSet.getMetaData();
             int colCount = metaData.getColumnCount();
 

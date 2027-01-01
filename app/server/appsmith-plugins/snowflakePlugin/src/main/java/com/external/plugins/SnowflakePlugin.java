@@ -1,10 +1,11 @@
 package com.external.plugins;
 
+import com.appsmith.external.dtos.ExecuteActionDTO;
 import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginError;
 import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginException;
 import com.appsmith.external.exceptions.pluginExceptions.StaleConnectionException;
+import com.appsmith.external.helpers.JdbcQuery;
 import com.appsmith.external.models.ActionConfiguration;
-import com.appsmith.external.models.ActionExecutionRequest;
 import com.appsmith.external.models.ActionExecutionResult;
 import com.appsmith.external.models.AuthenticationDTO;
 import com.appsmith.external.models.DBAuth;
@@ -82,13 +83,29 @@ public class SnowflakePlugin extends BasePlugin {
         private final Scheduler scheduler = Schedulers.boundedElastic();
 
         @Override
+        public Mono<ActionExecutionResult> executeParameterized(
+                HikariDataSource connection,
+                ExecuteActionDTO execution,
+                DatasourceConfiguration datasourceConfiguration,
+                ActionConfiguration actionConfiguration) {
+            if (JdbcQuery.isPreparedStatementDisabled(actionConfiguration)) {
+                return PluginExecutor.super.executeParameterized(
+                        connection, execution, datasourceConfiguration, actionConfiguration);
+            }
+            return Mono.defer(
+                    () -> executeQuery(connection, JdbcQuery.prepare(actionConfiguration.getBody(), execution)));
+        }
+
+        @Override
         public Mono<ActionExecutionResult> execute(
                 HikariDataSource connection,
                 DatasourceConfiguration datasourceConfiguration,
                 ActionConfiguration actionConfiguration) {
+            return executeQuery(connection, JdbcQuery.plain(actionConfiguration.getBody()));
+        }
 
-            log.debug(Thread.currentThread().getName() + ": execute() called for Snowflake plugin.");
-            String query = actionConfiguration.getBody();
+        private Mono<ActionExecutionResult> executeQuery(HikariDataSource connection, JdbcQuery jdbcQuery) {
+            String query = jdbcQuery.sql();
 
             if (!StringUtils.hasLength(query)) {
                 return Mono.error(new AppsmithPluginException(
@@ -132,7 +149,7 @@ public class SnowflakePlugin extends BasePlugin {
 
                         try {
                             // Connection staleness is checked as part of this method call.
-                            return getRowsFromQueryResult(connectionFromPool, query);
+                            return getRowsFromQueryResult(connectionFromPool, jdbcQuery);
                         } catch (AppsmithPluginException | StaleConnectionException e) {
                             throw e;
                         } finally {
@@ -160,9 +177,7 @@ public class SnowflakePlugin extends BasePlugin {
                         ActionExecutionResult result = new ActionExecutionResult();
                         result.setBody(objectMapper.valueToTree(rowsList));
                         result.setIsExecutionSuccess(true);
-                        ActionExecutionRequest request = new ActionExecutionRequest();
-                        request.setQuery(query);
-                        result.setRequest(request);
+                        result.setRequest(jdbcQuery.request());
                         return result;
                     })
                     .subscribeOn(scheduler);
