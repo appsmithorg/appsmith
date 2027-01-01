@@ -6,7 +6,6 @@ import com.appsmith.server.domains.User;
 import com.appsmith.server.exceptions.AppsmithError;
 import com.appsmith.server.exceptions.AppsmithException;
 import com.appsmith.server.repositories.UserRepository;
-import com.appsmith.server.services.ce.UserServiceCE;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -122,7 +121,7 @@ class UserServiceSignupBySourceTest {
         // When
         Mono<User> created = userService
                 .signupIfAllowed(user)
-                .contextWrite(context -> context.put(UserServiceCE.FIRST_ACCOUNT_SETUP_CONTEXT_KEY, true));
+                .contextWrite(context -> context.put(UserService.FIRST_ACCOUNT_SETUP_CONTEXT_KEY, true));
 
         // Then
         StepVerifier.create(created)

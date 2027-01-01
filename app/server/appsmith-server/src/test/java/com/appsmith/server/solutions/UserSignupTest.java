@@ -18,7 +18,6 @@ import com.appsmith.server.services.EmailService;
 import com.appsmith.server.services.OrganizationService;
 import com.appsmith.server.services.UserDataService;
 import com.appsmith.server.services.UserService;
-import com.appsmith.server.services.ce.UserServiceCE;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -227,7 +226,7 @@ public class UserSignupTest {
         Mockito.when(userService.isUsersEmpty()).thenReturn(Mono.just(true));
         Mockito.when(userService.releaseSuperUserCreationSlot()).thenReturn(Mono.empty());
         Mockito.when(userService.createUser(Mockito.any())).thenReturn(Mono.deferContextual(context -> {
-            marker.set(context.getOrDefault(UserServiceCE.FIRST_ACCOUNT_SETUP_CONTEXT_KEY, false));
+            marker.set(context.getOrDefault(UserService.FIRST_ACCOUNT_SETUP_CONTEXT_KEY, false));
             return Mono.error(new AppsmithException(AppsmithError.INVALID_CREDENTIALS));
         }));
         UserSignupRequestDTO request = new UserSignupRequestDTO();
@@ -252,7 +251,7 @@ public class UserSignupTest {
         // Given
         AtomicReference<Object> marker = new AtomicReference<>();
         Mockito.when(userService.createUser(Mockito.any())).thenReturn(Mono.deferContextual(context -> {
-            marker.set(context.getOrDefault(UserServiceCE.FIRST_ACCOUNT_SETUP_CONTEXT_KEY, false));
+            marker.set(context.getOrDefault(UserService.FIRST_ACCOUNT_SETUP_CONTEXT_KEY, false));
             return Mono.error(new AppsmithException(AppsmithError.INVALID_CREDENTIALS));
         }));
         User user = new User();
