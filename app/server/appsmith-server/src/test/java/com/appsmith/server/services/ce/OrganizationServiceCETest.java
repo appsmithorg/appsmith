@@ -162,40 +162,41 @@ class OrganizationServiceCETest {
     @WithUserDetails("api_user")
     void should_keepSsoSignupAsItWas_when_adminChangesOnlyFormSignup(boolean formSignupDisabled) {
         // Given: single sign-on signup was never set, so it follows form signup
-        Organization before = organizationService.getCurrentUserOrganization().block();
-        Boolean formBefore = before.getOrganizationConfiguration().getIsSignupDisabled();
-        Boolean ssoBefore = before.getOrganizationConfiguration().getIsSsoSignupDisabled();
-        saveSignupSettings(formSignupDisabled, null);
         OrganizationConfiguration update = new OrganizationConfiguration();
         update.setIsSignupDisabled(!formSignupDisabled);
 
-        // When
-        Mono<OrganizationConfiguration> stored = organizationService
-                .updateOrganizationConfiguration(before.getId(), update)
-                .then(organizationRepository.findById(before.getId()))
-                .map(Organization::getOrganizationConfiguration);
+        // When: the settings from before the test are put back at the end, also after an error
+        Mono<OrganizationConfiguration> stored = Mono.usingWhen(
+                organizationService.getCurrentUserOrganization().map(this::copySignupSettings),
+                before -> saveSignupSettings(formSignupDisabled, null)
+                        .flatMap(organization -> organizationService
+                                .updateOrganizationConfiguration(organization.getId(), update)
+                                .then(organizationRepository.findById(organization.getId())))
+                        .map(Organization::getOrganizationConfiguration),
+                before -> saveSignupSettings(before.getIsSignupDisabled(), before.getIsSsoSignupDisabled()));
 
         // Then
-        try {
-            StepVerifier.create(stored)
-                    .assertNext(configuration -> {
-                        assertThat(configuration.getIsSignupDisabled()).isEqualTo(!formSignupDisabled);
-                        assertThat(configuration.getIsSsoSignupDisabled()).isEqualTo(formSignupDisabled);
-                    })
-                    .verifyComplete();
-        } finally {
-            saveSignupSettings(formBefore, ssoBefore);
-        }
+        StepVerifier.create(stored)
+                .assertNext(configuration -> {
+                    assertThat(configuration.getIsSignupDisabled()).isEqualTo(!formSignupDisabled);
+                    assertThat(configuration.getIsSsoSignupDisabled()).isEqualTo(formSignupDisabled);
+                })
+                .verifyComplete();
     }
 
-    private void saveSignupSettings(Boolean formSignupDisabled, Boolean ssoSignupDisabled) {
-        StepVerifier.create(organizationService.getCurrentUserOrganization().flatMap(organization -> {
-                    organization.getOrganizationConfiguration().setIsSignupDisabled(formSignupDisabled);
-                    organization.getOrganizationConfiguration().setIsSsoSignupDisabled(ssoSignupDisabled);
-                    return organizationService.save(organization);
-                }))
-                .expectNextCount(1)
-                .verifyComplete();
+    private OrganizationConfiguration copySignupSettings(Organization organization) {
+        OrganizationConfiguration copy = new OrganizationConfiguration();
+        copy.setIsSignupDisabled(organization.getOrganizationConfiguration().getIsSignupDisabled());
+        copy.setIsSsoSignupDisabled(organization.getOrganizationConfiguration().getIsSsoSignupDisabled());
+        return copy;
+    }
+
+    private Mono<Organization> saveSignupSettings(Boolean formSignupDisabled, Boolean ssoSignupDisabled) {
+        return organizationService.getCurrentUserOrganization().flatMap(organization -> {
+            organization.getOrganizationConfiguration().setIsSignupDisabled(formSignupDisabled);
+            organization.getOrganizationConfiguration().setIsSsoSignupDisabled(ssoSignupDisabled);
+            return organizationService.save(organization);
+        });
     }
 
     @Test

@@ -10,11 +10,15 @@ import com.mongodb.client.MongoClient;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.mockito.Mockito;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -35,6 +39,8 @@ import static org.mockito.Mockito.when;
  * a new instance.
  */
 @SpringBootTest
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
 class Migration079TurnOffFormSignupOnNewInstancesTest {
 
     private static final String DATABASE = "signup_defaults_migration_test";
@@ -47,8 +53,11 @@ class Migration079TurnOffFormSignupOnNewInstancesTest {
 
     private MongoTemplate mongoTemplate;
 
-    private final CommonConfig commonConfig = Mockito.mock(CommonConfig.class);
-    private final CacheableRepositoryHelper cacheableRepositoryHelper = Mockito.mock(CacheableRepositoryHelper.class);
+    @Mock
+    private CommonConfig commonConfig;
+
+    @Mock
+    private CacheableRepositoryHelper cacheableRepositoryHelper;
 
     @BeforeEach
     void createDatabase() {

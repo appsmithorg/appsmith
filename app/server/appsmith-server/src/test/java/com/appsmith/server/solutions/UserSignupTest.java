@@ -240,7 +240,9 @@ public class UserSignupTest {
 
         // Then
         StepVerifier.create(result)
-                .expectErrorMessage(AppsmithError.INVALID_CREDENTIALS.getMessage())
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOf(AppsmithException.class)
+                        .hasMessage(AppsmithError.INVALID_CREDENTIALS.getMessage()))
                 .verify();
         assertThat(marker.get()).isEqualTo(true);
     }
@@ -262,7 +264,9 @@ public class UserSignupTest {
 
         // Then
         StepVerifier.create(result)
-                .expectErrorMessage(AppsmithError.INVALID_CREDENTIALS.getMessage())
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOf(AppsmithException.class)
+                        .hasMessage(AppsmithError.INVALID_CREDENTIALS.getMessage()))
                 .verify();
         assertThat(marker.get()).isEqualTo(false);
     }
