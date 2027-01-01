@@ -2,7 +2,13 @@ import { getAssetUrl } from "ee/utils/airgapHelpers";
 import { APPLICATIONS_URL, AUTH_LOGIN_URL } from "constants/routes";
 import { ANONYMOUS_USERNAME } from "constants/userConstants";
 import { Button } from "@appsmith/ads";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link, useLocation } from "react-router-dom";
 import styled from "styled-components";
 import { useIsMobileDevice } from "utils/hooks/useDeviceDetect";
@@ -66,7 +72,7 @@ function EntitySearchBar(props: any) {
   const [isSearching, setIsSearching] = useState(false);
   const [isProductUpdatesModalOpen, setIsProductUpdatesModalOpen] =
     useState(false);
-  const [searchedPackages, setSearchedPackages] = useState([]);
+  const [searchedText, setSearchedText] = useState("");
 
   const organizationConfig = useSelector(getOrganizationConfig);
   const isCreateNewAppFlow = useSelector(
@@ -78,6 +84,19 @@ function EntitySearchBar(props: any) {
   const applicationsList = useSelector(getSearchedApplications);
   const workflowsList = useSelector(getSearchedWorkflows);
   const fetchedPackages = useSelector(getPackagesList);
+  // The debounced search below is created once, on the first render. It would keep the list from that time, so it must
+  // not read the list itself.
+  const searchedPackages = useMemo(() => {
+    if (!searchedText) return [];
+
+    return new Fuse(fetchedPackages, {
+      keys: ["name"],
+      shouldSort: true,
+      threshold: 0.5,
+      location: 0,
+      distance: 100,
+    }).search(searchedText);
+  }, [fetchedPackages, searchedText]);
   const isFetchingEntities = useSelector(getIsFetchingEntities);
   const location = useLocation();
   const searchListContainerRef = useRef(null);
@@ -123,14 +142,6 @@ function EntitySearchBar(props: any) {
     setIsDropdownOpen(false);
   });
 
-  const packageFuzzy = new Fuse(fetchedPackages, {
-    keys: ["name"],
-    shouldSort: true,
-    threshold: 0.5,
-    location: 0,
-    distance: 100,
-  });
-
   function navigateToApplication(applicationId: string) {
     const searchedApplication = applicationsList?.find(
       (app: ApplicationPayload) => app.id === applicationId,
@@ -172,7 +183,7 @@ function EntitySearchBar(props: any) {
     debounce((text: string) => {
       if (text.trim().length !== 0) {
         dispatch(searchEntities(text));
-        setSearchedPackages(packageFuzzy.search(text));
+        setSearchedText(text);
         setIsSearching(false);
       }
     }, 1000),

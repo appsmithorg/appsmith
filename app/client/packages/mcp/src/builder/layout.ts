@@ -12,6 +12,10 @@ export const ROOT_WIDGET_NAME = "MainContainer";
 // earlier grid-density scale). Emitting LATEST means zero migrations run and our widgets render exactly as built.
 // A drift test asserts this equals the live constant so an Appsmith version bump can't silently regress it.
 export const LATEST_DSL_VERSION = 95;
+// The version given to a stored page that has none (see preparePageDslForSave). It is the version that was the latest
+// when create_page stopped storing pages without one. Do NOT raise it with LATEST_DSL_VERSION: such a page still needs
+// every migration added after this version.
+export const UNVERSIONED_PAGE_DSL_VERSION = 95;
 const ROW_GAP = 1;
 // Recomputed by the layout engine on render; sensible seed values keep the imported DSL well-formed.
 const DEFAULT_PARENT_COLUMN_SPACE = 10;
@@ -174,6 +178,29 @@ export function repairEmptyBindingPathLists<T extends Record<string, unknown>>(
     ...node,
     ...(listIsEmptyObject ? { dynamicBindingPathList: [] } : {}),
     ...(repairedChildren !== undefined ? { children: repairedChildren } : {}),
+  };
+}
+
+// Returns the page DSL as a layout save must send it. The input is not changed.
+// - Empty-object binding path lists become empty lists (see repairEmptyBindingPathLists).
+// - A 64-column page with no version gets UNVERSIONED_PAGE_DSL_VERSION. An older create_page stored no version. The
+//   next load then ran every old page migration, which made the widgets 4 times as wide and as tall.
+// - The migrations also set `containerStyle` and `canExtend`. They no longer run, so a page without them gets them here.
+// - A page that has a version keeps it. A page on the old 16-column grid is left alone, because it needs the migrations.
+export function preparePageDslForSave<T extends Record<string, unknown>>(
+  root: T,
+): T {
+  const repaired = repairEmptyBindingPathLists(root);
+
+  if (repaired.version !== undefined || repaired.snapColumns !== GRID_COLUMNS) {
+    return repaired;
+  }
+
+  return {
+    containerStyle: "none",
+    canExtend: true,
+    ...repaired,
+    version: UNVERSIONED_PAGE_DSL_VERSION,
   };
 }
 

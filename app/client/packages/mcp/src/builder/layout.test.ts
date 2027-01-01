@@ -1,4 +1,79 @@
-import { repairEmptyBindingPathLists } from "./layout.js";
+import {
+  LATEST_DSL_VERSION,
+  preparePageDslForSave,
+  repairEmptyBindingPathLists,
+  UNVERSIONED_PAGE_DSL_VERSION,
+} from "./layout.js";
+
+describe("preparePageDslForSave", () => {
+  // The root canvas that an older create_page stored.
+  const unversioned = {
+    widgetName: "MainContainer",
+    type: "CANVAS_WIDGET",
+    widgetId: "0",
+    snapColumns: 64,
+    dynamicBindingPathList: [],
+    children: [{ widgetName: "Button1", leftColumn: 0, rightColumn: 24 }],
+  };
+
+  it("adds a version to a 64-column page with no version", () => {
+    const before = JSON.stringify(unversioned);
+
+    expect(preparePageDslForSave(unversioned)).toEqual({
+      ...unversioned,
+      version: UNVERSIONED_PAGE_DSL_VERSION,
+      containerStyle: "none",
+      canExtend: true,
+    });
+    // The input is not changed.
+    expect(JSON.stringify(unversioned)).toBe(before);
+  });
+
+  // MCP could first edit a page with no version when 95 was the latest. Such a page must not skip later migrations.
+  it("does not raise the added version when the latest version changes", () => {
+    expect(UNVERSIONED_PAGE_DSL_VERSION).toBe(95);
+  });
+
+  it("keeps canvas settings that the page already has", () => {
+    const page = { ...unversioned, containerStyle: "card", canExtend: false };
+
+    expect(preparePageDslForSave(page)).toEqual({
+      ...page,
+      version: UNVERSIONED_PAGE_DSL_VERSION,
+    });
+  });
+
+  it.each([
+    ["an older version", 80],
+    ["the latest version", LATEST_DSL_VERSION],
+    ["a newer version", LATEST_DSL_VERSION + 1],
+  ])("does not change a page with %s", (_label, version) => {
+    const page = { ...unversioned, version };
+
+    expect(preparePageDslForSave(page)).toBe(page);
+  });
+
+  // These pages use the old 16-column grid, so they need the migrations.
+  it.each([
+    ["the old 16-column grid", 16],
+    ["no column count", undefined],
+  ])("does not add a version to a page with %s", (_label, snapColumns) => {
+    const page = { ...unversioned, snapColumns };
+
+    expect(preparePageDslForSave(page)).toBe(page);
+  });
+
+  it("also replaces an empty-object dynamicBindingPathList", () => {
+    expect(
+      preparePageDslForSave({ ...unversioned, dynamicBindingPathList: {} }),
+    ).toEqual({
+      ...unversioned,
+      version: UNVERSIONED_PAGE_DSL_VERSION,
+      containerStyle: "none",
+      canExtend: true,
+    });
+  });
+});
 
 describe("repairEmptyBindingPathLists", () => {
   it("returns the same object for a DSL that needs no repair", () => {
