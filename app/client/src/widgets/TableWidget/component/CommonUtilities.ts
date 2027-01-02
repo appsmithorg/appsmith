@@ -28,12 +28,10 @@ export const getExcelCellData = (
   if (typeof value === "string") {
     const converted = toExcelNumber(value);
 
-    // An integer past the safe range would change its digits as a number.
-    if (
-      Number.isInteger(converted) &&
-      !Number.isSafeInteger(converted) &&
-      /^\s*[+-]?[\d,]+(\.\d*)?\s*$/.test(value)
-    ) {
+    // Excel holds 15 significant digits, so a longer number would lose some.
+    const digits = value.replace(/\D/g, "").replace(/^0+|0+$/g, "");
+
+    if (digits.length > 15 && /^\s*[+-]?[\d,]*(\.\d*)?\s*$/.test(value)) {
       return { value, type: "string" };
     }
 

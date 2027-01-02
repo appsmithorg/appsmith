@@ -175,7 +175,7 @@ describe("getExcelCellData", () => {
     });
   });
 
-  it("keeps integers too large for a number as string cells", () => {
+  it("keeps numbers with more than 15 significant digits as string cells", () => {
     expect(getExcelCellData("9,007,199,254,740,993", true)).toEqual({
       value: "9,007,199,254,740,993",
       type: "string",
@@ -183,6 +183,14 @@ describe("getExcelCellData", () => {
     expect(getExcelCellData("9007199254740993.00", true)).toEqual({
       value: "9007199254740993.00",
       type: "string",
+    });
+    expect(getExcelCellData("9,007,199,254,740,991.4", true)).toEqual({
+      value: "9,007,199,254,740,991.4",
+      type: "string",
+    });
+    expect(getExcelCellData("0.000123456789012345", true)).toEqual({
+      value: 0.000123456789012345,
+      type: "number",
     });
   });
 
