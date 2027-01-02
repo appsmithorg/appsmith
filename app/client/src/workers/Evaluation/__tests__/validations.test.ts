@@ -1855,6 +1855,70 @@ describe("Validate Validators", () => {
     );
   });
 
+  it("checks uniqueness against parsed JSON-string object entries", () => {
+    const config = {
+      type: ValidationTypes.ARRAY,
+      params: {
+        unique: ["value"],
+        children: {
+          type: ValidationTypes.OBJECT,
+          params: {
+            required: true,
+            allowedKeys: [
+              {
+                name: "label",
+                type: ValidationTypes.TEXT,
+                params: {
+                  default: "",
+                  required: true,
+                },
+              },
+              {
+                name: "value",
+                type: ValidationTypes.TEXT,
+                params: {
+                  default: "",
+                  required: true,
+                },
+              },
+            ],
+          },
+        },
+      },
+    };
+
+    const duplicateJsonStrings = [
+      '{"label":"A","value":"x"}',
+      '{"label":"B","value":"x"}',
+    ];
+
+    expect(validate(config, duplicateJsonStrings, DUMMY_WIDGET)).toStrictEqual({
+      isValid: false,
+      parsed: [],
+      messages: [
+        {
+          name: "ValidationError",
+          message:
+            "Duplicate values found for the following properties, in the array entries, that must be unique -- value.",
+        },
+      ],
+    });
+
+    const uniqueJsonStrings = [
+      '{"label":"A","value":"x"}',
+      '{"label":"B","value":"y"}',
+    ];
+
+    expect(validate(config, uniqueJsonStrings, DUMMY_WIDGET)).toStrictEqual({
+      isValid: true,
+      parsed: [
+        { label: "A", value: "x" },
+        { label: "B", value: "y" },
+      ],
+      messages: [],
+    });
+  });
+
   it("correctly validates TableProperty", () => {
     const inputs = [
       "a",

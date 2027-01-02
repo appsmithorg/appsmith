@@ -180,6 +180,8 @@ function validateArray(
   const shouldArrayValuesHaveUniqueValuesForKeys =
     !!uniqueKeys.length && !shouldArrayHaveUniqueEntries;
 
+  const parsedEntries = [...value];
+
   // Validate entries first so missing required keys or type errors are reported
   // before checking uniqueness across entries.
   value.every((entry, index) => {
@@ -211,6 +213,8 @@ function validateArray(
             message: `Invalid entry at index: ${index}. ${message.message}`,
           }),
         );
+      } else {
+        parsedEntries[index] = childValidationResult.parsed;
       }
     }
 
@@ -234,7 +238,7 @@ function validateArray(
   // Verify if all values are unique
   if (shouldArrayHaveUniqueEntries) {
     // Find the index of a duplicate value in array
-    const duplicateIndex = findDuplicateIndex(value);
+    const duplicateIndex = findDuplicateIndex(parsedEntries);
 
     if (duplicateIndex !== -1) {
       return {
@@ -251,9 +255,9 @@ function validateArray(
   }
 
   if (shouldArrayValuesHaveUniqueValuesForKeys) {
-    // Get only unique entries from the value array
+    // Get only unique entries from the validated/parsed value array
     const uniqueEntries = _.uniqWith(
-      value as Array<Record<string, unknown>>,
+      parsedEntries as Array<Record<string, unknown>>,
       (a: Record<string, unknown>, b: Record<string, unknown>) => {
         if (!isPlainObject(a) || !isPlainObject(b)) {
           return false;
@@ -267,7 +271,7 @@ function validateArray(
       },
     );
 
-    if (uniqueEntries.length !== value.length) {
+    if (uniqueEntries.length !== parsedEntries.length) {
       return {
         isValid: false,
         parsed: config.params?.default || [],
@@ -285,7 +289,7 @@ function validateArray(
 
   return {
     isValid: _isValid,
-    parsed: _isValid ? value : config.params?.default || [],
+    parsed: _isValid ? parsedEntries : config.params?.default || [],
     messages: _messages,
   };
 }

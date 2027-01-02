@@ -234,6 +234,7 @@ class MultiSelectTreeWidget extends BaseWidget<
                         type: ValidationTypes.TEXT,
                         params: {
                           default: "",
+                          requiredKey: true,
                         },
                       },
                       {
@@ -258,6 +259,7 @@ class MultiSelectTreeWidget extends BaseWidget<
                                   type: ValidationTypes.TEXT,
                                   params: {
                                     default: "",
+                                    requiredKey: true,
                                   },
                                 },
                               ],

@@ -156,6 +156,7 @@ class SwitchGroupWidget extends BaseWidget<
                         type: ValidationTypes.TEXT,
                         params: {
                           default: "",
+                          requiredKey: true,
                           unique: true,
                         },
                       },
