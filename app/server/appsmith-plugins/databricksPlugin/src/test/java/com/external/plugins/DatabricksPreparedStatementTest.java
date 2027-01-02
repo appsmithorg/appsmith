@@ -6,15 +6,19 @@ import com.appsmith.external.models.ActionConfiguration;
 import com.appsmith.external.models.DatasourceConfiguration;
 import com.appsmith.external.models.Param;
 import com.appsmith.external.models.Property;
+import com.appsmith.external.models.RequestParamDTO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import reactor.test.StepVerifier;
 
 import java.sql.Connection;
+import java.sql.Date;
 import java.sql.Driver;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -90,6 +94,81 @@ class DatabricksPreparedStatementTest {
         verify(prepared).execute();
         verify(connection, never()).createStatement();
         verify(prepared).close();
+    }
+
+    @Test
+    void should_bindDoubleQuotedValues_when_queryUsesDatabricksStrings() throws SQLException {
+        // Given
+        action.setBody("SELECT \"{{name}}\", \"hello '{{name}}'\", `column`");
+        execution.setParams(List.of(new Param("name", "O'Brien", ClientDataType.STRING, null, null)));
+        when(connection.prepareStatement("SELECT ?, ?, `column`")).thenReturn(prepared);
+
+        // When
+        var result = executor.executeParameterized(connection, execution, datasource, action);
+
+        // Then
+        StepVerifier.create(result).expectNextCount(1).verifyComplete();
+        verify(prepared).setString(1, "O'Brien");
+        verify(prepared).setString(2, "hello 'O'Brien'");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"r", "R"})
+    void should_preserveBackslashes_when_bindingRawStrings(String prefix) throws SQLException {
+        // Given
+        action.setBody("SELECT " + prefix + "'{{name}}', " + prefix + "\"\\n{{name}}\\\", r'fixed\\', {{name}}");
+        execution.setParams(List.of(new Param("name", "alpha", ClientDataType.STRING, null, null)));
+        when(connection.prepareStatement("SELECT ?, ?, r'fixed\\', ?")).thenReturn(prepared);
+
+        // When
+        var result = executor.executeParameterized(connection, execution, datasource, action);
+
+        // Then
+        StepVerifier.create(result).expectNextCount(1).verifyComplete();
+        verify(prepared).setString(1, "alpha");
+        verify(prepared).setString(2, "\\nalpha\\");
+        verify(prepared).setString(3, "alpha");
+    }
+
+    @Test
+    void should_castDateAndTimestampParameters_when_bindingTypedLiterals() throws SQLException {
+        // Given
+        action.setBody("SELECT DATE '{{day}}', timestamp\n'{{day}} 12:00:00', DATE '2000-01-01', {{day}}");
+        execution.setParams(List.of(new Param("day", "2026-01-02", ClientDataType.STRING, null, null)));
+        when(connection.prepareStatement("SELECT CAST(? AS DATE), CAST(? AS TIMESTAMP), DATE '2000-01-01', ?"))
+                .thenReturn(prepared);
+
+        // When
+        var result = executor.executeParameterized(connection, execution, datasource, action);
+
+        // Then
+        StepVerifier.create(result)
+                .assertNext(response -> {
+                    RequestParamDTO body =
+                            (RequestParamDTO) ((List<?>) response.getRequest().getRequestParams()).get(0);
+                    assertThat(body.getValue())
+                            .isEqualTo("SELECT CAST($1 AS DATE), CAST($2 AS TIMESTAMP), DATE '2000-01-01', $3");
+                })
+                .verifyComplete();
+        verify(prepared).setDate(1, Date.valueOf("2026-01-02"));
+        verify(prepared).setString(2, "2026-01-02 12:00:00");
+        verify(prepared).setDate(3, Date.valueOf("2026-01-02"));
+    }
+
+    @Test
+    void should_keepRawText_when_valueLooksLikeADate() throws SQLException {
+        // Given
+        action.setBody("SELECT r'{{day}}', -- DATE\n'{{day}}'");
+        execution.setParams(List.of(new Param("day", "2026-01-02", ClientDataType.STRING, null, null)));
+        when(connection.prepareStatement("SELECT ?, -- DATE\n?")).thenReturn(prepared);
+
+        // When
+        var result = executor.executeParameterized(connection, execution, datasource, action);
+
+        // Then
+        StepVerifier.create(result).expectNextCount(1).verifyComplete();
+        verify(prepared).setString(1, "2026-01-02");
+        verify(prepared).setDate(2, Date.valueOf("2026-01-02"));
     }
 
     @Test

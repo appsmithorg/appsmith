@@ -110,8 +110,9 @@ public class DatabricksPlugin extends BasePlugin {
                 return PluginExecutor.super.executeParameterized(
                         connection, execution, datasourceConfiguration, actionConfiguration);
             }
-            return Mono.defer(
-                    () -> executeQuery(connection, JdbcQuery.prepare(actionConfiguration.getBody(), execution)));
+            return Mono.defer(() -> executeQuery(
+                    connection,
+                    JdbcQuery.prepare(actionConfiguration.getBody(), execution, JdbcQuery.Dialect.DATABRICKS)));
         }
 
         @Override

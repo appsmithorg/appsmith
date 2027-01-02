@@ -27,13 +27,25 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static com.appsmith.external.constants.ActionConstants.ACTION_CONFIGURATION_BODY;
 import static com.appsmith.external.helpers.PluginUtils.getPSParamLabel;
 
 /** An execution-local SQL template. Preparing a query must leave the saved action intact for retries. */
 public final class JdbcQuery {
+    public enum Dialect {
+        STANDARD,
+        DATABRICKS
+    }
+
+    // Only these literal prefixes may become SQL cast targets. Match against the saved template.
+    private static final Pattern DATABRICKS_LITERAL =
+            Pattern.compile("(?i)(?:(DATE|TIMESTAMP(?:_NTZ|_LTZ)?)\\b\\s*)?(R)?['\"]");
+
     private final String sql;
     private final String displaySql;
     private final List<Parameter> parameters;
@@ -58,6 +70,10 @@ public final class JdbcQuery {
     }
 
     public static JdbcQuery prepare(String template, ExecuteActionDTO execution) {
+        return prepare(template, execution, Dialect.STANDARD);
+    }
+
+    public static JdbcQuery prepare(String template, ExecuteActionDTO execution, Dialect dialect) {
         Map<String, Param> values = new HashMap<>();
         if (execution != null && execution.getParams() != null) {
             for (Param param : execution.getParams()) {
@@ -81,27 +97,46 @@ public final class JdbcQuery {
         StringBuilder sql = new StringBuilder();
         StringBuilder display = new StringBuilder();
         List<Parameter> parameters = new ArrayList<>();
+        Matcher databricks = dialect == Dialect.DATABRICKS ? DATABRICKS_LITERAL.matcher(template) : null;
         int cursor = 0;
         int pos = 0;
         while (pos < template.length()) {
             int start = pos;
+            String castType = null;
             MustacheBindingToken binding = bindings.get(pos);
             if (binding != null) {
                 parameters.add(parameterFor(binding, values));
                 pos += binding.getValue().length();
-            } else if (template.charAt(pos) == '\'') {
-                StringLiteral literal = readStringLiteral(template, start, bindings, values);
+            } else {
+                boolean raw = false;
+                if (databricks != null
+                        && (pos == 0 || !Character.isJavaIdentifierPart(template.charAt(pos - 1)))
+                        && databricks.region(pos, template.length()).lookingAt()) {
+                    castType = databricks.group(1);
+                    raw = databricks.group(2) != null;
+                    pos = databricks.end() - 1;
+                } else if (template.charAt(pos) != '\'' && !(databricks != null && template.charAt(pos) == '"')) {
+                    pos = skipSqlToken(template, pos);
+                    continue;
+                }
+                StringLiteral literal = readStringLiteral(template, pos, raw, bindings, values);
                 pos = literal.end();
                 if (literal.parameter() == null) {
                     continue;
                 }
                 parameters.add(literal.parameter());
-            } else {
-                pos = skipSqlToken(template, pos);
-                continue;
             }
-            sql.append(template, cursor, start).append('?');
-            display.append(template, cursor, start).append(getPSParamLabel(parameters.size()));
+            sql.append(template, cursor, start);
+            display.append(template, cursor, start);
+            String label = getPSParamLabel(parameters.size());
+            if (castType == null) {
+                sql.append('?');
+                display.append(label);
+            } else {
+                String suffix = " AS " + castType.toUpperCase(Locale.ROOT) + ")";
+                sql.append("CAST(?").append(suffix);
+                display.append("CAST(").append(label).append(suffix);
+            }
             cursor = pos;
         }
         return new JdbcQuery(
@@ -121,9 +156,15 @@ public final class JdbcQuery {
     }
 
     // JDBC cannot see a marker inside a string. Bind the entire literal, including any LIKE wildcards,
-    // as a single value. A quoted binding on its own keeps the same type as an unquoted binding.
+    // as a single value. Only an ordinary, non-raw literal can retain the binding's inferred type.
     private static StringLiteral readStringLiteral(
-            String template, int start, Map<Integer, MustacheBindingToken> bindings, Map<String, Param> values) {
+            String template,
+            int start,
+            boolean raw,
+            Map<Integer, MustacheBindingToken> bindings,
+            Map<String, Param> values) {
+        String quote = template.charAt(start) == '"' ? "\"" : "'";
+        String doubled = quote + quote;
         int pos = start + 1;
         int segment = pos;
         StringBuilder text = new StringBuilder();
@@ -134,16 +175,17 @@ public final class JdbcQuery {
             if (binding != null) {
                 Parameter parameter = parameterFor(binding, values);
                 int end = pos + binding.getValue().length();
-                if (pos == start + 1 && template.startsWith("'", end) && !template.startsWith("''", end)) {
+                if (!raw && pos == start + 1 && template.startsWith(quote, end) && !template.startsWith(doubled, end)) {
                     return new StringLiteral(end + 1, parameter);
                 }
                 hasNull |= parameter.type() == DataType.NULL;
-                text.append(template.substring(segment, pos).replace("''", "'")).append(parameter.value());
+                text.append(template.substring(segment, pos).replace(doubled, quote))
+                        .append(parameter.value());
                 segment = end;
                 pos = end;
-            } else if (template.startsWith("''", pos)) {
+            } else if (template.startsWith(doubled, pos)) {
                 pos += 2;
-            } else if (template.charAt(pos) == '\'') {
+            } else if (template.startsWith(quote, pos)) {
                 if (segment == start + 1) {
                     return new StringLiteral(pos + 1, null);
                 }
@@ -153,11 +195,11 @@ public final class JdbcQuery {
                             AppsmithPluginError.PLUGIN_EXECUTE_ARGUMENT_ERROR,
                             "Move backslash escapes into the binding or use SQL concatenation.");
                 }
-                text.append(template.substring(segment, pos).replace("''", "'"));
+                text.append(template.substring(segment, pos).replace(doubled, quote));
                 Parameter value =
                         hasNull ? new Parameter(DataType.NULL, null) : new Parameter(DataType.STRING, text.toString());
                 return new StringLiteral(pos + 1, value);
-            } else if (template.charAt(pos) == '\\') {
+            } else if (!raw && template.charAt(pos) == '\\') {
                 hasBackslash = true;
                 pos += bindings.containsKey(pos + 1) ? 1 : 2;
             } else {
