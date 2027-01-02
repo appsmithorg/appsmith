@@ -69,6 +69,7 @@ export const ScreenModeToggle = (props: Props) => {
   const minimiseButton = useMemo(
     () => (
       <Button
+        aria-label={createMessage(MINIMIZE_BUTTON_TOOLTIP)}
         className="ml-auto !min-w-[24px]"
         data-testid={"t--ide-minimize"}
         id={"editor-mode-minimize"}
@@ -88,6 +89,7 @@ export const ScreenModeToggle = (props: Props) => {
         key={createMessage(MAXIMIZE_BUTTON_TOOLTIP)}
       >
         <Button
+          aria-label={createMessage(MAXIMIZE_BUTTON_TOOLTIP)}
           className="ml-auto !min-w-[24px]"
           data-testid={"t--ide-maximize"}
           id={"editor-mode-maximize"}
