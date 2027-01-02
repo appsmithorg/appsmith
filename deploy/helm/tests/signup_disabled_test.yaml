@@ -1,0 +1,40 @@
+# Tests for APPSMITH_SIGNUP_DISABLED in configMap.yaml.
+#
+# A new instance turns form signup off unless this value is "false". So the chart
+# must write a boolean false, and must leave the key out when the value is blank.
+
+suite: signup disabled
+templates:
+  - configMap.yaml
+tests:
+  - it: leaves the key out by default
+    asserts:
+      - notExists:
+          path: data.APPSMITH_SIGNUP_DISABLED
+
+  - it: writes a boolean false
+    set:
+      applicationConfig:
+        APPSMITH_SIGNUP_DISABLED: false
+    asserts:
+      - equal:
+          path: data.APPSMITH_SIGNUP_DISABLED
+          value: "false"
+
+  - it: writes a quoted false
+    set:
+      applicationConfig:
+        APPSMITH_SIGNUP_DISABLED: "false"
+    asserts:
+      - equal:
+          path: data.APPSMITH_SIGNUP_DISABLED
+          value: "false"
+
+  - it: writes a boolean true
+    set:
+      applicationConfig:
+        APPSMITH_SIGNUP_DISABLED: true
+    asserts:
+      - equal:
+          path: data.APPSMITH_SIGNUP_DISABLED
+          value: "true"

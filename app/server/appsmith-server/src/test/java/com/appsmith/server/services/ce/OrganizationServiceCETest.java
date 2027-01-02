@@ -23,6 +23,8 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -153,6 +155,48 @@ class OrganizationServiceCETest {
                     assertThat(organizationConfiguration.getGoogleMapsKey()).isEqualTo("test-key");
                 })
                 .verifyComplete();
+    }
+
+    @ParameterizedTest(name = "form signup disabled before: {0}")
+    @ValueSource(booleans = {true, false})
+    @WithUserDetails("api_user")
+    void should_keepSsoSignupAsItWas_when_adminChangesOnlyFormSignup(boolean formSignupDisabled) {
+        // Given: single sign-on signup was never set, so it follows form signup
+        OrganizationConfiguration update = new OrganizationConfiguration();
+        update.setIsSignupDisabled(!formSignupDisabled);
+
+        // When: the settings from before the test are put back at the end, also after an error
+        Mono<OrganizationConfiguration> stored = Mono.usingWhen(
+                organizationService.getCurrentUserOrganization().map(this::copySignupSettings),
+                before -> saveSignupSettings(formSignupDisabled, null)
+                        .flatMap(organization -> organizationService
+                                .updateOrganizationConfiguration(organization.getId(), update)
+                                .then(organizationRepository.findById(organization.getId())))
+                        .map(Organization::getOrganizationConfiguration),
+                before -> saveSignupSettings(before.getIsSignupDisabled(), before.getIsSsoSignupDisabled()));
+
+        // Then
+        StepVerifier.create(stored)
+                .assertNext(configuration -> {
+                    assertThat(configuration.getIsSignupDisabled()).isEqualTo(!formSignupDisabled);
+                    assertThat(configuration.getIsSsoSignupDisabled()).isEqualTo(formSignupDisabled);
+                })
+                .verifyComplete();
+    }
+
+    private OrganizationConfiguration copySignupSettings(Organization organization) {
+        OrganizationConfiguration copy = new OrganizationConfiguration();
+        copy.setIsSignupDisabled(organization.getOrganizationConfiguration().getIsSignupDisabled());
+        copy.setIsSsoSignupDisabled(organization.getOrganizationConfiguration().getIsSsoSignupDisabled());
+        return copy;
+    }
+
+    private Mono<Organization> saveSignupSettings(Boolean formSignupDisabled, Boolean ssoSignupDisabled) {
+        return organizationService.getCurrentUserOrganization().flatMap(organization -> {
+            organization.getOrganizationConfiguration().setIsSignupDisabled(formSignupDisabled);
+            organization.getOrganizationConfiguration().setIsSsoSignupDisabled(ssoSignupDisabled);
+            return organizationService.save(organization);
+        });
     }
 
     @Test
@@ -290,6 +334,9 @@ class OrganizationServiceCETest {
                             .isNull();
                     assertThat(config.getIsSignupDisabled())
                             .as("isSignupDisabled must not be exposed")
+                            .isNull();
+                    assertThat(config.getIsSsoSignupDisabled())
+                            .as("isSsoSignupDisabled must not be exposed")
                             .isNull();
                     assertThat(config.getMcpConfig())
                             .as("mcpConfig must not be exposed")

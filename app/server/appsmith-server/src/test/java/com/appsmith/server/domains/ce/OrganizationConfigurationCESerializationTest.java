@@ -37,13 +37,30 @@ class OrganizationConfigurationCESerializationTest {
         assertThat(lookedUpUid).isEqualTo(PINNED_SERIAL_VERSION_UID);
     }
 
-    // Smoke test: it passes with or without the pin. The test above is the regression guard.
+    // Java serialization stores fields per class. Moving this field loses the value from cached organizations.
+    @Test
+    void should_declareSsoSignupSettingAndPinnedUid_when_organizationConfigurationIsInspected() throws Exception {
+        // Given
+        Class<OrganizationConfiguration> type = OrganizationConfiguration.class;
+
+        // When
+        Field setting = type.getDeclaredField("isSsoSignupDisabled");
+        Field serialVersionUid = type.getDeclaredField("serialVersionUID");
+
+        // Then
+        assertThat(setting.getType()).isEqualTo(Boolean.class);
+        assertThat(Modifier.isStatic(serialVersionUid.getModifiers())).isTrue();
+        assertThat(Modifier.isFinal(serialVersionUid.getModifiers())).isTrue();
+    }
+
+    // Smoke test: it passes with or without the pin. The tests above are the regression guards.
     @Test
     void should_roundTripOrganizationThroughRedisSerializer_when_serialized() {
         // Given
         OrganizationConfiguration configuration = new OrganizationConfiguration();
         configuration.setIsFormLoginEnabled(true);
         configuration.setIsSignupDisabled(false);
+        configuration.setIsSsoSignupDisabled(true);
         configuration.setThirdPartyAuths(List.of("google"));
         Organization organization = new Organization();
         organization.setSlug("default");
@@ -60,6 +77,7 @@ class OrganizationConfigurationCESerializationTest {
         OrganizationConfiguration restoredConfiguration = restoredOrganization.getOrganizationConfiguration();
         assertThat(restoredConfiguration.getIsFormLoginEnabled()).isTrue();
         assertThat(restoredConfiguration.getIsSignupDisabled()).isFalse();
+        assertThat(restoredConfiguration.getIsSsoSignupDisabled()).isTrue();
         assertThat(restoredConfiguration.getThirdPartyAuths()).containsExactly("google");
     }
 }

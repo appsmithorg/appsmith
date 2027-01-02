@@ -15,11 +15,13 @@ The Helm chart's `values.schema.json` is auto-generated from `values.yaml` via i
 
 ## Prerequisites
 
-Install the [helm-values-schema-json](https://github.com/losisin/helm-values-schema-json) plugin once:
+Install the [helm-values-schema-json](https://github.com/losisin/helm-values-schema-json) plugin, version 2.6.1. CI uses the same version. Version 3 writes a different schema for the same values. With Helm 4, add `--verify=false` to the install command, as CI does.
 
 ```bash
-helm plugin list | grep -q '^schema' || \
-  helm plugin install https://github.com/losisin/helm-values-schema-json.git
+helm plugin list | grep -Eq '^schema[[:space:]]+2\.6\.1([[:space:]]|$)' || {
+  helm plugin uninstall schema 2>/dev/null
+  helm plugin install --version v2.6.1 https://github.com/losisin/helm-values-schema-json.git
+}
 ```
 
 ## Regenerate

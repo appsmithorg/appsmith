@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
@@ -70,6 +71,30 @@ class IdentityDiagnosticsCollectorTest {
                 .assertNext(data -> {
                     assertThat(loginMethods(data)).containsEntry("form", true);
                     assertThat(data).containsEntry("signupDisabled", false);
+                })
+                .verifyComplete();
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+            value = {"null,null,false", "true,null,true", "false,null,false", "true,false,false", "false,true,true"},
+            nullValues = "null")
+    void should_reportEffectiveSsoSignupSetting_when_organizationHasSignupSettings(
+            Boolean isSignupDisabled, Boolean isSsoSignupDisabled, boolean expected) {
+        // Given
+        OrganizationConfiguration configuration = new OrganizationConfiguration();
+        configuration.setIsSignupDisabled(isSignupDisabled);
+        configuration.setIsSsoSignupDisabled(isSsoSignupDisabled);
+        givenOrganization(configuration);
+
+        // When
+        Mono<Map<String, Object>> result = collector().collect("org-1");
+
+        // Then
+        StepVerifier.create(result)
+                .assertNext(data -> {
+                    assertThat(data).containsEntry("ssoSignupDisabled", expected);
+                    assertThat(guard.violation(collector().schema(), data)).isEmpty();
                 })
                 .verifyComplete();
     }
@@ -159,6 +184,7 @@ class IdentityDiagnosticsCollectorTest {
                 .assertNext(data -> {
                     assertThat(loginMethods(data)).containsEntry("form", DiagnosticsValues.UNKNOWN);
                     assertThat(data).containsEntry("signupDisabled", DiagnosticsValues.UNKNOWN);
+                    assertThat(data).containsEntry("ssoSignupDisabled", DiagnosticsValues.UNKNOWN);
                     assertThat(guard.violation(collector().schema(), data)).isEmpty();
                 })
                 .verifyComplete();

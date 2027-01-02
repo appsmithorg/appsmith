@@ -1040,6 +1040,23 @@ Cypress.Commands.add("createSuperUser", () => {
     AppSidebar.assertVisible();
   }
 
+  // A new instance starts with form signup off and single sign-on signup on.
+  cy.request("/api/v1/tenants/current")
+    .its("body.data.organizationConfiguration")
+    .should("include", { isSignupDisabled: true, isSsoSignupDisabled: false });
+
+  // The setup and many specs sign up more users, so turn form signup on.
+  cy.request({
+    method: "PUT",
+    url: "/api/v1/tenants",
+    headers: {
+      "X-Requested-By": "Appsmith",
+    },
+    body: { isSignupDisabled: false },
+  })
+    .its("body.responseMeta.success")
+    .should("eq", true);
+
   cy.LogOut();
   cy.wait(2000);
 });

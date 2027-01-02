@@ -292,7 +292,10 @@ public class UserSignupCEImpl implements UserSignupCE {
                     user.setIsEnabled(userFromRequest.getIsEnabled());
                     user.setPassword(userFromRequest.getPassword());
 
-                    Mono<User> userMono1 = signupAndLogin(user, exchange);
+                    // Signup can be off on an instance with no users. The first account is still created.
+                    Mono<User> userMono1 = signupAndLogin(user, exchange)
+                            .contextWrite(
+                                    context -> context.put(UserService.FIRST_ACCOUNT_SETUP_CONTEXT_KEY, Boolean.TRUE));
                     return userMono1.elapsed().map(pair -> {
                         log.debug("UserSignupCEImpl::Time taken to complete signupAndLogin: {} ms", pair.getT1());
                         return pair.getT2();

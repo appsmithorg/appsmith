@@ -1,3 +1,4 @@
+import { createMessage, SSO_SIGNUP_TOGGLE_TEXT } from "ee/constants/messages";
 import { FormAuth } from "./authentication";
 
 describe("FormAuth form signup toggle", () => {
@@ -15,7 +16,24 @@ describe("FormAuth form signup toggle", () => {
     // Pin the wording: the label must describe the ON state (open signup).
     // A static "invited only" label would invert the meaning of the switch.
     expect(signupSetting?.toggleText?.(false)).toEqual(
-      "Allow all users to signup",
+      "Allow new users to sign up with email and password",
+    );
+  });
+
+  it("is followed by the single sign-on signup toggle", () => {
+    const ids = FormAuth.settings?.map((setting) => setting.id) ?? [];
+    const ssoSignupSetting = FormAuth.settings?.find(
+      (setting) => setting.id === "isSsoSignupDisabled",
+    );
+
+    expect(ids.indexOf("isSsoSignupDisabled")).toBe(
+      ids.indexOf("isSignupDisabled") + 1,
+    );
+    expect(ssoSignupSetting?.toggleText?.(false)).toEqual(
+      createMessage(SSO_SIGNUP_TOGGLE_TEXT),
+    );
+    expect(ssoSignupSetting?.toggleText?.(true)).toEqual(
+      ssoSignupSetting?.toggleText?.(false),
     );
   });
 });

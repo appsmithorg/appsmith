@@ -54,6 +54,12 @@ public interface UserServiceCE extends CrudService<User, String> {
 
     Mono<User> updateCurrentUser(UserUpdateDTO updates, ServerWebExchange exchange);
 
+    /**
+     * Reactor context key. {@code UserSignupCEImpl} sets it to true while the setup page creates the first account of an
+     * instance. Signup can be off by then, and that account must still be created.
+     */
+    String FIRST_ACCOUNT_SETUP_CONTEXT_KEY = "firstAccountSetup";
+
     Mono<Boolean> isUsersEmpty();
 
     Mono<Boolean> claimSuperUserCreationSlot();
