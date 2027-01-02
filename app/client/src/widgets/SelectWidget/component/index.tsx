@@ -171,6 +171,7 @@ class SelectComponent extends React.Component<
         accentColor={this.props.accentColor}
         key={option.value}
         onClick={itemProps.handleClick}
+        onMouseEnter={() => this.handleActiveItemChange(option)}
       >
         <a
           className={`menu-item-link ${selectedClassName} ${focusClassName}`}
@@ -199,7 +200,8 @@ class SelectComponent extends React.Component<
     if (this.state.isOpen) {
       this.togglePopoverVisibility();
 
-      if (!this.props.selectedIndex) return;
+      if (isNil(this.props.selectedIndex) || this.props.selectedIndex < 0)
+        return;
 
       return this.handleActiveItemChange(
         this.props.options[this.props.selectedIndex],
@@ -334,10 +336,12 @@ class SelectComponent extends React.Component<
         this.state.activeItemIndex === -1 ||
         isNil(this.state.activeItemIndex)
       )
-        return undefined;
+        return null;
 
       if (!isEmpty(this.props.options))
-        return this.props.options[this.state.activeItemIndex];
+        return this.props.options[this.state.activeItemIndex] ?? null;
+
+      return null;
     };
     // get selected option label from selectedIndex
     const selectedOption =
@@ -439,7 +443,10 @@ class SelectComponent extends React.Component<
               onClose: this.handleCloseList,
               // onActiveItemChange is called twice abd puts the focus on the first item https://github.com/palantir/blueprint/issues/4192
               onOpening: () => {
-                if (!this.props.selectedIndex) {
+                if (
+                  isNil(this.props.selectedIndex) ||
+                  this.props.selectedIndex < 0
+                ) {
                   return this.handleActiveItemChange(null);
                 }
 
