@@ -119,7 +119,7 @@ public final class JdbcQuery {
                     pos = skipSqlToken(template, pos);
                     continue;
                 }
-                StringLiteral literal = readStringLiteral(template, pos, raw, bindings, values);
+                StringLiteral literal = readStringLiteral(template, pos, dialect, raw, bindings, values);
                 pos = literal.end();
                 if (literal.parameter() == null) {
                     continue;
@@ -160,11 +160,14 @@ public final class JdbcQuery {
     private static StringLiteral readStringLiteral(
             String template,
             int start,
+            Dialect dialect,
             boolean raw,
             Map<Integer, MustacheBindingToken> bindings,
             Map<String, Param> values) {
         String quote = template.charAt(start) == '"' ? "\"" : "'";
         String doubled = quote + quote;
+        // Databricks joins adjacent strings. Bind the whole chain once so two bindings cannot produce "??".
+        String betweenSegments = dialect == Dialect.DATABRICKS ? "" : quote;
         int pos = start + 1;
         int segment = pos;
         StringBuilder text = new StringBuilder();
@@ -179,11 +182,13 @@ public final class JdbcQuery {
                     return new StringLiteral(end + 1, parameter);
                 }
                 hasNull |= parameter.type() == DataType.NULL;
-                text.append(template.substring(segment, pos).replace(doubled, quote))
+                text.append(template.substring(segment, pos).replace(doubled, betweenSegments))
                         .append(parameter.value());
                 segment = end;
                 pos = end;
             } else if (template.startsWith(doubled, pos)) {
+                // The next adjacent string has no raw prefix.
+                raw = false;
                 pos += 2;
             } else if (template.startsWith(quote, pos)) {
                 if (segment == start + 1) {
@@ -195,7 +200,7 @@ public final class JdbcQuery {
                             AppsmithPluginError.PLUGIN_EXECUTE_ARGUMENT_ERROR,
                             "Move backslash escapes into the binding or use SQL concatenation.");
                 }
-                text.append(template.substring(segment, pos).replace(doubled, quote));
+                text.append(template.substring(segment, pos).replace(doubled, betweenSegments));
                 Parameter value =
                         hasNull ? new Parameter(DataType.NULL, null) : new Parameter(DataType.STRING, text.toString());
                 return new StringLiteral(pos + 1, value);

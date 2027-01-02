@@ -155,6 +155,23 @@ class DatabricksPreparedStatementTest {
         verify(prepared).setDate(3, Date.valueOf("2026-01-02"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"'a''{{x}}'", "'{{a}}''{{x}}'", "r'a''{{x}}'", "\"a\"\"{{x}}\"", "'{{a}}''{{x}}'''"})
+    void should_bindOneConcatenatedValue_when_databricksLiteralsAreAdjacent(String literal) throws SQLException {
+        // Given
+        action.setBody("SELECT " + literal + ", 'fixed''text', {{x}}");
+        execution.setParams(List.of(new Param("a", "a"), new Param("x", "X")));
+        when(connection.prepareStatement("SELECT ?, 'fixed''text', ?")).thenReturn(prepared);
+
+        // When
+        var result = executor.executeParameterized(connection, execution, datasource, action);
+
+        // Then
+        StepVerifier.create(result).expectNextCount(1).verifyComplete();
+        verify(prepared).setString(1, "aX");
+        verify(prepared).setString(2, "X");
+    }
+
     @Test
     void should_keepRawText_when_valueLooksLikeADate() throws SQLException {
         // Given
