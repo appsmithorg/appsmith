@@ -1,4 +1,5 @@
 import {
+  getExcelCellData,
   sortTableFunction,
   transformTableDataIntoCsv,
 } from "./CommonUtilities";
@@ -154,5 +155,72 @@ describe("TransformTableDataIntoArrayOfArray", () => {
     expect(JSON.stringify(csvData)).toStrictEqual(
       JSON.stringify(expectedCsvData),
     );
+  });
+});
+
+describe("getExcelCellData", () => {
+  it("converts numeric strings of number columns to number cells", () => {
+    expect(getExcelCellData("-5", true)).toEqual({ value: -5, type: "number" });
+    expect(getExcelCellData("1,337.00", true)).toEqual({
+      value: 1337,
+      type: "number",
+    });
+  });
+
+  it("keeps empty and non-numeric strings of number columns as string cells", () => {
+    expect(getExcelCellData("", true)).toEqual({ value: "", type: "string" });
+    expect(getExcelCellData("n/a", true)).toEqual({
+      value: "n/a",
+      type: "string",
+    });
+  });
+
+  it("keeps numbers with more than 15 significant digits as string cells", () => {
+    expect(getExcelCellData("9,007,199,254,740,993", true)).toEqual({
+      value: "9,007,199,254,740,993",
+      type: "string",
+    });
+    expect(getExcelCellData("9007199254740993.00", true)).toEqual({
+      value: "9007199254740993.00",
+      type: "string",
+    });
+    expect(getExcelCellData("9,007,199,254,740,991.4", true)).toEqual({
+      value: "9,007,199,254,740,991.4",
+      type: "string",
+    });
+    expect(getExcelCellData("0.000123456789012345", true)).toEqual({
+      value: 0.000123456789012345,
+      type: "number",
+    });
+  });
+
+  it("keeps non-string values of number columns as number cells", () => {
+    expect(getExcelCellData(12.5, true)).toEqual({
+      value: 12.5,
+      type: "number",
+    });
+  });
+
+  it("writes missing, boolean and non-finite values as string cells", () => {
+    expect(getExcelCellData(null, true)).toEqual({ value: "", type: "string" });
+    expect(getExcelCellData(undefined, true)).toEqual({
+      value: "",
+      type: "string",
+    });
+    expect(getExcelCellData(false, true)).toEqual({
+      value: "false",
+      type: "string",
+    });
+    expect(getExcelCellData(NaN, true)).toEqual({
+      value: "NaN",
+      type: "string",
+    });
+  });
+
+  it("writes values of other columns as string cells unchanged", () => {
+    expect(getExcelCellData("1,337.00", false)).toEqual({
+      value: "1,337.00",
+      type: "string",
+    });
   });
 });

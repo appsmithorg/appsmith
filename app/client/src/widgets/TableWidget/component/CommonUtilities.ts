@@ -2,7 +2,53 @@ import type { TableColumnProps } from "./Constants";
 import { ColumnTypes } from "./Constants";
 import { isPlainObject, isNil, isString } from "lodash";
 import moment from "moment";
-import { neutralizeSpreadsheetFormula } from "widgets/TableWidgetV2/utilities/getExportCellValue";
+import {
+  neutralizeSpreadsheetFormula,
+  toExcelNumber,
+} from "widgets/TableWidgetV2/utilities/getExportCellValue";
+
+export interface ExcelCellData {
+  value: string | number;
+  type: "number" | "string";
+}
+
+/**
+ * Builds the zipcelx cell for a value of the Excel export. In a number column,
+ * numeric strings become numbers. Empty strings and other text stay strings,
+ * because zipcelx would write them as a number cell otherwise.
+ */
+export const getExcelCellData = (
+  value: unknown,
+  isNumberColumn: boolean,
+): ExcelCellData => {
+  if (!isNumberColumn) {
+    return { value: value as string | number, type: "string" };
+  }
+
+  if (typeof value === "string") {
+    const converted = toExcelNumber(value);
+
+    // Excel holds 15 significant digits, so a longer number would lose some.
+    const digits = value.replace(/\D/g, "").replace(/^0+|0+$/g, "");
+
+    if (digits.length > 15 && /^\s*[+-]?[\d,]*(\.\d*)?\s*$/.test(value)) {
+      return { value, type: "string" };
+    }
+
+    return {
+      value: converted,
+      type: typeof converted === "number" ? "number" : "string",
+    };
+  }
+
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return { value, type: "number" };
+  }
+
+  // zipcelx writes a number cell's value as is, so "null" or "true" would
+  // end up where Excel expects a number.
+  return { value: isNil(value) ? "" : String(value), type: "string" };
+};
 
 const escapeCsvField = (value: string) => value.replace(/"/g, '""');
 

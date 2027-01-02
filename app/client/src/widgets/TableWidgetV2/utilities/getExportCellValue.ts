@@ -17,10 +17,36 @@ export const neutralizeSpreadsheetFormula = (value: string): string => {
   return value;
 };
 
+/**
+ * Number with comma thousands separators, e.g. "1,337.00" or "-12,000".
+ * Anything that does not match is left to Number() as is.
+ */
+const THOUSANDS_SEPARATED_NUMBER = /^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$/;
+
+/**
+ * Converts a string from a number column for Excel. Empty strings and text
+ * that is not a number are returned unchanged so that no data is replaced by 0.
+ */
+export const toExcelNumber = (value: string): number | string => {
+  const trimmed = value.trim();
+
+  if (trimmed === "") {
+    return value;
+  }
+
+  const normalized = THOUSANDS_SEPARATED_NUMBER.test(trimmed)
+    ? trimmed.replace(/,/g, "")
+    : trimmed;
+  const parsed = Number(normalized);
+
+  return Number.isFinite(parsed) ? parsed : value;
+};
+
 export interface GetExportCellValueOptions {
   /**
-   * When true, coerce string values to numbers (Excel number columns)
+   * When true, coerce numeric strings to numbers (Excel number columns)
    * before formula neutralization so legitimate negatives stay numeric.
+   * Empty strings and non-numeric text are kept as they are.
    */
   asNumber?: boolean;
   /**
@@ -48,7 +74,7 @@ export const getExportCellValue = (
 
   if (options?.asNumber) {
     if (typeof result === "string") {
-      return Number(result) || 0;
+      return toExcelNumber(result);
     }
 
     return result;
