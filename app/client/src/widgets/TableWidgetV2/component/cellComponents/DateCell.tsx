@@ -328,6 +328,7 @@ export const DateCell = (props: DateComponentProps) => {
             dateFormat={outputFormat}
             datePickerType="DATE_PICKER"
             firstDayOfWeek={firstDayOfWeek}
+            hideClearButton={isRequired}
             isDisabled={!isNewRow}
             isLoading={false}
             /*
