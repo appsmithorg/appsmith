@@ -32,7 +32,7 @@ export const getExcelCellData = (
     if (
       Number.isInteger(converted) &&
       !Number.isSafeInteger(converted) &&
-      /^\s*[+-]?[\d,]+\s*$/.test(value)
+      /^\s*[+-]?[\d,]+(\.\d*)?\s*$/.test(value)
     ) {
       return { value, type: "string" };
     }

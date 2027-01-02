@@ -180,6 +180,10 @@ describe("getExcelCellData", () => {
       value: "9,007,199,254,740,993",
       type: "string",
     });
+    expect(getExcelCellData("9007199254740993.00", true)).toEqual({
+      value: "9007199254740993.00",
+      type: "string",
+    });
   });
 
   it("keeps non-string values of number columns as number cells", () => {
