@@ -182,6 +182,22 @@ describe("getExcelCellData", () => {
     });
   });
 
+  it("writes missing, boolean and non-finite values as string cells", () => {
+    expect(getExcelCellData(null, true)).toEqual({ value: "", type: "string" });
+    expect(getExcelCellData(undefined, true)).toEqual({
+      value: "",
+      type: "string",
+    });
+    expect(getExcelCellData(false, true)).toEqual({
+      value: "false",
+      type: "string",
+    });
+    expect(getExcelCellData(NaN, true)).toEqual({
+      value: "NaN",
+      type: "string",
+    });
+  });
+
   it("writes values of other columns as string cells unchanged", () => {
     expect(getExcelCellData("1,337.00", false)).toEqual({
       value: "1,337.00",

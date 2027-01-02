@@ -34,7 +34,13 @@ export const getExcelCellData = (
     };
   }
 
-  return { value: value as number, type: "number" };
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return { value, type: "number" };
+  }
+
+  // zipcelx writes a number cell's value as is, so "null" or "true" would
+  // end up where Excel expects a number.
+  return { value: isNil(value) ? "" : String(value), type: "string" };
 };
 
 const escapeCsvField = (value: string) => value.replace(/"/g, '""');
