@@ -158,6 +158,19 @@ class JdbcQueryTest {
     }
 
     @Test
+    void should_keepSeparateLiterals_when_usingStandardDialect() {
+        // Given
+        ExecuteActionDTO execution = new ExecuteActionDTO();
+        execution.setParams(List.of(new Param("name", "Alice")));
+
+        // When
+        JdbcQuery query = JdbcQuery.prepare("SELECT '{{name}}' 'post', 'pre' '{{name}}'", execution);
+
+        // Then
+        assertThat(query.sql()).isEqualTo("SELECT ? 'post', 'pre' ?");
+    }
+
+    @Test
     void should_ignoreQuotesInCommentsAndExpressions_when_findingLiteralBoundaries() {
         // Given
         ExecuteActionDTO execution = new ExecuteActionDTO();
