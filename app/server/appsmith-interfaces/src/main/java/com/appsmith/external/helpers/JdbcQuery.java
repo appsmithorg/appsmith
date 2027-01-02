@@ -164,35 +164,49 @@ public final class JdbcQuery {
             boolean raw,
             Map<Integer, MustacheBindingToken> bindings,
             Map<String, Param> values) {
-        String quote = template.charAt(start) == '"' ? "\"" : "'";
-        String doubled = quote + quote;
-        // Databricks joins adjacent strings. Bind the whole chain once so two bindings cannot produce "??".
-        String betweenSegments = dialect == Dialect.DATABRICKS ? "" : quote;
+        char quote = template.charAt(start);
         int pos = start + 1;
         int segment = pos;
         StringBuilder text = new StringBuilder();
+        boolean hasBinding = false;
+        Parameter soleValue = null;
         boolean hasBackslash = false;
         boolean hasNull = false;
         while (pos < template.length()) {
             MustacheBindingToken binding = bindings.get(pos);
             if (binding != null) {
                 Parameter parameter = parameterFor(binding, values);
-                int end = pos + binding.getValue().length();
-                if (!raw && pos == start + 1 && template.startsWith(quote, end) && !template.startsWith(doubled, end)) {
-                    return new StringLiteral(end + 1, parameter);
-                }
+                hasBinding = true;
+                soleValue = !raw && pos == start + 1 ? parameter : null;
                 hasNull |= parameter.type() == DataType.NULL;
-                text.append(template.substring(segment, pos).replace(doubled, betweenSegments))
-                        .append(parameter.value());
-                segment = end;
-                pos = end;
-            } else if (template.startsWith(doubled, pos)) {
-                // The next adjacent string has no raw prefix.
-                raw = false;
-                pos += 2;
-            } else if (template.startsWith(quote, pos)) {
-                if (segment == start + 1) {
+                text.append(template, segment, pos).append(parameter.value());
+                pos += binding.getValue().length();
+                segment = pos;
+            } else if (template.charAt(pos) == quote) {
+                if (dialect == Dialect.STANDARD && template.startsWith("''", pos)) {
+                    text.append(template, segment, pos).append(quote);
+                    pos += 2;
+                    segment = pos;
+                    soleValue = null;
+                    continue;
+                }
+                // Databricks joins neighboring literals before evaluation, even across whitespace.
+                int next = dialect == Dialect.DATABRICKS ? nextDatabricksString(template, pos + 1) : -1;
+                if (next >= 0) {
+                    text.append(template, segment, pos);
+                    raw = template.charAt(next) == 'r' || template.charAt(next) == 'R';
+                    int opening = raw ? next + 1 : next;
+                    quote = template.charAt(opening);
+                    pos = opening + 1;
+                    segment = pos;
+                    soleValue = null;
+                    continue;
+                }
+                if (!hasBinding) {
                     return new StringLiteral(pos + 1, null);
+                }
+                if (soleValue != null && pos == segment) {
+                    return new StringLiteral(pos + 1, soleValue);
                 }
                 // Backslash escapes vary across warehouses. Do not guess how the driver decodes them.
                 if (hasBackslash) {
@@ -200,7 +214,7 @@ public final class JdbcQuery {
                             AppsmithPluginError.PLUGIN_EXECUTE_ARGUMENT_ERROR,
                             "Move backslash escapes into the binding or use SQL concatenation.");
                 }
-                text.append(template.substring(segment, pos).replace(doubled, betweenSegments));
+                text.append(template, segment, pos);
                 Parameter value =
                         hasNull ? new Parameter(DataType.NULL, null) : new Parameter(DataType.STRING, text.toString());
                 return new StringLiteral(pos + 1, value);
@@ -217,6 +231,21 @@ public final class JdbcQuery {
     }
 
     private record StringLiteral(int end, Parameter parameter) {}
+
+    private static int nextDatabricksString(String template, int pos) {
+        while (pos < template.length()) {
+            char ch = template.charAt(pos);
+            if (Character.isWhitespace(ch)) {
+                pos++;
+            } else if (template.startsWith("--", pos) || template.startsWith("/*", pos)) {
+                pos = skipSqlToken(template, pos);
+            } else {
+                int opening = ch == 'r' || ch == 'R' ? pos + 1 : pos;
+                return template.startsWith("'", opening) || template.startsWith("\"", opening) ? pos : -1;
+            }
+        }
+        return -1;
+    }
 
     // Apostrophes in comments, delimited identifiers and dollar-quoted text do not start SQL strings.
     private static int skipSqlToken(String template, int pos) {

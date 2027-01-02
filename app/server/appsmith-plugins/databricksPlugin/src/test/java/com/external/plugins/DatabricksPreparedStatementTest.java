@@ -172,6 +172,39 @@ class DatabricksPreparedStatementTest {
         verify(prepared).setString(2, "X");
     }
 
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "'pre{{x}}' 'post'",
+                "'pre' '{{x}}' 'post'",
+                "'{{prefix}}' '{{x}}post'",
+                "'pre' \n\t\"{{x}}\"    r'post'",
+                "R'pre' '{{x}}'\"post\"",
+                "'pre' /* gap */ '{{x}}' -- gap\n'post'",
+                "'pre' '' '{{x}}post'"
+            })
+    void should_bindOneValue_when_stringSegmentsAreSeparatedByWhitespace(String literal) throws SQLException {
+        // Given
+        action.setBody("SELECT " + literal + " AS title, 'fixed' 'text', {{x}}");
+        execution.setParams(List.of(new Param("x", "X"), new Param("prefix", "pre")));
+        when(connection.prepareStatement("SELECT ? AS title, 'fixed' 'text', ?"))
+                .thenReturn(prepared);
+
+        // When
+        var result = executor.executeParameterized(connection, execution, datasource, action);
+
+        // Then
+        StepVerifier.create(result)
+                .assertNext(response -> {
+                    RequestParamDTO body =
+                            (RequestParamDTO) ((List<?>) response.getRequest().getRequestParams()).get(0);
+                    assertThat(body.getValue()).isEqualTo("SELECT $1 AS title, 'fixed' 'text', $2");
+                })
+                .verifyComplete();
+        verify(prepared).setString(1, "preXpost");
+        verify(prepared).setString(2, "X");
+    }
+
     @Test
     void should_keepRawText_when_valueLooksLikeADate() throws SQLException {
         // Given
