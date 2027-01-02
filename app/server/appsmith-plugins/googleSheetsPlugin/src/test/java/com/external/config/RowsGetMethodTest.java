@@ -12,12 +12,14 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
+import reactor.test.StepVerifier;
 
 import java.net.URI;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -338,5 +340,68 @@ public class RowsGetMethodTest {
         assertTrue(
                 rawQuery.contains("ranges='My%20Sheet'!A2:ZZZ"),
                 "Expected range parameter to be URL-encoded with %20 for spaces, but got: " + rawQuery);
+    }
+
+    @Test
+    void should_encodePlusInRanges_when_rowsSheetNameContainsPlusAndSpace() {
+        // Given
+        AtomicReference<URI> capturedUri = new AtomicReference<>();
+        WebClient webClient = WebClient.builder()
+                .exchangeFunction(clientRequest -> {
+                    capturedUri.set(clientRequest.url());
+                    return Mono.just(ClientResponse.create(HttpStatus.OK).build());
+                })
+                .build();
+
+        MethodConfig methodConfig = MethodConfig.builder()
+                .spreadsheetId("testSpreadsheetId")
+                .sheetName("List+1 Test")
+                .tableHeaderIndex("1")
+                .queryFormat("ROWS")
+                .build();
+
+        RowsGetMethod rowsGetMethod = new RowsGetMethod(new ObjectMapper());
+
+        // When
+        Mono<ClientResponse> exchange =
+                rowsGetMethod.getExecutionClient(webClient, methodConfig).exchange();
+
+        // Then
+        StepVerifier.create(exchange).expectNextCount(1).verifyComplete();
+        assertThat(capturedUri.get()).isNotNull();
+        String rawQuery = capturedUri.get().getRawQuery();
+        assertThat(rawQuery).contains("ranges='List%2B1%20Test'!1:1").contains("ranges='List%2B1%20Test'!A2:ZZZ");
+    }
+
+    @Test
+    void should_encodePlusInRanges_when_rangeFormatSheetNameContainsPlus() {
+        // Given
+        AtomicReference<URI> capturedUri = new AtomicReference<>();
+        WebClient webClient = WebClient.builder()
+                .exchangeFunction(clientRequest -> {
+                    capturedUri.set(clientRequest.url());
+                    return Mono.just(ClientResponse.create(HttpStatus.OK).build());
+                })
+                .build();
+
+        MethodConfig methodConfig = MethodConfig.builder()
+                .spreadsheetId("testSpreadsheetId")
+                .sheetName("A+B")
+                .tableHeaderIndex("1")
+                .queryFormat("RANGE")
+                .spreadsheetRange("A1:C5")
+                .build();
+
+        RowsGetMethod rowsGetMethod = new RowsGetMethod(new ObjectMapper());
+
+        // When
+        Mono<ClientResponse> exchange =
+                rowsGetMethod.getExecutionClient(webClient, methodConfig).exchange();
+
+        // Then
+        StepVerifier.create(exchange).expectNextCount(1).verifyComplete();
+        assertThat(capturedUri.get()).isNotNull();
+        String rawQuery = capturedUri.get().getRawQuery();
+        assertThat(rawQuery).contains("ranges='A%2BB'!A1:C5");
     }
 }

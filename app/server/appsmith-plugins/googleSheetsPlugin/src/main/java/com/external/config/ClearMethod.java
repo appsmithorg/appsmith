@@ -9,9 +9,6 @@ import org.springframework.web.reactive.function.BodyInserters;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.util.UriComponentsBuilder;
 
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
-
 /**
  * API reference: https://developers.google.com/sheets/api/reference/rest/v4/spreadsheets.values/clear
  */
@@ -45,8 +42,7 @@ public class ClearMethod implements ExecutionMethod {
                 this.BASE_SHEETS_API_URL,
                 methodConfig.getSpreadsheetId() /* spreadsheet Id */
                         + "/values/"
-                        + URLEncoder.encode(
-                                methodConfig.getSpreadsheetRange(), StandardCharsets.UTF_8) /* spreadsheet Range */
+                        + encodeSheetsPathSegment(methodConfig.getSpreadsheetRange()) /* spreadsheet Range */
                         + ":clear",
                 true);
 

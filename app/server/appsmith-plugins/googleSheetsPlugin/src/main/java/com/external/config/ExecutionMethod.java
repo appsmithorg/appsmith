@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.util.UriComponentsBuilder;
+import org.springframework.web.util.UriUtils;
 import reactor.core.Exceptions;
 import reactor.core.publisher.Mono;
 
@@ -20,6 +21,7 @@ import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -69,6 +71,37 @@ public interface ExecutionMethod {
                         e.getMessage()));
             }
         }
+    }
+
+    /**
+     * Builds a Google Sheets {@code values:batchGet} URI with percent-encoded {@code ranges} query parameters,
+     * encoding literal {@code +} characters as {@code %2B} so Google Sheets does not interpret them as spaces.
+     *
+     * @param spreadsheetId Google Spreadsheet ID
+     * @param ranges        A1-notation ranges to request
+     * @return encoded {@link URI} safe for WebClient execution
+     */
+    default URI buildBatchGetUri(String spreadsheetId, List<String> ranges) {
+        UriComponentsBuilder uriBuilder =
+                getBaseUriBuilder(this.BASE_SHEETS_API_URL, spreadsheetId + "/values:batchGet");
+        uriBuilder.queryParam("majorDimension", "ROWS");
+        uriBuilder.queryParam("ranges", ranges);
+        // Spring's RFC 3986 query encoder leaves '+' unencoded, which Google decodes as a space.
+        return URI.create(uriBuilder.build().encode().toUriString().replace("+", "%2B"));
+    }
+
+    /**
+     * Percent-encodes a Google Sheets range for placement inside a URL path segment, preserving spaces as
+     * {@code %20} (unlike {@link java.net.URLEncoder}) and encoding literal {@code +} characters as {@code %2B}.
+     *
+     * @param range A1-notation sheet range
+     * @return RFC 3986 path-segment-encoded string safe for pre-encoded URI construction
+     */
+    default String encodeSheetsPathSegment(String range) {
+        if (range == null) {
+            return "";
+        }
+        return UriUtils.encodePathSegment(range, StandardCharsets.UTF_8).replace("+", "%2B");
     }
 
     boolean validateExecutionMethodRequest(MethodConfig methodConfig);

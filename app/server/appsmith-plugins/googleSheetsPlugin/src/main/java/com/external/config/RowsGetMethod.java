@@ -15,7 +15,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpMethod;
 import org.springframework.web.reactive.function.BodyInserters;
 import org.springframework.web.reactive.function.client.WebClient;
-import org.springframework.web.util.UriComponentsBuilder;
 
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
@@ -98,14 +97,9 @@ public class RowsGetMethod implements ExecutionMethod, TemplateMethod, TriggerMe
 
         final List<String> ranges = validateInputs(methodConfig);
 
-        UriComponentsBuilder uriBuilder = getBaseUriBuilder(
-                this.BASE_SHEETS_API_URL, methodConfig.getSpreadsheetId() /* spreadsheet Id */ + "/values:batchGet");
-        uriBuilder.queryParam("majorDimension", "ROWS");
-        uriBuilder.queryParam("ranges", ranges);
-
         return webClient
                 .method(HttpMethod.GET)
-                .uri(uriBuilder.build().encode().toUri())
+                .uri(buildBatchGetUri(methodConfig.getSpreadsheetId(), ranges))
                 .body(BodyInserters.empty());
     }
 
