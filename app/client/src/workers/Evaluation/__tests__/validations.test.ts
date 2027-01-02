@@ -1696,6 +1696,229 @@ describe("Validate Validators", () => {
     expect(result).toStrictEqual(expected);
   });
 
+  it("reports missing required key instead of duplicate values when unique key is absent across array objects", () => {
+    const config = {
+      type: ValidationTypes.ARRAY,
+      params: {
+        unique: ["value"],
+        children: {
+          type: ValidationTypes.OBJECT,
+          params: {
+            required: true,
+            allowedKeys: [
+              {
+                name: "label",
+                type: ValidationTypes.TEXT,
+                params: {
+                  default: "",
+                  required: true,
+                },
+              },
+              {
+                name: "value",
+                type: ValidationTypes.TEXT,
+                params: {
+                  default: "",
+                  required: true,
+                },
+              },
+            ],
+          },
+        },
+      },
+    };
+    const input = [
+      { label: "Development" },
+      { label: "Marketing" },
+      { label: "Sales" },
+    ];
+
+    expect(validate(config, input, DUMMY_WIDGET)).toStrictEqual({
+      isValid: false,
+      parsed: [],
+      messages: [
+        {
+          name: "ValidationError",
+          message: "Invalid entry at index: 0. Missing required key: value",
+        },
+        {
+          name: "ValidationError",
+          message: "Invalid entry at index: 1. Missing required key: value",
+        },
+        {
+          name: "ValidationError",
+          message: "Invalid entry at index: 2. Missing required key: value",
+        },
+      ],
+    });
+  });
+
+  it("ignores omitted optional unique keys and catches actual duplicates in array objects", () => {
+    const config = {
+      type: ValidationTypes.ARRAY,
+      params: {
+        unique: ["value"],
+        children: {
+          type: ValidationTypes.OBJECT,
+          params: {
+            allowedKeys: [
+              {
+                name: "label",
+                type: ValidationTypes.TEXT,
+                params: {
+                  default: "",
+                  required: true,
+                },
+              },
+              {
+                name: "value",
+                type: ValidationTypes.TEXT,
+                params: {
+                  default: "",
+                },
+              },
+            ],
+          },
+        },
+      },
+    };
+
+    const omittedOptionalKeyInput = [
+      { label: "Development" },
+      { label: "Marketing" },
+    ];
+
+    expect(
+      validate(config, omittedOptionalKeyInput, DUMMY_WIDGET),
+    ).toStrictEqual({
+      isValid: true,
+      parsed: omittedOptionalKeyInput,
+      messages: [],
+    });
+
+    const duplicateKeyInput = [
+      { label: "Development", value: "dev" },
+      { label: "Marketing", value: "dev" },
+    ];
+
+    expect(validate(config, duplicateKeyInput, DUMMY_WIDGET)).toStrictEqual({
+      isValid: false,
+      parsed: [],
+      messages: [
+        {
+          name: "ValidationError",
+          message:
+            "Duplicate values found for the following properties, in the array entries, that must be unique -- value.",
+        },
+      ],
+    });
+  });
+
+  it("reports entry type errors instead of crashing or reporting false duplicates on non-object entries", () => {
+    const config = {
+      type: ValidationTypes.ARRAY,
+      params: {
+        unique: ["value"],
+        children: {
+          type: ValidationTypes.OBJECT,
+          params: {
+            required: true,
+            allowedKeys: [
+              {
+                name: "label",
+                type: ValidationTypes.TEXT,
+                params: {
+                  default: "",
+                  required: true,
+                },
+              },
+              {
+                name: "value",
+                type: ValidationTypes.TEXT,
+                params: {
+                  default: "",
+                  required: true,
+                },
+              },
+            ],
+          },
+        },
+      },
+    };
+
+    const result = validate(config, [null, "text"], DUMMY_WIDGET);
+
+    expect(result.isValid).toBe(false);
+    expect(result.messages?.[0].name).toBe("TypeError");
+    expect(result.messages?.[0].message).toContain(
+      "Invalid entry at index: 0.",
+    );
+  });
+
+  it("checks uniqueness against parsed JSON-string object entries", () => {
+    const config = {
+      type: ValidationTypes.ARRAY,
+      params: {
+        unique: ["value"],
+        children: {
+          type: ValidationTypes.OBJECT,
+          params: {
+            required: true,
+            allowedKeys: [
+              {
+                name: "label",
+                type: ValidationTypes.TEXT,
+                params: {
+                  default: "",
+                  required: true,
+                },
+              },
+              {
+                name: "value",
+                type: ValidationTypes.TEXT,
+                params: {
+                  default: "",
+                  required: true,
+                },
+              },
+            ],
+          },
+        },
+      },
+    };
+
+    const duplicateJsonStrings = [
+      '{"label":"A","value":"x"}',
+      '{"label":"B","value":"x"}',
+    ];
+
+    expect(validate(config, duplicateJsonStrings, DUMMY_WIDGET)).toStrictEqual({
+      isValid: false,
+      parsed: [],
+      messages: [
+        {
+          name: "ValidationError",
+          message:
+            "Duplicate values found for the following properties, in the array entries, that must be unique -- value.",
+        },
+      ],
+    });
+
+    const uniqueJsonStrings = [
+      '{"label":"A","value":"x"}',
+      '{"label":"B","value":"y"}',
+    ];
+
+    expect(validate(config, uniqueJsonStrings, DUMMY_WIDGET)).toStrictEqual({
+      isValid: true,
+      parsed: [
+        { label: "A", value: "x" },
+        { label: "B", value: "y" },
+      ],
+      messages: [],
+    });
+  });
+
   it("correctly validates TableProperty", () => {
     const inputs = [
       "a",

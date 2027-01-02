@@ -180,57 +180,10 @@ function validateArray(
   const shouldArrayValuesHaveUniqueValuesForKeys =
     !!uniqueKeys.length && !shouldArrayHaveUniqueEntries;
 
-  // Verify if all values are unique
-  if (shouldArrayHaveUniqueEntries) {
-    // Find the index of a duplicate value in array
-    const duplicateIndex = findDuplicateIndex(value);
+  const parsedEntries = [...value];
 
-    if (duplicateIndex !== -1) {
-      // Bail out early
-      // Because, we don't want to re-iterate, if this validation fails
-      return {
-        isValid: false,
-        parsed: config.params?.default || [],
-        messages: [
-          {
-            name: "ValidationError",
-            message: `Array must be unique. Duplicate values found at index: ${duplicateIndex}`,
-          },
-        ],
-      };
-    }
-  }
-
-  if (shouldArrayValuesHaveUniqueValuesForKeys) {
-    // Loop
-    // Get only unique entries from the value array
-    const uniqueEntries = _.uniqWith(
-      value as Array<Record<string, unknown>>,
-      (a: Record<string, unknown>, b: Record<string, unknown>) => {
-        // If any of the keys are the same, we fail the uniqueness test
-        return uniqueKeys.some((key) => a[key] === b[key]);
-      },
-    );
-
-    if (uniqueEntries.length !== value.length) {
-      // Bail out early
-      // Because, we don't want to re-iterate, if this validation fails
-      return {
-        isValid: false,
-        parsed: config.params?.default || [],
-        messages: [
-          {
-            name: "ValidationError",
-            message: `Duplicate values found for the following properties, in the array entries, that must be unique -- ${uniqueKeys.join(
-              ",",
-            )}.`,
-          },
-        ],
-      };
-    }
-  }
-
-  // Loop
+  // Validate entries first so missing required keys or type errors are reported
+  // before checking uniqueness across entries.
   value.every((entry, index) => {
     // Validate for allowed values
     if (shouldVerifyAllowedValues && !allowedValues.has(entry)) {
@@ -260,6 +213,8 @@ function validateArray(
             message: `Invalid entry at index: ${index}. ${message.message}`,
           }),
         );
+      } else {
+        parsedEntries[index] = childValidationResult.parsed;
       }
     }
 
@@ -272,9 +227,69 @@ function validateArray(
     return true;
   });
 
+  if (!_isValid) {
+    return {
+      isValid: false,
+      parsed: config.params?.default || [],
+      messages: _messages,
+    };
+  }
+
+  // Verify if all values are unique
+  if (shouldArrayHaveUniqueEntries) {
+    // Find the index of a duplicate value in array
+    const duplicateIndex = findDuplicateIndex(parsedEntries);
+
+    if (duplicateIndex !== -1) {
+      return {
+        isValid: false,
+        parsed: config.params?.default || [],
+        messages: [
+          {
+            name: "ValidationError",
+            message: `Array must be unique. Duplicate values found at index: ${duplicateIndex}`,
+          },
+        ],
+      };
+    }
+  }
+
+  if (shouldArrayValuesHaveUniqueValuesForKeys) {
+    // Get only unique entries from the validated/parsed value array
+    const uniqueEntries = _.uniqWith(
+      parsedEntries as Array<Record<string, unknown>>,
+      (a: Record<string, unknown>, b: Record<string, unknown>) => {
+        if (!isPlainObject(a) || !isPlainObject(b)) {
+          return false;
+        }
+
+        // Ignore undefined values so omitted optional keys are not treated as duplicates
+        return uniqueKeys.some(
+          (key) =>
+            a[key] !== undefined && b[key] !== undefined && a[key] === b[key],
+        );
+      },
+    );
+
+    if (uniqueEntries.length !== parsedEntries.length) {
+      return {
+        isValid: false,
+        parsed: config.params?.default || [],
+        messages: [
+          {
+            name: "ValidationError",
+            message: `Duplicate values found for the following properties, in the array entries, that must be unique -- ${uniqueKeys.join(
+              ",",
+            )}.`,
+          },
+        ],
+      };
+    }
+  }
+
   return {
     isValid: _isValid,
-    parsed: _isValid ? value : config.params?.default || [],
+    parsed: _isValid ? parsedEntries : config.params?.default || [],
     messages: _messages,
   };
 }

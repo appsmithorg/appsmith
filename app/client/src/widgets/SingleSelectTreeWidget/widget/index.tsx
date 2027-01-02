@@ -199,6 +199,7 @@ class SingleSelectTreeWidget extends BaseWidget<
                         type: ValidationTypes.TEXT,
                         params: {
                           default: "",
+                          requiredKey: true,
                         },
                       },
                       {
@@ -223,6 +224,7 @@ class SingleSelectTreeWidget extends BaseWidget<
                                   type: ValidationTypes.TEXT,
                                   params: {
                                     default: "",
+                                    requiredKey: true,
                                   },
                                 },
                               ],
