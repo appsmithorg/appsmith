@@ -21,7 +21,9 @@ export const transformTableDataIntoCsv = (props: {
 
         return null;
       })
-      .filter((i) => !!i),
+      // Only drop hidden columns: an empty title must stay so the header
+      // row keeps one field per data column (undefined prints as empty).
+      .filter((i) => i !== null),
   );
 
   for (let row = 0; row < props.data.length; row++) {
@@ -57,4 +59,29 @@ export const transformTableDataIntoCsv = (props: {
   }
 
   return csvData;
+};
+
+export const serializeCsvData = (props: {
+  csvData: Array<Array<unknown>>;
+  delimiter: string;
+}) => {
+  let csvContent = "";
+
+  props.csvData.forEach((infoArray: Array<unknown>, index: number) => {
+    const dataString =
+      // A sole empty header field serializes to a blank line, which a CSV reader reads as zero fields and shifts
+      // the first data row into the header position. Quoting it keeps the field; a data cell stays unquoted so
+      // loaders that tell NULL from an empty string, such as PostgreSQL COPY CSV, keep seeing the original.
+      index === 0 &&
+      infoArray.length === 1 &&
+      (infoArray[0] === "" ||
+        infoArray[0] === null ||
+        infoArray[0] === undefined)
+        ? '""'
+        : infoArray.join(props.delimiter);
+
+    csvContent += index < props.csvData.length ? dataString + "\n" : dataString;
+  });
+
+  return csvContent;
 };
