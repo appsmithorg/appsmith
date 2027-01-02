@@ -1,4 +1,4 @@
-import type { MouseEvent } from "react";
+import { useCallback, type MouseEvent } from "react";
 import type { DefaultRootState } from "react-redux";
 import { useSelector } from "react-redux";
 import { useShowPropertyPane } from "utils/hooks/dragResizeHooks";
@@ -26,15 +26,26 @@ export const useClickToClearSelections = (widgetId: string) => {
   );
 
   // Click event handler function
-  return (e: MouseEvent<HTMLElement>) => {
-    // Checking if there is no ongoing dragging, canvas resizing, or space distribution
-    if (!(isDragging || isCanvasResizing || isDistributingSpace)) {
-      // Check if the target is the MainCanvas
-      // Deselect all widgets, focus on the clicked widget, show the property pane, and prevent the default click behavior
-      goToWidgetAdd();
-      focusWidget && focusWidget(widgetId);
-      showPropertyPane && showPropertyPane();
-      e.preventDefault();
-    }
-  };
+  return useCallback(
+    (e: MouseEvent<HTMLElement>) => {
+      // Checking if there is no ongoing dragging, canvas resizing, or space distribution
+      if (!(isDragging || isCanvasResizing || isDistributingSpace)) {
+        // Check if the target is the MainCanvas
+        // Deselect all widgets, focus on the clicked widget, show the property pane, and prevent the default click behavior
+        goToWidgetAdd();
+        focusWidget && focusWidget(widgetId);
+        showPropertyPane && showPropertyPane();
+        e.preventDefault();
+      }
+    },
+    [
+      focusWidget,
+      goToWidgetAdd,
+      isCanvasResizing,
+      isDragging,
+      isDistributingSpace,
+      showPropertyPane,
+      widgetId,
+    ],
+  );
 };

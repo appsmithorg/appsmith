@@ -24,6 +24,7 @@ export const AnvilEditorCanvas = (props: BaseWidgetProps) => {
   /* This is a click event listener to clear selections on clicking outside of the widget */
   const clickToClearSelections = useClickToClearSelections(props.widgetId);
 
+  const mainCanvasIdentifier = props.layout[0]?.layoutId;
   const handleOnClickCapture = useCallback(
     // We need to make sure to call this only if we're clicking on the main canvas
     // To do this, we'll inspect the event.target to make sure it has the className
@@ -31,7 +32,6 @@ export const AnvilEditorCanvas = (props: BaseWidgetProps) => {
     // Note: This className also exists in the view mode, but this file is rendered only in edit mode.
     (event) => {
       // Get the main canvas identifier (layoutId)
-      const mainCanvasIdentifier = props.layout[0]?.layoutId;
       const isTargetMainCanvas = event.target.classList.contains(
         `layout-${mainCanvasIdentifier}`,
       );
@@ -41,16 +41,21 @@ export const AnvilEditorCanvas = (props: BaseWidgetProps) => {
         clickToClearSelections(event);
       }
     },
-    [clickToClearSelections],
+    [clickToClearSelections, mainCanvasIdentifier],
   );
 
-  useEffect(() => {
-    canvasRef.current?.addEventListener("click", handleOnClickCapture);
+  useEffect(
+    function registerCanvasClickListener() {
+      const canvasElement = canvasRef.current;
 
-    return () => {
-      canvasRef.current?.removeEventListener("click", handleOnClickCapture);
-    };
-  }, []);
+      canvasElement?.addEventListener("click", handleOnClickCapture);
+
+      return () => {
+        canvasElement?.removeEventListener("click", handleOnClickCapture);
+      };
+    },
+    [handleOnClickCapture],
+  );
   /* End of click event listener */
 
   useSelectWidgetListener();
