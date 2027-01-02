@@ -143,10 +143,8 @@ function TableDataDownload(props: TableDataDownloadProps) {
       .map((column: ReactTableColumnProps) => {
         return {
           value: column.Header,
-          type:
-            column.columnProperties?.columnType === "number"
-              ? "number"
-              : "string",
+          // A header is text; as a number cell Excel cannot read it.
+          type: "string",
         };
       });
 
