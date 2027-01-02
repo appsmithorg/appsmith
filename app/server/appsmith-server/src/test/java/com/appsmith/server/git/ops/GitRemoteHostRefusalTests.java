@@ -26,8 +26,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.security.test.context.support.WithUserDetails;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
@@ -66,16 +66,16 @@ class GitRemoteHostRefusalTests {
     private UserService userService;
 
     // Same spy set as GitConnectTests, so both classes share one Spring context.
-    @SpyBean
+    @MockitoSpyBean
     private FSGitHandler fsGitHandler;
 
-    @SpyBean
+    @MockitoSpyBean
     private CommonGitFileUtils commonGitFileUtils;
 
-    @SpyBean
+    @MockitoSpyBean
     private GitCloudServicesUtils gitCloudServicesUtils;
 
-    @SpyBean
+    @MockitoSpyBean
     private GitHandlingService gitHandlingService;
 
     @BeforeEach

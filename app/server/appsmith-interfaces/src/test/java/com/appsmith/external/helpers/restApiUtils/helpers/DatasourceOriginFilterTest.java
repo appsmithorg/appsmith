@@ -69,9 +69,9 @@ class DatasourceOriginFilterTest {
         // Then
         StepVerifier.create(response).expectNextCount(1).verifyComplete();
         HttpHeaders headers = sentRequest.get().headers();
-        assertThat(headers.containsKey(HttpHeaders.AUTHORIZATION)).isFalse();
-        assertThat(headers.containsKey(DATASOURCE_HEADER)).isFalse();
-        assertThat(headers.containsKey(SIGNATURE_HEADER_NAME)).isFalse();
+        assertThat(headers.containsHeader(HttpHeaders.AUTHORIZATION)).isFalse();
+        assertThat(headers.containsHeader(DATASOURCE_HEADER)).isFalse();
+        assertThat(headers.containsHeader(SIGNATURE_HEADER_NAME)).isFalse();
         assertThat(headers.getFirst(ACTION_HEADER)).isEqualTo("action-value");
         assertThat(sentRequest.get().url()).isEqualTo(OTHER_ORIGIN_URI);
     }
@@ -93,7 +93,7 @@ class DatasourceOriginFilterTest {
         StepVerifier.create(response).expectNextCount(1).verifyComplete();
         HttpHeaders headers = sentRequest.get().headers();
         assertThat(headers.get(SHARED_HEADER)).containsExactly("action-shared-value");
-        assertThat(headers.containsKey(DATASOURCE_HEADER)).isFalse();
+        assertThat(headers.containsHeader(DATASOURCE_HEADER)).isFalse();
     }
 
     @Test
