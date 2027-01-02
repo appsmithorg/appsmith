@@ -1,16 +1,16 @@
 package com.external.plugins;
 
 import com.appsmith.external.configurations.connectionpool.ConnectionPoolConfig;
+import com.appsmith.external.dtos.ExecuteActionDTO;
 import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginError;
 import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginException;
 import com.appsmith.external.exceptions.pluginExceptions.StaleConnectionException;
+import com.appsmith.external.helpers.JdbcQuery;
 import com.appsmith.external.models.ActionConfiguration;
-import com.appsmith.external.models.ActionExecutionRequest;
 import com.appsmith.external.models.ActionExecutionResult;
 import com.appsmith.external.models.DatasourceConfiguration;
 import com.appsmith.external.models.DatasourceStructure;
 import com.appsmith.external.models.Endpoint;
-import com.appsmith.external.models.RequestParamDTO;
 import com.appsmith.external.plugins.BasePlugin;
 import com.appsmith.external.plugins.PluginExecutor;
 import com.external.plugins.exceptions.RedshiftErrorMessages;
@@ -47,7 +47,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-import static com.appsmith.external.constants.ActionConstants.ACTION_CONFIGURATION_BODY;
 import static com.appsmith.external.constants.PluginConstants.PluginName.REDSHIFT_PLUGIN_NAME;
 import static com.appsmith.external.exceptions.pluginExceptions.BasePluginErrorMessages.JDBC_DRIVER_LOADING_ERROR_MSG;
 import static com.appsmith.external.helpers.PluginUtils.getColumnsListForJdbcPlugin;
@@ -196,15 +195,29 @@ public class RedshiftPlugin extends BasePlugin {
         }
 
         @Override
+        public Mono<ActionExecutionResult> executeParameterized(
+                HikariDataSource connectionPool,
+                ExecuteActionDTO execution,
+                DatasourceConfiguration datasourceConfiguration,
+                ActionConfiguration actionConfiguration) {
+            if (JdbcQuery.isPreparedStatementDisabled(actionConfiguration)) {
+                return PluginExecutor.super.executeParameterized(
+                        connectionPool, execution, datasourceConfiguration, actionConfiguration);
+            }
+            return Mono.defer(
+                    () -> executeQuery(connectionPool, JdbcQuery.prepare(actionConfiguration.getBody(), execution)));
+        }
+
+        @Override
         public Mono<ActionExecutionResult> execute(
                 HikariDataSource connectionPool,
                 DatasourceConfiguration datasourceConfiguration,
                 ActionConfiguration actionConfiguration) {
+            return executeQuery(connectionPool, JdbcQuery.plain(actionConfiguration.getBody()));
+        }
 
-            log.debug(Thread.currentThread().getName() + ": execute() called for Redshift plugin.");
-            String query = actionConfiguration.getBody();
-            List<RequestParamDTO> requestParams =
-                    List.of(new RequestParamDTO(ACTION_CONFIGURATION_BODY, query, null, null, null));
+        private Mono<ActionExecutionResult> executeQuery(HikariDataSource connectionPool, JdbcQuery jdbcQuery) {
+            String query = jdbcQuery.sql();
 
             if (!StringUtils.hasLength(query)) {
                 return Mono.error(new AppsmithPluginException(
@@ -250,8 +263,8 @@ public class RedshiftPlugin extends BasePlugin {
                         ResultSet resultSet = null;
 
                         try {
-                            statement = connection.createStatement();
-                            boolean isResultSet = statement.execute(query);
+                            statement = jdbcQuery.createStatement(connection);
+                            boolean isResultSet = jdbcQuery.execute(statement);
 
                             if (isResultSet) {
                                 resultSet = statement.getResultSet();
@@ -327,12 +340,8 @@ public class RedshiftPlugin extends BasePlugin {
                     })
                     // Now set the request in the result to be returned to the server
                     .map(actionExecutionResult -> {
-                        ActionExecutionRequest request = new ActionExecutionRequest();
-                        request.setQuery(query);
-                        request.setRequestParams(requestParams);
-                        ActionExecutionResult result = actionExecutionResult;
-                        result.setRequest(request);
-                        return result;
+                        actionExecutionResult.setRequest(jdbcQuery.request());
+                        return actionExecutionResult;
                     })
                     .subscribeOn(scheduler);
         }
