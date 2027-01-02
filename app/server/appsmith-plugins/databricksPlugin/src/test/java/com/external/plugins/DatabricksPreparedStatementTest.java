@@ -206,6 +206,40 @@ class DatabricksPreparedStatementTest {
     }
 
     @Test
+    void should_ignoreNestedComments_when_lookingForMoreDatabricksStrings() throws SQLException {
+        // Given
+        String comment = "/* outer /* inner */ 'ignored' */";
+        action.setBody("SELECT '{{x}}' " + comment + ", 'pre' " + comment + " '{{x}}', {{x}}");
+        execution.setParams(List.of(new Param("x", "X")));
+        when(connection.prepareStatement("SELECT ? " + comment + ", ?, ?")).thenReturn(prepared);
+
+        // When
+        var result = executor.executeParameterized(connection, execution, datasource, action);
+
+        // Then
+        StepVerifier.create(result).expectNextCount(1).verifyComplete();
+        verify(prepared).setString(1, "X");
+        verify(prepared).setString(2, "preX");
+        verify(prepared).setString(3, "X");
+    }
+
+    @Test
+    void should_skipQuotedTextAndBindings_when_insideNestedDatabricksComments() throws SQLException {
+        // Given
+        String comment = "/* one /* two /* three */ */ don't bind {{missing}} */";
+        action.setBody("SELECT " + comment + " {{x}}");
+        execution.setParams(List.of(new Param("x", "X")));
+        when(connection.prepareStatement("SELECT " + comment + " ?")).thenReturn(prepared);
+
+        // When
+        var result = executor.executeParameterized(connection, execution, datasource, action);
+
+        // Then
+        StepVerifier.create(result).expectNextCount(1).verifyComplete();
+        verify(prepared).setString(1, "X");
+    }
+
+    @Test
     void should_keepRawText_when_valueLooksLikeADate() throws SQLException {
         // Given
         action.setBody("SELECT r'{{day}}', -- DATE\n'{{day}}'");

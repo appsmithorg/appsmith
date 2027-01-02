@@ -116,7 +116,7 @@ public final class JdbcQuery {
                     raw = databricks.group(2) != null;
                     pos = databricks.end() - 1;
                 } else if (template.charAt(pos) != '\'' && !(databricks != null && template.charAt(pos) == '"')) {
-                    pos = skipSqlToken(template, pos);
+                    pos = skipSqlToken(template, pos, dialect);
                     continue;
                 }
                 StringLiteral literal = readStringLiteral(template, pos, dialect, raw, bindings, values);
@@ -238,7 +238,7 @@ public final class JdbcQuery {
             if (Character.isWhitespace(ch)) {
                 pos++;
             } else if (template.startsWith("--", pos) || template.startsWith("/*", pos)) {
-                pos = skipSqlToken(template, pos);
+                pos = skipSqlToken(template, pos, Dialect.DATABRICKS);
             } else {
                 int opening = ch == 'r' || ch == 'R' ? pos + 1 : pos;
                 return template.startsWith("'", opening) || template.startsWith("\"", opening) ? pos : -1;
@@ -248,7 +248,7 @@ public final class JdbcQuery {
     }
 
     // Apostrophes in comments, delimited identifiers and dollar-quoted text do not start SQL strings.
-    private static int skipSqlToken(String template, int pos) {
+    private static int skipSqlToken(String template, int pos, Dialect dialect) {
         if (template.startsWith("--", pos)) {
             int end = pos + 2;
             while (end < template.length() && template.charAt(end) != '\n' && template.charAt(end) != '\r') {
@@ -257,8 +257,20 @@ public final class JdbcQuery {
             return end;
         }
         if (template.startsWith("/*", pos)) {
-            int end = template.indexOf("*/", pos + 2);
-            return end < 0 ? template.length() : end + 2;
+            int depth = 1;
+            int end = pos + 2;
+            while (end < template.length() && depth > 0) {
+                if (template.startsWith("*/", end)) {
+                    depth--;
+                    end += 2;
+                } else if (dialect == Dialect.DATABRICKS && template.startsWith("/*", end)) {
+                    depth++;
+                    end += 2;
+                } else {
+                    end++;
+                }
+            }
+            return end;
         }
         char ch = template.charAt(pos);
         String delimiter =
