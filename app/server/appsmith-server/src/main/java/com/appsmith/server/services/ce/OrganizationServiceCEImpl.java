@@ -175,11 +175,22 @@ public class OrganizationServiceCEImpl extends BaseService<OrganizationRepositor
      * The CE version copies every non-null property and recurses into nested objects, so a nested object is merged
      * field by field. EE overrides this method to replace some nested objects as a whole.
      *
+     * <p>An unset {@code isSsoSignupDisabled} follows {@code isSignupDisabled}. When an update changes form signup and
+     * neither side has a single sign-on value, the value in effect is stored first, so single sign-on signup stays as
+     * it was. The settings page sends only changed values.
+     *
      * @param incoming the partial configuration sent by the client
      * @param existing the stored configuration that receives the update
      */
     protected void mergeOrganizationConfiguration(
             OrganizationConfiguration incoming, OrganizationConfiguration existing) {
+        boolean formSignupChanged = incoming.getIsSignupDisabled() != null
+                && !incoming.getIsSignupDisabled().equals(TRUE.equals(existing.getIsSignupDisabled()));
+        if (formSignupChanged
+                && incoming.getIsSsoSignupDisabled() == null
+                && existing.getIsSsoSignupDisabled() == null) {
+            existing.setIsSsoSignupDisabled(existing.refusesSsoSignup());
+        }
         AppsmithBeanUtils.copyNestedNonNullProperties(incoming, existing);
     }
 

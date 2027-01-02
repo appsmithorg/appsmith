@@ -29,8 +29,11 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.util.concurrent.atomic.AtomicReference;
+
 import static com.appsmith.server.helpers.ValidationUtils.LOGIN_PASSWORD_MAX_LENGTH;
 import static com.appsmith.server.helpers.ValidationUtils.LOGIN_PASSWORD_MIN_LENGTH;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.never;
@@ -213,5 +216,57 @@ public class UserSignupTest {
 
         verify(userService).isUsersEmpty();
         verify(userService).releaseSuperUserCreationSlot();
+    }
+
+    @Test
+    void should_markTheSignupAsFirstAccountSetup_when_setupPageCreatesTheFirstAccount() {
+        // Given
+        AtomicReference<Object> marker = new AtomicReference<>();
+        Mockito.when(userService.claimSuperUserCreationSlot()).thenReturn(Mono.just(true));
+        Mockito.when(userService.isUsersEmpty()).thenReturn(Mono.just(true));
+        Mockito.when(userService.releaseSuperUserCreationSlot()).thenReturn(Mono.empty());
+        Mockito.when(userService.createUser(Mockito.any())).thenReturn(Mono.deferContextual(context -> {
+            marker.set(context.getOrDefault(UserService.FIRST_ACCOUNT_SETUP_CONTEXT_KEY, false));
+            return Mono.error(new AppsmithException(AppsmithError.INVALID_CREDENTIALS));
+        }));
+        UserSignupRequestDTO request = new UserSignupRequestDTO();
+        request.setEmail("admin@test.com");
+        request.setPassword("ValidP@ssw0rd!");
+        request.setSource(LoginSource.FORM);
+
+        // When
+        Mono<User> result = userSignup.signupAndLoginSuper(request, "http://localhost", exchange);
+
+        // Then
+        StepVerifier.create(result)
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOf(AppsmithException.class)
+                        .hasMessage(AppsmithError.INVALID_CREDENTIALS.getMessage()))
+                .verify();
+        assertThat(marker.get()).isEqualTo(true);
+    }
+
+    @Test
+    void should_notMarkTheSignupAsFirstAccountSetup_when_signupPageCreatesTheAccount() {
+        // Given
+        AtomicReference<Object> marker = new AtomicReference<>();
+        Mockito.when(userService.createUser(Mockito.any())).thenReturn(Mono.deferContextual(context -> {
+            marker.set(context.getOrDefault(UserService.FIRST_ACCOUNT_SETUP_CONTEXT_KEY, false));
+            return Mono.error(new AppsmithException(AppsmithError.INVALID_CREDENTIALS));
+        }));
+        User user = new User();
+        user.setEmail("someone@test.com");
+        user.setPassword("ValidP@ssw0rd!");
+
+        // When
+        Mono<User> result = userSignup.signupAndLogin(user, exchange);
+
+        // Then
+        StepVerifier.create(result)
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOf(AppsmithException.class)
+                        .hasMessage(AppsmithError.INVALID_CREDENTIALS.getMessage()))
+                .verify();
+        assertThat(marker.get()).isEqualTo(false);
     }
 }

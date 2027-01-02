@@ -9,6 +9,7 @@ export const organizationConfigConnection: string[] = [
   "isAtomicPushAllowed",
   "isFormLoginEnabled",
   "isSignupDisabled",
+  "isSsoSignupDisabled",
   "mcpConfig",
 ];
 

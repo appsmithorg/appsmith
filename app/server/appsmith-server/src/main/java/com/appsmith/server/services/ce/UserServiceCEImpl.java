@@ -1006,13 +1006,17 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
         if (!commonConfig.getAdminEmails().contains(user.getEmail())) {
             // If this is not an admin email address, only then do we check if signup should be allowed or not. Being an
             // explicitly set admin email address trumps all everything and signup for this email can never be disabled.
-            isAdminUserMono = organizationService.getCurrentUserOrganization().map(organization -> {
+            isAdminUserMono = organizationService.getCurrentUserOrganization().handle((organization, sink) -> {
                 OrganizationConfiguration organizationConfiguration =
                         organization.getOrganizationConfiguration() == null
                                 ? new OrganizationConfiguration()
                                 : organization.getOrganizationConfiguration();
-                if (TRUE.equals(organizationConfiguration.getIsSignupDisabled())) {
-                    // Signing up has been globally disabled. Reject.
+                // The setup page creates the first account while signup may already be off. It checks that the instance
+                // has no account before it sets this key.
+                final boolean isFirstAccountSetup =
+                        TRUE.equals(sink.contextView().getOrDefault(FIRST_ACCOUNT_SETUP_CONTEXT_KEY, FALSE));
+                if (!isFirstAccountSetup && organizationConfiguration.refusesSignupFrom(user.getSource())) {
+                    // Signup is off for this sign-in source: form signup, or single sign-on. Reject.
                     throw new AppsmithException(AppsmithError.SIGNUP_DISABLED, user.getUsername());
                 }
                 final List<String> allowedDomains = user.getSource() == LoginSource.FORM
@@ -1027,7 +1031,7 @@ public class UserServiceCEImpl extends BaseService<UserRepository, User, String>
                     // of a different domain, reject.
                     throw new AppsmithException(AppsmithError.SIGNUP_DISABLED, user.getUsername());
                 }
-                return FALSE;
+                sink.next(FALSE);
             });
         } else {
             isAdminUserMono = Mono.just(true);

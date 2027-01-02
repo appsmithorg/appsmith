@@ -174,16 +174,24 @@ public final class JdbcQuery {
     // Apostrophes in comments, delimited identifiers and dollar-quoted text do not start SQL strings.
     private static int skipSqlToken(String template, int pos) {
         if (template.startsWith("--", pos)) {
-            int end = template.indexOf('\n', pos + 2);
-            return end < 0 ? template.length() : end + 1;
+            int end = pos + 2;
+            while (end < template.length() && template.charAt(end) != '\n' && template.charAt(end) != '\r') {
+                end++;
+            }
+            return end;
         }
         if (template.startsWith("/*", pos)) {
             int end = template.indexOf("*/", pos + 2);
             return end < 0 ? template.length() : end + 2;
         }
         char ch = template.charAt(pos);
-        if (ch == '"' || ch == '`' || template.startsWith("$$", pos)) {
-            String delimiter = ch == '$' ? "$$" : String.valueOf(ch);
+        String delimiter =
+                switch (ch) {
+                    case '"', '`' -> String.valueOf(ch);
+                    case '$' -> dollarQuoteDelimiter(template, pos);
+                    default -> null;
+                };
+        if (delimiter != null) {
             int end = template.indexOf(delimiter, pos + delimiter.length());
             int limit = end < 0 ? template.length() : end;
             if (template.indexOf("{{", pos + delimiter.length(), limit) >= 0) {
@@ -194,6 +202,24 @@ public final class JdbcQuery {
             return end < 0 ? template.length() : end + delimiter.length();
         }
         return pos + 1;
+    }
+
+    // Match the Redshift JDBC parser: a dollar quote starts outside an identifier and may have a tag.
+    private static String dollarQuoteDelimiter(String template, int pos) {
+        if (pos > 0 && Character.isJavaIdentifierPart(template.charAt(pos - 1))) {
+            return null;
+        }
+        for (int i = pos + 1; i < template.length(); i++) {
+            char ch = template.charAt(i);
+            if (ch == '$') {
+                return template.substring(pos, i + 1);
+            }
+            boolean valid = i == pos + 1 ? Character.isJavaIdentifierStart(ch) : Character.isJavaIdentifierPart(ch);
+            if (!valid) {
+                return null;
+            }
+        }
+        return null;
     }
 
     public String sql() {

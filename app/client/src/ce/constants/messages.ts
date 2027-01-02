@@ -1650,6 +1650,11 @@ export const ADMIN_SETTINGS_EMAIL_WARNING = () =>
 export const DISCONNECT_AUTH_ERROR = () =>
   "Cannot disconnect the only connected authentication method.";
 export const MANDATORY_FIELDS_ERROR = () => "Mandatory fields cannot be empty";
+export const FORM_SIGNUP_TOGGLE_TEXT = () =>
+  "Allow new users to sign up with email and password";
+export const SSO_SIGNUP_LABEL = () => "Single sign-on signup";
+export const SSO_SIGNUP_TOGGLE_TEXT = () =>
+  "Allow new users to sign up with Google or GitHub";
 export const FORM_LOGIN_DESC = () =>
   "Enable your organization to sign in with Appsmith Form.";
 export const GOOGLE_AUTH_DESC = () =>

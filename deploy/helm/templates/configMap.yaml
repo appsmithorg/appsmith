@@ -48,7 +48,8 @@ data:
   {{- end }}
   {{- end }}
 
-  {{- if $value }}
+  {{- /* Blank and `false` differ for APPSMITH_SIGNUP_DISABLED: a new instance turns form signup off when it is blank. */}}
+  {{- if or $value (and (eq "APPSMITH_SIGNUP_DISABLED" $key) (kindIs "bool" $value)) }}
   {{ $key }}: {{ $value | quote }}
   {{- end }}
   {{- end }}

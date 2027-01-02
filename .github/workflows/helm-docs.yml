@@ -34,7 +34,8 @@ jobs:
       - name: Install helm-values-schema-json plugin
         # --verify=false is required by Helm 4's stricter plugin install path
         # (the plugin source doesn't ship verification metadata).
-        run: helm plugin install --verify=false https://github.com/losisin/helm-values-schema-json.git
+        # Pinned: version 3 writes a different schema for the same values.
+        run: helm plugin install --verify=false --version v2.6.1 https://github.com/losisin/helm-values-schema-json.git
 
       - name: Install helm-docs
         run: |

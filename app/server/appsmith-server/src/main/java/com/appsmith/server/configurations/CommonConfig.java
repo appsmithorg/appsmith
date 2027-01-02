@@ -47,6 +47,13 @@ public class CommonConfig {
     @Value("${signup.allowed-domains}")
     private String allowedDomainsString;
 
+    /**
+     * {@code APPSMITH_SIGNUP_DISABLED}, as set by the operator. Blank means it is not set. Each organization stores its
+     * own signup settings. This value only decides what a new instance starts with.
+     */
+    @Value("${signup.disabled:}")
+    private String signupDisabled;
+
     // Is this instance hosted on Appsmith cloud?
     // isCloudHosting should be true only for our cloud instance
     @Value("${is.cloud-hosting:false}")

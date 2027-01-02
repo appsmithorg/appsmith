@@ -96,6 +96,67 @@ class JdbcQueryTest {
         assertThat(value.getValue()).isEqualTo(expected);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"\r", "\n", "\r\n"})
+    void should_bindAfterLineComment_when_lineEndingVaries(String ending) {
+        // Given
+        ExecuteActionDTO execution = new ExecuteActionDTO();
+        execution.setParams(List.of(new Param("id", "17")));
+        String prefix = "-- comment" + ending + "SELECT ";
+
+        // When
+        JdbcQuery query = JdbcQuery.prepare(prefix + "{{id}}", execution);
+
+        // Then
+        assertThat(query.sql()).isEqualTo(prefix + "?");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"amount$$usd", "amount$tag$usd", "x2$$", "x_$$"})
+    void should_preserveDollarSigns_when_theyArePartOfAnIdentifier(String alias) {
+        // Given
+        ExecuteActionDTO execution = new ExecuteActionDTO();
+        execution.setParams(List.of(new Param("id", "17")));
+        String prefix = "SELECT 1 AS " + alias + ", ";
+
+        // When
+        JdbcQuery query = JdbcQuery.prepare(prefix + "{{id}}", execution);
+
+        // Then
+        assertThat(query.sql()).isEqualTo(prefix + "?");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"$$", "$body$", "$tag_2$", "$_tag$"})
+    void should_skipApostrophesUntilMatchingDelimiter_when_sqlIncludesADollarQuotedBody(String delimiter) {
+        // Given
+        ExecuteActionDTO execution = new ExecuteActionDTO();
+        execution.setParams(List.of(new Param("id", "17")));
+        String prefix = "SELECT " + delimiter + "$other$ O'Brien" + delimiter + ", ";
+
+        // When
+        JdbcQuery query = JdbcQuery.prepare(prefix + "{{id}}", execution);
+
+        // Then
+        assertThat(query.sql()).isEqualTo(prefix + "?");
+    }
+
+    @Test
+    void should_rejectBindingsInsideTaggedDollarQuotes_when_preparingQuery() {
+        // Given
+        ExecuteActionDTO execution = new ExecuteActionDTO();
+        execution.setParams(List.of(new Param("id", "17")));
+
+        // When
+        var error = org.assertj.core.api.Assertions.catchThrowable(
+                () -> JdbcQuery.prepare("SELECT $tag$prefix {{id}}$tag$", execution));
+
+        // Then
+        assertThat(error)
+                .isInstanceOf(AppsmithPluginException.class)
+                .hasMessage("Use a value binding outside quoted identifiers and dollar-quoted text.");
+    }
+
     @Test
     void should_ignoreQuotesInCommentsAndExpressions_when_findingLiteralBoundaries() {
         // Given

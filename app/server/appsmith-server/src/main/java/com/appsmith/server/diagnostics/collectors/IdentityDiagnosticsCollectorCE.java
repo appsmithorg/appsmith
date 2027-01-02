@@ -68,6 +68,7 @@ public class IdentityDiagnosticsCollectorCE implements DiagnosticsCollector {
     private static final DiagnosticsSchema SCHEMA = DiagnosticsSchema.builder()
             .map("loginMethods", Set.copyOf(LOGIN_METHODS))
             .key("signupDisabled", DiagnosticsSchema.ValueKind.BOOLEAN)
+            .key("ssoSignupDisabled", DiagnosticsSchema.ValueKind.BOOLEAN)
             .key("users", DiagnosticsSchema.ValueKind.COUNT)
             .key("oidcConfigured", DiagnosticsSchema.ValueKind.BOOLEAN)
             .key("samlConfigured", DiagnosticsSchema.ValueKind.BOOLEAN)
@@ -133,6 +134,8 @@ public class IdentityDiagnosticsCollectorCE implements DiagnosticsCollector {
             data.put(
                     "signupDisabled",
                     config == null ? DiagnosticsValues.UNKNOWN : Boolean.TRUE.equals(config.getIsSignupDisabled()));
+            // Whether a first sign-in by single sign-on is refused a new account.
+            data.put("ssoSignupDisabled", config == null ? DiagnosticsValues.UNKNOWN : config.refusesSsoSignup());
             data.put("users", parts.getT2());
             return data;
         });
