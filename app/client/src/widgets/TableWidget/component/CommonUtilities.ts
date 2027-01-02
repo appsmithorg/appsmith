@@ -28,6 +28,15 @@ export const getExcelCellData = (
   if (typeof value === "string") {
     const converted = toExcelNumber(value);
 
+    // An integer past the safe range would change its digits as a number.
+    if (
+      Number.isInteger(converted) &&
+      !Number.isSafeInteger(converted) &&
+      /^\s*[+-]?[\d,]+\s*$/.test(value)
+    ) {
+      return { value, type: "string" };
+    }
+
     return {
       value: converted,
       type: typeof converted === "number" ? "number" : "string",

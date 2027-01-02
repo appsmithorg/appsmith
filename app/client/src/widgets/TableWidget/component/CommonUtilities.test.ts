@@ -175,6 +175,13 @@ describe("getExcelCellData", () => {
     });
   });
 
+  it("keeps integers too large for a number as string cells", () => {
+    expect(getExcelCellData("9,007,199,254,740,993", true)).toEqual({
+      value: "9,007,199,254,740,993",
+      type: "string",
+    });
+  });
+
   it("keeps non-string values of number columns as number cells", () => {
     expect(getExcelCellData(12.5, true)).toEqual({
       value: 12.5,
