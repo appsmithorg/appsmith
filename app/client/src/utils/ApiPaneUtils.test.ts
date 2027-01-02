@@ -68,6 +68,59 @@ describe("Api pane query parameters parsing", () => {
 
     expect(parseUrlForQueryParams(url5)).toEqual(params3);
   });
+
+  test("It keeps every dynamic segment in a single query param value", () => {
+    expect(
+      parseUrlForQueryParams(
+        "https://api.example.com/search?range={{Input1.text}}-{{Input2.text}}&page=1",
+      ),
+    ).toEqual([
+      { key: "range", value: "{{Input1.text}}-{{Input2.text}}" },
+      { key: "page", value: "1" },
+    ]);
+  });
+
+  test("It keeps a literal tilde in a query param value", () => {
+    expect(
+      parseUrlForQueryParams("https://api.example.com/search?q=~john&page=1"),
+    ).toEqual([
+      { key: "q", value: "~john" },
+      { key: "page", value: "1" },
+    ]);
+  });
+
+  test("It keeps literal private-use characters beside a binding", () => {
+    expect(
+      parseUrlForQueryParams(
+        "https://api.example.com/search?a={{Input1.text}}&b=\uE0000\uE001",
+      ),
+    ).toEqual([
+      { key: "a", value: "{{Input1.text}}" },
+      { key: "b", value: "\uE0000\uE001" },
+    ]);
+  });
+
+  test("It keeps a long private-use run beside a binding", () => {
+    const literal = "\uE000".repeat(32768);
+
+    expect(
+      parseUrlForQueryParams(
+        `https://api.example.com/search?a={{Input1.text}}&b=${literal}`,
+      ),
+    ).toEqual([
+      { key: "a", value: "{{Input1.text}}" },
+      { key: "b", value: literal },
+    ]);
+  });
+
+  test("It keeps a query param without a value", () => {
+    expect(
+      parseUrlForQueryParams("https://api.example.com/items?pretty&x=1"),
+    ).toEqual([
+      { key: "pretty", value: "" },
+      { key: "x", value: "1" },
+    ]);
+  });
 });
 
 describe("API Body Format Test", () => {

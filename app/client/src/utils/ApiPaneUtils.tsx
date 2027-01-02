@@ -40,11 +40,28 @@ export function parseUrlForQueryParams(url: string) {
     parsedUrlWithQueryParams,
   );
 
+  // Indexed placeholders in the Unicode private-use area: a literal "~" in
+  // the URL must survive parsing, and a key or value may hold more than one
+  // dynamic segment. The marker carries a counter and is advanced until it
+  // is absent from the query string, so literal private-use text is never
+  // mistaken for a placeholder when the dynamic values are restored. A
+  // counter keeps the marker (and the restoration pattern built from it)
+  // short even when the query string holds a long private-use run.
+  let markerCounter = 0;
+  let placeholderMarker = `\uE000${markerCounter}\uE002`;
+
+  while (parsedUrlWithQueryParams.includes(placeholderMarker)) {
+    markerCounter += 1;
+    placeholderMarker = `\uE000${markerCounter}\uE002`;
+  }
+
   const templateStringSegments = dynamicStringSegments.map((segment) => {
     if (isDynamicValue(segment)) {
+      const placeholder = `${placeholderMarker}${dynamicValuesDetected.length}\uE001`;
+
       dynamicValuesDetected.push(segment);
 
-      return "~";
+      return placeholder;
     }
 
     return segment;
@@ -60,35 +77,27 @@ export function parseUrlForQueryParams(url: string) {
       const keyValue =
         firstEqualPos > -1
           ? [p.substring(0, firstEqualPos), p.substring(firstEqualPos + 1)]
-          : [];
+          : [p, ""];
 
       return { key: keyValue[0] || "", value: keyValue[1] || "" };
     });
 
     params = paramsWithDynamicValues.map((queryParam) => {
-      // this time around we check for both key and values.
-      if (queryParam.value.includes("~") || queryParam.key.includes("~")) {
-        let newVal = queryParam.value;
-        let newKey = queryParam.key;
+      const placeholderPattern = new RegExp(
+        `${placeholderMarker}(\\d+)\\uE001`,
+        "g",
+      );
+      const restoreDynamicValues = (value: string) =>
+        value.replace(
+          placeholderPattern,
+          (match, index: string) =>
+            dynamicValuesDetected[Number(index)] ?? match,
+        );
 
-        if (queryParam.key.includes("~")) {
-          newKey = queryParam?.key?.replace(/~/, dynamicValuesDetected[0]);
-          // remove the first index from detected dynamic values.
-          dynamicValuesDetected.shift();
-        }
-
-        if (queryParam.value.includes("~")) {
-          newVal = queryParam?.value?.replace(/~/, dynamicValuesDetected[0]);
-
-          // remove the first index from detected dynamic values.
-          dynamicValuesDetected.shift();
-        }
-
-        // dynamicValuesDetected.shift();
-        return { key: newKey, value: newVal };
-      }
-
-      return queryParam;
+      return {
+        key: restoreDynamicValues(queryParam.key),
+        value: restoreDynamicValues(queryParam.value),
+      };
     });
   }
 
