@@ -2,6 +2,8 @@ package com.appsmith.server.constants.ce;
 
 public class FieldNameCE {
     public static final String EMAIL = "email";
+    public static final String EMAIL_ADDRESS = "emailAddress";
+    public static final String USER_AUTHORIZED_SHEET_IDS = "userAuthorizedSheetIds";
     public static final String PASSWORD = "password";
 
     public static final String WORKSPACE_ID = "workspaceId";
