@@ -4,6 +4,8 @@ import com.appsmith.caching.annotations.Cache;
 import com.appsmith.caching.annotations.CacheEvict;
 import com.appsmith.server.configurations.CloudServicesConfig;
 import com.appsmith.server.configurations.CommonConfig;
+import com.appsmith.server.configurations.DeploymentProperties;
+import com.appsmith.server.configurations.DeploymentPropertiesCE;
 import com.appsmith.server.domains.Organization;
 import com.appsmith.server.domains.User;
 import com.appsmith.server.dtos.FeaturesRequestDTO;
@@ -16,7 +18,9 @@ import com.appsmith.server.featureflags.CachedFlags;
 import com.appsmith.server.featureflags.FeatureFlagIdentityTraits;
 import com.appsmith.server.helpers.CollectionUtils;
 import com.appsmith.server.helpers.SignatureVerifier;
+import com.appsmith.server.helpers.UserUtils;
 import com.appsmith.server.repositories.OrganizationRepository;
+import com.appsmith.server.repositories.UserRepository;
 import com.appsmith.server.services.ConfigService;
 import com.appsmith.server.services.UserIdentifierService;
 import com.appsmith.server.solutions.ReleaseNotesService;
@@ -31,18 +35,29 @@ import org.springframework.web.reactive.function.BodyInserters;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static com.appsmith.server.constants.ApiConstants.CLOUD_SERVICES_SIGNATURE;
 import static com.appsmith.server.constants.ce.FieldNameCE.DEFAULT;
 
 @Slf4j
 public class CacheableFeatureFlagHelperCEImpl implements CacheableFeatureFlagHelperCE {
+
+    static final Duration ADMIN_EMAILS_INTERVAL = Duration.ofDays(1);
+
+    static final Duration ADMIN_EMAILS_READ_TIMEOUT = Duration.ofSeconds(5);
+
+    /** Cloud Services keeps no more than this many. */
+    static final int MAX_ADMIN_EMAILS = 20;
 
     // Dedicated WebClient for Cloud Services calls with optimized connection pool
     private final WebClient cloudServicesWebClient;
@@ -53,6 +68,12 @@ public class CacheableFeatureFlagHelperCEImpl implements CacheableFeatureFlagHel
     private final CommonConfig commonConfig;
     private final UserIdentifierService userIdentifierService;
     private final ReleaseNotesService releaseNotesService;
+    private final DeploymentProperties deploymentProperties;
+    private final UserUtils userUtils;
+    private final UserRepository userRepository;
+
+    // Kept in memory, so a restart sends the emails once more.
+    private final AtomicReference<Instant> adminEmailsSentAt = new AtomicReference<>(Instant.EPOCH);
 
     public CacheableFeatureFlagHelperCEImpl(
             OrganizationRepository organizationRepository,
@@ -60,13 +81,19 @@ public class CacheableFeatureFlagHelperCEImpl implements CacheableFeatureFlagHel
             CloudServicesConfig cloudServicesConfig,
             CommonConfig commonConfig,
             UserIdentifierService userIdentifierService,
-            ReleaseNotesService releaseNotesService) {
+            ReleaseNotesService releaseNotesService,
+            DeploymentProperties deploymentProperties,
+            UserUtils userUtils,
+            UserRepository userRepository) {
         this.organizationRepository = organizationRepository;
         this.configService = configService;
         this.cloudServicesConfig = cloudServicesConfig;
         this.commonConfig = commonConfig;
         this.userIdentifierService = userIdentifierService;
         this.releaseNotesService = releaseNotesService;
+        this.deploymentProperties = deploymentProperties;
+        this.userUtils = userUtils;
+        this.userRepository = userRepository;
 
         // Initialize dedicated WebClient for Cloud Services with optimized connection pool
         this.cloudServicesWebClient = WebClientUtils.createForCloudServices();
@@ -229,21 +256,70 @@ public class CacheableFeatureFlagHelperCEImpl implements CacheableFeatureFlagHel
      * @return Mono of Map
      */
     private Mono<Map<String, Boolean>> forceAllRemoteFeaturesForOrganization(String organizationId) {
-        Mono<String> instanceIdMono = configService.getInstanceId();
+        return Mono.defer(() -> {
+                    Instant lastSentAt = adminEmailsSentAt.get();
+                    Instant now = Instant.now();
+                    // Claimed before the call, so that two calls at the same time do not both send the emails.
+                    boolean isClaimed = isAdminEmailSharingAllowed()
+                            && !lastSentAt.isAfter(now.minus(ADMIN_EMAILS_INTERVAL))
+                            && adminEmailsSentAt.compareAndSet(lastSentAt, now);
+                    if (!isClaimed) {
+                        return fetchRemoteFeatures(organizationId, List.of());
+                    }
+                    AtomicBoolean isSent = new AtomicBoolean();
+                    return getAdminEmails()
+                            .flatMap(emails -> fetchRemoteFeatures(organizationId, emails)
+                                    // A failed call has no features map.
+                                    .doOnNext(responseDTO ->
+                                            isSent.set(responseDTO.getFeatures() != null && !emails.isEmpty())))
+                            // Not sent, for whatever reason: the emails stay due for the next call.
+                            .doFinally(signal -> {
+                                if (!isSent.get()) {
+                                    adminEmailsSentAt.compareAndSet(now, lastSentAt);
+                                }
+                            });
+                })
+                .map(responseDTO -> CollectionUtils.isNullOrEmpty(responseDTO.getFeatures())
+                        ? new HashMap<>()
+                        : responseDTO.getFeatures());
+    }
+
+    private Mono<FeaturesResponseDTO> fetchRemoteFeatures(String organizationId, List<String> instanceAdminEmails) {
         String appsmithVersion = releaseNotesService.getRunningVersion();
-        return instanceIdMono
+        return configService
+                .getInstanceId()
                 .map(instanceId -> {
                     FeaturesRequestDTO featuresRequestDTO = new FeaturesRequestDTO();
                     featuresRequestDTO.setOrganizationId(organizationId);
                     featuresRequestDTO.setInstanceId(instanceId);
+                    featuresRequestDTO.setInstanceAdminEmails(instanceAdminEmails);
                     featuresRequestDTO.setAppsmithVersion(appsmithVersion);
                     featuresRequestDTO.setIsCloudHosting(commonConfig.getIsCloudHosting());
                     return featuresRequestDTO;
                 })
-                .flatMap(this::getRemoteFeaturesForOrganization)
-                .map(responseDTO -> CollectionUtils.isNullOrEmpty(responseDTO.getFeatures())
-                        ? new HashMap<>()
-                        : responseDTO.getFeatures());
+                .flatMap(this::getRemoteFeaturesForOrganization);
+    }
+
+    /** Only a self-hosted Community Edition instance with telemetry and admin email sharing on may send them. */
+    private boolean isAdminEmailSharingAllowed() {
+        return DeploymentPropertiesCE.EDITION_CE.equals(deploymentProperties.getEdition())
+                && commonConfig.getIsAdminEmailSharingEnabled()
+                && !commonConfig.getIsTelemetryDisabled()
+                && !commonConfig.getIsCloudHosting();
+    }
+
+    /** Emails of the instance admins. An error or a slow read gives an empty list and must not stop the features call. */
+    private Mono<List<String>> getAdminEmails() {
+        return Mono.defer(userUtils::getInstanceAdminPermissionGroup)
+                .flatMapMany(permissionGroup -> userRepository.findAllById(permissionGroup.getAssignedToUserIds()))
+                .mapNotNull(User::getEmail)
+                .take(MAX_ADMIN_EMAILS)
+                .collectList()
+                .timeout(ADMIN_EMAILS_READ_TIMEOUT)
+                .onErrorResume(error -> {
+                    log.warn("Could not read the instance admin emails for Cloud Services", error);
+                    return Mono.just(List.of());
+                });
     }
 
     /**
