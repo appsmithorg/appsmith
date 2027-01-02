@@ -432,7 +432,7 @@
     "json5": "2.2.3",
     "dns-packet": "5.4.0",
     "glob-parent": "5.1.2",
-    "ua-parser-js": "1.0.33",
+    "ua-parser-js": "1.0.42",
     "got": "11.8.5",
     "tabbable": "5.2.1",
     "trim-newlines": "3.0.1",
@@ -522,7 +522,7 @@
     "zod@^3.25 || ^4.0": "^4.6.6",
     "@hono/node-server": "^2.1.6",
     "@opentelemetry/instrumentation-http": "^0.222.0",
-    "minimatch@^9.0.4": "^11.0.1",
+    "minimatch@^9.0.4": "^11.0.25",
     "cross-spawn": "^7.1.0",
     "terser": "^5.51.3",
     "websocket-driver": "^0.8.1",
@@ -533,6 +533,7 @@
     "papaparse@^5.4.1": "5.7.1",
     "http-cache-semantics@^4.1.0": "4.3.0",
     "rrweb-snapshot@^2.0.0-alpha.13": "2.0.0",
-    "rrweb-snapshot@^2.0.0-alpha.17": "2.0.0"
+    "rrweb-snapshot@^2.0.0-alpha.17": "2.0.0",
+    "minimatch@npm:^11.0.5": "^11.0.25"
   }
 }
