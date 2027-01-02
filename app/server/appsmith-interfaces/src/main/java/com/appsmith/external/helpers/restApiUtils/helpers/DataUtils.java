@@ -25,6 +25,7 @@ import net.minidev.json.writer.JsonReader;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.InvalidMediaTypeException;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.MultipartBodyBuilder;
 import org.springframework.http.client.reactive.ClientHttpRequest;
@@ -38,7 +39,10 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
+import java.nio.charset.Charset;
+import java.nio.charset.IllegalCharsetNameException;
 import java.nio.charset.StandardCharsets;
+import java.nio.charset.UnsupportedCharsetException;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
@@ -225,9 +229,10 @@ public class DataUtils {
                         byte[] valueBytesArray = new byte[0];
                         if (StringUtils.hasLength(String.valueOf(property.getValue()))) {
                             valueBytesArray =
-                                    String.valueOf(property.getValue()).getBytes(StandardCharsets.ISO_8859_1);
+                                    String.valueOf(property.getValue()).getBytes(StandardCharsets.UTF_8);
                         }
-                        bodyBuilder.part(key, valueBytesArray, MediaType.TEXT_PLAIN);
+                        bodyBuilder.part(
+                                key, valueBytesArray, new MediaType(MediaType.TEXT_PLAIN, StandardCharsets.UTF_8));
                         break;
                     case FILE:
                         try {
@@ -317,7 +322,14 @@ public class DataUtils {
                 if (dataString.contains(BASE64_DELIMITER)) {
                     processBase64Data(dataString, key, bodyBuilder, outputMessage, dto.getName(), dto.getType());
                 } else {
-                    processRegularData(dataString, key, bodyBuilder, outputMessage, dto.getName(), dto.getType());
+                    processRegularData(
+                            dataString,
+                            key,
+                            bodyBuilder,
+                            outputMessage,
+                            dto.getName(),
+                            dto.getType(),
+                            dto.getDataFormat());
                 }
             }
         } else if (normalized.contains(BASE64_DELIMITER)) {
@@ -353,7 +365,7 @@ public class DataUtils {
         String mimeType = extractMimeType(metadataPart, defaultMimeType);
         byte[] decodedBytes = Base64.getMimeDecoder().decode(base64Content);
 
-        addPartToBody(bodyBuilder, key, decodedBytes, outputMessage, filename, mimeType);
+        addPartToBody(bodyBuilder, key, decodedBytes, outputMessage, filename, MediaType.valueOf(mimeType));
     }
 
     // Process regular string data
@@ -363,9 +375,75 @@ public class DataUtils {
             MultipartBodyBuilder bodyBuilder,
             ClientHttpRequest outputMessage,
             String filename,
-            String mimeType) {
-        byte[] bytes = data.getBytes(StandardCharsets.ISO_8859_1);
-        addPartToBody(bodyBuilder, key, bytes, outputMessage, filename, mimeType);
+            String mimeType,
+            String dataFormat) {
+        MediaType mediaType;
+        try {
+            mediaType = MediaType.valueOf(mimeType);
+        } catch (InvalidMediaTypeException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof IllegalCharsetNameException
+                    || cause instanceof UnsupportedCharsetException
+                    || (e.getMessage() != null && e.getMessage().contains("unsupported charset"))) {
+                throw new AppsmithPluginException(
+                        AppsmithPluginError.PLUGIN_DATASOURCE_ARGUMENT_ERROR,
+                        "Unsupported charset in multipart file Content-Type: " + mimeType);
+            }
+            throw e;
+        }
+        Charset charset = resolveRegularDataCharset(data, mediaType, mimeType, dataFormat);
+        byte[] bytes = data.getBytes(charset);
+        addPartToBody(bodyBuilder, key, bytes, outputMessage, filename, mediaType);
+    }
+
+    private Charset resolveRegularDataCharset(String data, MediaType mediaType, String mimeType, String dataFormat) {
+        // Binary FilePicker retains the file's MIME type (e.g. text/plain) while storing raw bytes
+        // as 0x00..0xFF characters via FileReader.readAsBinaryString.
+        if ("Binary".equalsIgnoreCase(dataFormat) && !containsNonSingleByteChar(data)) {
+            return StandardCharsets.ISO_8859_1;
+        }
+
+        try {
+            Charset declaredCharset = mediaType.getCharset();
+            if (declaredCharset != null) {
+                return declaredCharset;
+            }
+        } catch (IllegalCharsetNameException | UnsupportedCharsetException e) {
+            throw new AppsmithPluginException(
+                    AppsmithPluginError.PLUGIN_DATASOURCE_ARGUMENT_ERROR,
+                    "Unsupported charset in multipart file Content-Type: " + mimeType);
+        }
+
+        // Preserve single-byte (0x00..0xFF) binary strings as raw bytes for non-text media types when
+        // dataFormat is omitted, while encoding Text FilePicker parts, textual payloads, and Unicode as UTF-8.
+        if ("Text".equalsIgnoreCase(dataFormat) || isTextMediaType(mediaType) || containsNonSingleByteChar(data)) {
+            return StandardCharsets.UTF_8;
+        }
+        return StandardCharsets.ISO_8859_1;
+    }
+
+    private static boolean isTextMediaType(MediaType mediaType) {
+        if ("text".equalsIgnoreCase(mediaType.getType())) {
+            return true;
+        }
+        if ("application".equalsIgnoreCase(mediaType.getType())) {
+            String subtype = mediaType.getSubtype().toLowerCase(Locale.ROOT);
+            return "json".equals(subtype)
+                    || "xml".equals(subtype)
+                    || "x-www-form-urlencoded".equals(subtype)
+                    || subtype.endsWith("+json")
+                    || subtype.endsWith("+xml");
+        }
+        return false;
+    }
+
+    private static boolean containsNonSingleByteChar(String data) {
+        for (int i = 0; i < data.length(); i++) {
+            if (data.charAt(i) > 0xFF) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // Extract MIME type from metadata string
@@ -394,10 +472,10 @@ public class DataUtils {
             byte[] bytes,
             ClientHttpRequest outputMessage,
             String filename,
-            String mimeType) {
+            MediaType mediaType) {
         Flux<DataBuffer> data = DataBufferUtils.readInputStream(
                 () -> new ByteArrayInputStream(bytes), outputMessage.bufferFactory(), 4096);
-        bodyBuilder.asyncPart(key, data, DataBuffer.class).filename(filename).contentType(MediaType.valueOf(mimeType));
+        bodyBuilder.asyncPart(key, data, DataBuffer.class).filename(filename).contentType(mediaType);
     }
 
     // Parse JSON multipart data. Trims input so leading whitespace does not cause

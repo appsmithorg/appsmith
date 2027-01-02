@@ -1,5 +1,7 @@
 package com.appsmith.external.helpers;
 
+import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginError;
+import com.appsmith.external.exceptions.pluginExceptions.AppsmithPluginException;
 import com.appsmith.external.helpers.restApiUtils.helpers.DataUtils;
 import com.appsmith.external.models.Property;
 import org.assertj.core.api.Assertions;
@@ -396,6 +398,205 @@ public class DataUtilsTest {
                     assertTrue(content.contains(
                             "Content-Disposition: form-data; name=\"fileField\"; filename=\"test.pdf\""));
                     assertTrue(content.contains("Content-Type: application/pdf"));
+                })
+                .expectComplete()
+                .verify();
+    }
+
+    @Test
+    void should_preserveCyrillicTextAsUtf8_when_parsingMultipartFormData() {
+        // Given
+        List<Property> properties = new ArrayList<>();
+        Property textPart = new Property("greeting", "Привет мир");
+        textPart.setType("text");
+        properties.add(textPart);
+
+        Property filePart = new Property(
+                "notes", "{\"name\": \"notes.txt\", \"type\": \"text/plain\", \"data\": \"Кириллица в файле\"}");
+        filePart.setType("file");
+        properties.add(filePart);
+
+        BodyInserter<Object, MockClientHttpRequest> bodyInserter =
+                (BodyInserter<Object, MockClientHttpRequest>) dataUtils.parseMultipartFileData(properties);
+        MockClientHttpRequest request = new MockClientHttpRequest(HttpMethod.POST, URI.create("https://example.com"));
+
+        // When
+        Mono<Void> result = bodyInserter.insert(request, this.context);
+
+        // Then
+        StepVerifier.create(result).expectComplete().verify();
+        StepVerifier.create(DataBufferUtils.join(request.getBody()))
+                .consumeNextWith(dataBuffer -> {
+                    byte[] resultBytes = new byte[dataBuffer.readableByteCount()];
+                    dataBuffer.read(resultBytes);
+                    DataBufferUtils.release(dataBuffer);
+                    String content = new String(resultBytes, StandardCharsets.UTF_8);
+
+                    Assertions.assertThat(content)
+                            .contains("Content-Type: text/plain;charset=UTF-8")
+                            .contains("Content-Disposition: form-data; name=\"greeting\"")
+                            .contains("Привет мир")
+                            .contains("Кириллица в файле");
+                })
+                .expectComplete()
+                .verify();
+    }
+
+    @Test
+    void should_preserveRawBytes_when_parsingBinaryFileDtoWithoutBase64() {
+        // Given
+        List<Property> properties = new ArrayList<>();
+        Property binaryFilePart = new Property(
+                "upload", "{\"name\": \"blob.bin\", \"type\": \"application/octet-stream\", \"data\": \"a\\u00e9b\"}");
+        binaryFilePart.setType("file");
+        properties.add(binaryFilePart);
+
+        BodyInserter<Object, MockClientHttpRequest> bodyInserter =
+                (BodyInserter<Object, MockClientHttpRequest>) dataUtils.parseMultipartFileData(properties);
+        MockClientHttpRequest request = new MockClientHttpRequest(HttpMethod.POST, URI.create("https://example.com"));
+
+        // When
+        Mono<Void> result = bodyInserter.insert(request, this.context);
+
+        // Then
+        StepVerifier.create(result).expectComplete().verify();
+        StepVerifier.create(DataBufferUtils.join(request.getBody()))
+                .consumeNextWith(dataBuffer -> {
+                    byte[] resultBytes = new byte[dataBuffer.readableByteCount()];
+                    dataBuffer.read(resultBytes);
+                    DataBufferUtils.release(dataBuffer);
+                    String latin1Content = new String(resultBytes, StandardCharsets.ISO_8859_1);
+
+                    Assertions.assertThat(latin1Content).contains("a\u00e9b");
+                    Assertions.assertThat(latin1Content).doesNotContain("a\u00c3\u00a9b");
+                })
+                .expectComplete()
+                .verify();
+    }
+
+    @Test
+    void should_useDeclaredCharset_when_fileContentTypeSpecifiesCharset() {
+        // Given
+        List<Property> properties = new ArrayList<>();
+        Property filePart = new Property(
+                "notes",
+                "{\"name\": \"notes.txt\", \"type\": \"text/plain;charset=ISO-8859-1\", \"data\": \"caf\\u00e9\"}");
+        filePart.setType("file");
+        properties.add(filePart);
+
+        BodyInserter<Object, MockClientHttpRequest> bodyInserter =
+                (BodyInserter<Object, MockClientHttpRequest>) dataUtils.parseMultipartFileData(properties);
+        MockClientHttpRequest request = new MockClientHttpRequest(HttpMethod.POST, URI.create("https://example.com"));
+
+        // When
+        Mono<Void> result = bodyInserter.insert(request, this.context);
+
+        // Then
+        StepVerifier.create(result).expectComplete().verify();
+        StepVerifier.create(DataBufferUtils.join(request.getBody()))
+                .consumeNextWith(dataBuffer -> {
+                    byte[] resultBytes = new byte[dataBuffer.readableByteCount()];
+                    dataBuffer.read(resultBytes);
+                    DataBufferUtils.release(dataBuffer);
+                    String latin1Content = new String(resultBytes, StandardCharsets.ISO_8859_1);
+
+                    Assertions.assertThat(latin1Content)
+                            .contains("Content-Type: text/plain;charset=ISO-8859-1")
+                            .contains("caf\u00e9")
+                            .doesNotContain("caf\u00c3\u00a9");
+                })
+                .expectComplete()
+                .verify();
+    }
+
+    @Test
+    void should_throwPluginException_when_fileContentTypeSpecifiesUnsupportedCharset() {
+        // Given
+        List<Property> properties = new ArrayList<>();
+        Property filePart = new Property(
+                "notes",
+                "{\"name\": \"notes.txt\", \"type\": \"text/plain;charset=NO_SUCH_CHARSET\", \"data\": \"hello\"}");
+        filePart.setType("file");
+        properties.add(filePart);
+
+        BodyInserter<Object, MockClientHttpRequest> bodyInserter =
+                (BodyInserter<Object, MockClientHttpRequest>) dataUtils.parseMultipartFileData(properties);
+        MockClientHttpRequest request = new MockClientHttpRequest(HttpMethod.POST, URI.create("https://example.com"));
+
+        // When
+        Mono<Void> result = bodyInserter.insert(request, this.context);
+
+        // Then
+        StepVerifier.create(result)
+                .expectErrorSatisfies(error -> Assertions.assertThat(error)
+                        .isInstanceOf(AppsmithPluginException.class)
+                        .hasMessage(
+                                "Unsupported charset in multipart file Content-Type: text/plain;charset=NO_SUCH_CHARSET")
+                        .extracting(e -> ((AppsmithPluginException) e).getError())
+                        .isEqualTo(AppsmithPluginError.PLUGIN_DATASOURCE_ARGUMENT_ERROR))
+                .verify();
+    }
+
+    @Test
+    void should_preserveRawBytes_when_binaryDataFormatUsesTextMediaType() {
+        // Given
+        List<Property> properties = new ArrayList<>();
+        Property binaryTextFilePart = new Property(
+                "upload",
+                "{\"name\": \"notes.txt\", \"type\": \"text/plain\", \"dataFormat\": \"Binary\", \"data\": \"a\\u00e9b\"}");
+        binaryTextFilePart.setType("file");
+        properties.add(binaryTextFilePart);
+
+        BodyInserter<Object, MockClientHttpRequest> bodyInserter =
+                (BodyInserter<Object, MockClientHttpRequest>) dataUtils.parseMultipartFileData(properties);
+        MockClientHttpRequest request = new MockClientHttpRequest(HttpMethod.POST, URI.create("https://example.com"));
+
+        // When
+        Mono<Void> result = bodyInserter.insert(request, this.context);
+
+        // Then
+        StepVerifier.create(result).expectComplete().verify();
+        StepVerifier.create(DataBufferUtils.join(request.getBody()))
+                .consumeNextWith(dataBuffer -> {
+                    byte[] resultBytes = new byte[dataBuffer.readableByteCount()];
+                    dataBuffer.read(resultBytes);
+                    DataBufferUtils.release(dataBuffer);
+                    String latin1Content = new String(resultBytes, StandardCharsets.ISO_8859_1);
+
+                    Assertions.assertThat(latin1Content).contains("a\u00e9b");
+                    Assertions.assertThat(latin1Content).doesNotContain("a\u00c3\u00a9b");
+                })
+                .expectComplete()
+                .verify();
+    }
+
+    @Test
+    void should_encodeUtf8_when_textDataFormatUsesOctetStreamMediaType() {
+        // Given
+        List<Property> properties = new ArrayList<>();
+        Property textFilePart = new Property(
+                "notes",
+                "{\"name\": \"notes.bin\", \"type\": \"application/octet-stream\", \"dataFormat\": \"Text\", \"data\": \"caf\\u00e9\"}");
+        textFilePart.setType("file");
+        properties.add(textFilePart);
+
+        BodyInserter<Object, MockClientHttpRequest> bodyInserter =
+                (BodyInserter<Object, MockClientHttpRequest>) dataUtils.parseMultipartFileData(properties);
+        MockClientHttpRequest request = new MockClientHttpRequest(HttpMethod.POST, URI.create("https://example.com"));
+
+        // When
+        Mono<Void> result = bodyInserter.insert(request, this.context);
+
+        // Then
+        StepVerifier.create(result).expectComplete().verify();
+        StepVerifier.create(DataBufferUtils.join(request.getBody()))
+                .consumeNextWith(dataBuffer -> {
+                    byte[] resultBytes = new byte[dataBuffer.readableByteCount()];
+                    dataBuffer.read(resultBytes);
+                    DataBufferUtils.release(dataBuffer);
+                    String utf8Content = new String(resultBytes, StandardCharsets.UTF_8);
+
+                    Assertions.assertThat(utf8Content).contains("caf\u00e9");
                 })
                 .expectComplete()
                 .verify();

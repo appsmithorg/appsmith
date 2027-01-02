@@ -15,4 +15,11 @@ public class MultipartFormDataDTO {
     String name;
     String type;
     Object data;
+    String dataFormat;
+
+    public MultipartFormDataDTO(String name, String type, Object data) {
+        this.name = name;
+        this.type = type;
+        this.data = data;
+    }
 }
