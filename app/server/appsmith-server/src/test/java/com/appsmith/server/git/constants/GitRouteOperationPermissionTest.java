@@ -3,11 +3,15 @@ package com.appsmith.server.git.constants;
 import org.junit.jupiter.api.Test;
 
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class GitRouteOperationPermissionTest {
+
+    private record OperationState(
+            GitRouteOperation operation, boolean requiresGitOperation, GitRouteOperation.Permission permission) {}
 
     @Test
     void should_storeNoPermission_when_operationDoesNotEnterTheArtifactLookup() {
@@ -24,19 +28,32 @@ class GitRouteOperationPermissionTest {
                 GitRouteOperation.TOGGLE_AUTO_DEPLOYMENT,
                 GitRouteOperation.GENERATE_GIT_TOKEN);
 
+        // When
+        List<OperationState> states = whitelisted.stream()
+                .map(operation -> new OperationState(
+                        operation, operation.requiresGitOperation(), operation.getPermission()))
+                .toList();
+
         // Then
-        assertThat(whitelisted).allSatisfy(operation -> {
-            assertThat(operation.requiresGitOperation()).isFalse();
-            assertThat(operation.getPermission()).isNull();
+        assertThat(states).allSatisfy(state -> {
+            assertThat(state.requiresGitOperation()).isFalse();
+            assertThat(state.permission()).isNull();
         });
     }
 
     @Test
     void should_storeTheNamedPermission_when_operationDeclaresOne() {
+        // Given
+        GitRouteOperation disconnect = GitRouteOperation.DISCONNECT;
+        GitRouteOperation setDefaultBranch = GitRouteOperation.SET_DEFAULT_BRANCH;
+
+        // When
+        GitRouteOperation.Permission disconnectPermission = disconnect.getPermission();
+        GitRouteOperation.Permission setDefaultBranchPermission = setDefaultBranch.getPermission();
+
         // Then
-        assertThat(GitRouteOperation.DISCONNECT.getPermission()).isEqualTo(GitRouteOperation.Permission.GIT_CONNECT);
-        assertThat(GitRouteOperation.SET_DEFAULT_BRANCH.getPermission())
-                .isEqualTo(GitRouteOperation.Permission.DEFAULT_BRANCH);
+        assertThat(disconnectPermission).isEqualTo(GitRouteOperation.Permission.GIT_CONNECT);
+        assertThat(setDefaultBranchPermission).isEqualTo(GitRouteOperation.Permission.DEFAULT_BRANCH);
     }
 
     @Test
@@ -55,11 +72,18 @@ class GitRouteOperationPermissionTest {
                 GitRouteOperation.TOGGLE_AUTO_COMMIT,
                 GitRouteOperation.TOGGLE_AUTO_DEPLOYMENT,
                 GitRouteOperation.GENERATE_GIT_TOKEN);
+        Set<GitRouteOperation> routedOperations = EnumSet.complementOf(EnumSet.copyOf(namedOrSkipped));
+
+        // When
+        List<OperationState> states = routedOperations.stream()
+                .map(operation -> new OperationState(
+                        operation, operation.requiresGitOperation(), operation.getPermission()))
+                .toList();
 
         // Then
-        assertThat(EnumSet.complementOf(EnumSet.copyOf(namedOrSkipped))).allSatisfy(operation -> {
-            assertThat(operation.requiresGitOperation()).isTrue();
-            assertThat(operation.getPermission()).isEqualTo(GitRouteOperation.Permission.EDIT);
+        assertThat(states).allSatisfy(state -> {
+            assertThat(state.requiresGitOperation()).isTrue();
+            assertThat(state.permission()).isEqualTo(GitRouteOperation.Permission.EDIT);
         });
     }
 }
